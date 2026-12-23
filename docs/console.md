@@ -517,7 +517,11 @@ No private-key material is ever returned. Backed by `GET /api/certs`.
 
 Under **Operations → Diagnose**, choose a TLS listener or backend route/pool.
 DNS SNI narrows listener evidence and is required for an explicit
-`diagnose:tls-check`. See the [TLS walkthrough](../examples/ask-jul-baseline/diagnose/README.md#client-facing-tls-walkthrough)
+`diagnose:tls-check`. Add an optional stable route ID (`jul diagnose
+--question tls --listen ADDRESS --route-id ID`) to read that location's
+client-certificate requirement on the selected listener. This does not turn
+listener observations into route or request evidence. See the
+[TLS walkthrough](../examples/ask-jul-baseline/diagnose/README.md#client-facing-tls-walkthrough)
 and [mutual TLS walkthrough](../examples/ask-jul-baseline/diagnose/README.md#mutual-tls-walkthrough).
 
 ### History & rollback

@@ -7,6 +7,8 @@ package transcode
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +29,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/reflection"
 	"google.golang.org/grpc/status"
@@ -319,6 +322,27 @@ func TestGRPCOperatorBackendFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := startEchoServerWithWireFixture(t, fd, false, true)
+	if caPath := os.Getenv("JUL_GRPC_OPERATOR_CLIENT_CA"); caPath != "" {
+		cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "grpc-server.pem"), filepath.Join(dir, "grpc-server.key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pem, err := os.ReadFile(caPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pem) {
+			t.Fatal("invalid fixture client CA")
+		}
+		secure := startEchoServerWithWireFixture(t, fd, true, false, grpc.Creds(credentials.NewTLS(&tls.Config{
+			Certificates: []tls.Certificate{cert}, ClientCAs: roots,
+			ClientAuth: tls.RequireAndVerifyClientCert, MinVersion: tls.VersionTLS12,
+		})))
+		if err := os.WriteFile(filepath.Join(dir, "backend-tls-addr"), []byte(secure), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.WriteFile(filepath.Join(dir, "backend-addr.tmp"), []byte(addr), 0o600); err != nil {
 		t.Fatal(err)
 	}

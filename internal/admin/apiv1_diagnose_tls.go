@@ -32,6 +32,10 @@ func normalizeTLSDiagnosisScope(sc adminapi.DiagnosisScope, req adminapi.Diagnos
 		strings.ContainsAny(sc.Listen, " \t\r\n") || redact.Global().Overlaps(sc.Listen) {
 		return sc, "tls diagnosis requires an explicit listener address"
 	}
+	sc.RouteID = strings.TrimSpace(req.RouteID)
+	if sc.RouteID != "" && !validDiagnosisTLSName(sc.RouteID) {
+		return sc, "tls diagnosis requires a safe native route ID"
+	}
 	if sc.SNI == "" {
 		if req.TLSCheck {
 			return sc, "tls_check requires a DNS name for sni"
@@ -83,10 +87,20 @@ func (s *Server) readTLSDiagnosis(ctx context.Context, live server.LiveSnapshot,
 		d.Summary = "The selected listener does not terminate TLS."
 		return d
 	}
+	var routeRequiresClientCert *bool
+	if d.Scope.RouteID != "" {
+		i, j, ok := proposalRouteIndex(live.EffectiveConfig, d.Scope.RouteID)
+		if !ok || live.EffectiveConfig.Servers[i].Listen != d.Scope.Listen {
+			d.Summary = "The route ID does not identify one serving location on the selected TLS listener."
+			return d
+		}
+		routeRequiresClientCert = new(live.EffectiveConfig.Servers[i].Locations[j].RequireClientCert)
+		d.Limitations = append(d.Limitations, "The route policy does not correlate listener observations to that route or prove that a request selected it.")
+	}
 	policy := bound.ClientAuthPolicy()
 	d.TLS.ClientAuth = &adminapi.DiagnosisClientAuth{
 		Mode: policy.Mode, CAEntries: policy.CAEntries, CRLs: policy.CRLs, SANEntries: policy.SANEntries,
-		State: "not_observed", HTTP3: "disabled",
+		State: "not_observed", HTTP3: "disabled", RouteRequiresClientCert: routeRequiresClientCert,
 	}
 	switch {
 	case !server.HTTP3Compiled():

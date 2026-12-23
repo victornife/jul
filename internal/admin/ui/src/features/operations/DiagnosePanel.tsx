@@ -314,6 +314,9 @@ function Finding({ d }: { readonly d: Diagnosis }) {
             Shared listener: {String(clientAuth.shared_listener)}. Protected locations:{" "}
             {String(clientAuth.has_protected_locations)}.
           </p>
+          {clientAuth.route_requires_client_cert !== undefined ? (
+            <p>Route {d.scope.route_id} requires a client certificate: {String(clientAuth.route_requires_client_cert)}.</p>
+          ) : null}
           <p>
             Local evidence: {clientAuth.state}.{clientAuth.truncated ? " History was truncated." : ""}
           </p>
@@ -1276,6 +1279,7 @@ export function DiagnosePanel() {
   const [intended, setIntended] = useState(() => handoffDiagnosis?.scope.intended_target ?? "");
   const [pool, setPool] = useState("");
   const [backendRouteId, setBackendRouteId] = useState("");
+  const [tlsRouteId, setTLSRouteId] = useState("");
   const [backendPool, setBackendPool] = useState("");
   const [eventId, setEventId] = useState("");
   const [traceId, setTraceId] = useState("");
@@ -1408,7 +1412,7 @@ export function DiagnosePanel() {
       ...(question !== "route" ? { question } : {}),
       ...(reloadQuestion ? { apply_id: applyId.trim() } : {}),
       ...((reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion) && target ? { target } : {}),
-      ...(tlsQuestion ? { listen: listen.trim(), sni: host.trim() } : {}),
+      ...(tlsQuestion ? { listen: listen.trim(), sni: host.trim(), ...(tlsRouteId.trim() ? { route_id: tlsRouteId.trim() } : {}) } : {}),
       ...(tlsCheck ? { tls_check: true } : {}),
       ...(poolQuestion ? { pool: pool.trim(), pool_scheme: poolScheme } : {}),
       ...(backendTLSQuestion
@@ -1785,6 +1789,7 @@ export function DiagnosePanel() {
           <>
             {field("TLS listener", "tls-listen", listen, setListen)}
             {field("TLS server name (SNI)", "tls-sni", host, setHost)}
+            {field("TLS route ID (optional)", "tls-route", tlsRouteId, setTLSRouteId)}
           </>
         ) : backendTLSQuestion ? (
           <>

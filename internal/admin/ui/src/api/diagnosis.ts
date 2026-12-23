@@ -312,6 +312,7 @@ export const DiagnosisSchema = z.object({
           san_entries: z.number(),
           shared_listener: z.boolean(),
           has_protected_locations: z.boolean(),
+          route_requires_client_cert: z.boolean().optional(),
           http3: z.string(),
           state: z.string(),
           truncated: z.boolean().optional(),

@@ -7,6 +7,7 @@ import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { connect as connectH2 } from "node:http2";
 import { createServer as createTLSServer, request as tlsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -4336,7 +4337,9 @@ async function mutualTLSJourney(page: Page, authority: "file_owned" | "managed")
   test.setTimeout(150_000);
   const root = resolve(import.meta.dirname, "../../../..");
   const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-mtls-"));
-  const binary = resolve(process.env.JUL_S1_CONSOLE_BIN ?? resolve(dir, "jul"));
+  const h3 = authority === "managed";
+  const packagedBinary = h3 ? process.env.JUL_MTLS_CONSOLE_BIN : process.env.JUL_S1_CONSOLE_BIN;
+  const binary = resolve(packagedBinary ?? resolve(dir, "jul"));
   const cli = resolve(process.env.JUL_SELECTIVE_LEAN_BIN ?? binary);
   const token = randomUUID();
   const reader = randomUUID();
@@ -4373,9 +4376,12 @@ async function mutualTLSJourney(page: Page, authority: "file_owned" | "managed")
   const close = (socket: ReturnType<typeof createServer> | ReturnType<typeof createTLSServer>) =>
     new Promise<void>((ok, fail) => socket.close((err) => (err ? fail(err) : ok())));
   try {
-    if (!process.env.JUL_S1_CONSOLE_BIN) {
-      execFileSync("go", ["build", "-tags", "console", "-o", binary, "./cmd/jul"], { cwd: root, env, timeout: 120_000 });
+    if (!packagedBinary) {
+      execFileSync("go", ["build", "-tags", h3 ? "console http3" : "console", "-o", binary, "./cmd/jul"], { cwd: root, env, timeout: 120_000 });
     }
+    const h3Client = resolve(dir, "http3-client.test");
+    if (h3) execFileSync("go", ["test", "-c", "-tags", "http3", "-o", h3Client, "./internal/server"],
+      { cwd: root, env, timeout: 120_000 });
     execFileSync("openssl", [
       "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
       "-keyout", key, "-out", cert, "-days", "1", "-subj", `/CN=${sni}`,
@@ -4496,6 +4502,7 @@ timeout = "2s"
 [[servers]]
 listen = "${listen}"
 server_names = ["${sni}"]
+${h3 ? "[servers.http3]\nenabled = true" : ""}
 [servers.tls]
 enabled = true
 cert = ${JSON.stringify(cert)}
@@ -4506,6 +4513,7 @@ ca_file = ${JSON.stringify(cert)}
 crl_file = ${JSON.stringify(crl)}
 verify_san = ["${visitor}"]
 [[servers.locations]]
+route_id = "guarded-client"
 match = { type = "exact", path = "/guarded" }
 require_client_cert = true
 return = 204
@@ -4530,6 +4538,7 @@ return = 202
 [[servers]]
 listen = "${required}"
 server_names = ["${sni}"]
+${h3 ? "[servers.http3]\nenabled = true" : ""}
 [servers.tls]
 enabled = true
 cert = ${JSON.stringify(cert)}
@@ -4636,10 +4645,30 @@ proxy_pass = "https://${disconnected}"
       });
     };
     expect(await attemptTLS(listen, valid)).toBe(204);
+    const h2 = connectH2(`https://${listen}`, { servername: sni, ca: pem, cert: await readFile(valid), key: privateKey });
+    try {
+      const result = await new Promise<number>((ok, fail) => {
+        h2.once("error", fail);
+        const stream = h2.request({ ":path": "/guarded" });
+        stream.once("error", fail);
+        stream.setTimeout(5000, () => stream.destroy(new Error("HTTP/2 fixture timed out")));
+        stream.once("response", (headers) => ok(Number(headers[":status"])));
+        stream.resume();
+        stream.end();
+      });
+      expect(h2.alpnProtocol).toBe("h2");
+      expect(result).toBe(204);
+    } finally {
+      h2.destroy();
+    }
     for (const leaf of [untrusted, expired, wrongSAN, revoked]) {
       await expect(attemptTLS(listen, leaf)).rejects.toThrow();
     }
     await expect(attemptTLS(required)).rejects.toThrow();
+    if (h3) execFileSync(h3Client, ["-test.run=^TestHTTP3ClientAuthOperatorClient$", "-test.timeout=15s"], {
+      env: { ...env, JUL_MTLS_OPERATOR_FIXTURE: dir, JUL_MTLS_OPERATOR_HTTP3: listen, JUL_MTLS_OPERATOR_HTTP3_REQUIRED: required },
+      timeout: 20_000, stdio: "pipe",
+    });
     expect(await (await client.get(`http://${plain}/trusted`)).text()).toBe("trusted backend");
     expect((await client.get(`http://${plain}/wrong-name`)).status()).toBe(502);
     expect((await client.get(`http://${plain}/missing-client`)).status()).toBe(502);
@@ -4657,7 +4686,7 @@ proxy_pass = "https://${disconnected}"
     const historyBefore = await history();
     await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
     await page.goto(`${adminURL}/operations/diagnose`);
-    const compare = async (data: { question: "tls"; listen: string } |
+    const compare = async (data: { question: "tls"; listen: string; route_id?: string } |
       { question: "backend_tls"; route_id: string } | { question: "backend_tls"; pool: string }) => {
       const inbound = data.question === "tls";
       const response = await adminAPI.post(diagnoseURL, { data });
@@ -4666,14 +4695,16 @@ proxy_pass = "https://${disconnected}"
       expect(native.provenance.provider).toBe("not_used");
       const output = execFileSync(cli, [
         "diagnose", "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s",
-        "--question", data.question, ...(inbound ? ["--listen", data.listen] :
+        "--question", data.question, ...(inbound ? ["--listen", data.listen, ...(data.route_id ? ["--route-id", data.route_id] : [])] :
           "route_id" in data ? ["--route-id", data.route_id] : ["--pool", data.pool]),
       ], { input: token, env, encoding: "utf8", timeout: 10_000 });
       const remote = DiagnosisSchema.parse(JSON.parse(output).diagnosis);
       const radio = page.getByRole("radio", { name: inbound ? /Which certificate is installed/ : /What TLS policy and outcomes/ });
       if (!(await radio.isChecked())) await radio.press("Space");
-      if (inbound) await page.getByLabel("TLS listener", { exact: true }).fill(data.listen);
-      else {
+      if (inbound) {
+        await page.getByLabel("TLS listener", { exact: true }).fill(data.listen);
+        await page.getByLabel("TLS route ID (optional)", { exact: true }).fill(data.route_id ?? "");
+      } else {
         await page.getByLabel("Backend TLS route ID").fill("route_id" in data ? data.route_id : "");
         await page.getByLabel("HTTPS probe pool").fill("pool" in data ? data.pool : "");
       }
@@ -4692,28 +4723,35 @@ proxy_pass = "https://${disconnected}"
       await expect(page.getByRole("article", { name: "Diagnosis finding" })).toContainText(native.code);
       return native;
     };
-    const listener = await compare({ question: "tls", listen });
+    const listener = await compare({ question: "tls", listen, route_id: "guarded-client" });
     const failures = ["client_unknown_authority", "client_invalid_validity_period", "client_san_mismatch", "client_revoked"];
     expect(listener.tls).toMatchObject({
       client_auth: {
-        mode: "request", has_protected_locations: true, shared_listener: true,
-        state: "observed", http3: "not_compiled", crls: 2, san_entries: 2,
+        mode: "request", has_protected_locations: true, shared_listener: true, route_requires_client_cert: true,
+        state: "observed", http3: h3 ? "serving" : "not_compiled", crls: 2, san_entries: 2,
         observations: expect.arrayContaining([
           expect.objectContaining({ stage: "handshake", outcome: "anonymous" }),
           expect.objectContaining({ stage: "http_enforcement", outcome: "client_certificate_required" }),
+          expect.objectContaining({ transport: "tcp", protocol: "h2", outcome: "verified_client" }),
+          ...(h3 ? [expect.objectContaining({ transport: "quic", protocol: "h3", outcome: "verified_client" })] : []),
           ...["verified_client", ...failures].map((outcome) =>
             expect.objectContaining({ stage: "handshake", transport: "tcp", outcome })),
         ]),
       },
     });
     expect(listener.tls?.leaf_sha256).toBeUndefined();
+    await expect(page.getByRole("region", { name: "Inbound client authentication" }))
+      .toContainText("Route guarded-client requires a client certificate: true.");
     for (const outcome of ["anonymous", "client_certificate_required", "verified_client", ...failures]) {
       await expect(page.getByRole("region", { name: "Inbound client authentication" })).toContainText(outcome);
     }
     const mandatory = await compare({ question: "tls", listen: required });
     expect(mandatory.tls?.client_auth).toMatchObject({
       mode: "require", state: "observed",
-      observations: [expect.objectContaining({ stage: "handshake", outcome: "client_certificate_missing" })],
+      observations: expect.arrayContaining([
+        expect.objectContaining({ stage: "handshake", transport: "tcp", outcome: "client_certificate_missing" }),
+        ...(h3 ? [expect.objectContaining({ stage: "handshake", transport: "quic", outcome: "client_certificate_missing" })] : []),
+      ]),
     });
     await expect(page.getByRole("region", { name: "Inbound client authentication" })).toContainText("client_certificate_missing");
     let rejectedRoute: Diagnosis | undefined;

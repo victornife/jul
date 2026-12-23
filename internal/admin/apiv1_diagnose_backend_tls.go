@@ -32,11 +32,15 @@ func normalizeBackendTLSDiagnosisScope(sc adminapi.DiagnosisScope, req adminapi.
 		name = sc.Pool
 		sc.PoolScheme = "https"
 	}
-	if len(name) > 128 || strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != "" ||
-		name == "." || name == ".." || redact.Global().Overlaps(name) {
+	if !validDiagnosisTLSName(name) {
 		return sc, "backend_tls scope must be a safe native route or pool name"
 	}
 	return sc, ""
+}
+
+func validDiagnosisTLSName(name string) bool {
+	return len(name) <= 128 && strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") == "" &&
+		name != "." && name != ".." && !redact.Global().Overlaps(name)
 }
 
 func (s *Server) readBackendTLSDiagnosis(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool, mayObserve, mayReadNames bool) adminapi.Diagnosis {

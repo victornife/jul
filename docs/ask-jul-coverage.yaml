@@ -312,8 +312,10 @@ families:
       absent ACME capability, static SNI selection, a missing listener, leaf
       expiry, rotation and recovery in file-owned and managed mode. The mTLS
       listener finding adds bounded evidence for local client-authentication
-      outcomes without depending on access records. Tagged Go fixtures exercise
-      TCP H1/H2 and QUIC producers separately. A separately authorized TCP TLS
+      outcomes without depending on access records and can report the exact
+      location requirement without claiming route attribution. Embedded Console
+      fixtures use real HTTP/1.1 and HTTP/2 clients and a tagged QUIC client.
+      A separately authorized TCP TLS
       check does not attribute prior client handshakes, inspect an external
       trust store, or trigger ACME issuance. A real loopback DNS-01 ACME renewal
       exercises the process-local exact-domain producer, with a separate API test

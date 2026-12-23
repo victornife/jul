@@ -249,16 +249,17 @@ type DiagnosisTLS struct {
 }
 
 type DiagnosisClientAuth struct {
-	Mode                  string                           `json:"mode"`
-	CAEntries             int                              `json:"ca_entries"`
-	CRLs                  int                              `json:"crls"`
-	SANEntries            int                              `json:"san_entries"`
-	SharedListener        bool                             `json:"shared_listener"`
-	HasProtectedLocations bool                             `json:"has_protected_locations"`
-	HTTP3                 string                           `json:"http3"`
-	State                 string                           `json:"state"`
-	Truncated             bool                             `json:"truncated,omitempty"`
-	Observations          []DiagnosisClientAuthObservation `json:"observations,omitempty"`
+	Mode                    string                           `json:"mode"`
+	CAEntries               int                              `json:"ca_entries"`
+	CRLs                    int                              `json:"crls"`
+	SANEntries              int                              `json:"san_entries"`
+	SharedListener          bool                             `json:"shared_listener"`
+	HasProtectedLocations   bool                             `json:"has_protected_locations"`
+	RouteRequiresClientCert *bool                            `json:"route_requires_client_cert,omitempty"`
+	HTTP3                   string                           `json:"http3"`
+	State                   string                           `json:"state"`
+	Truncated               bool                             `json:"truncated,omitempty"`
+	Observations            []DiagnosisClientAuthObservation `json:"observations,omitempty"`
 }
 
 type DiagnosisClientAuthObservation struct {

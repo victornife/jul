@@ -620,6 +620,23 @@ func TestRenderDiagnosisReloadSeparatesStagingAndAuthorityFromServing(t *testing
 	}
 }
 
+func TestRenderDiagnosisBackendTLSWithoutListenerTLS(t *testing.T) {
+	var out bytes.Buffer
+	renderDiagnosis(&out, adminapi.Diagnosis{
+		Scope: adminapi.DiagnosisScope{Question: adminapi.DiagnosisQuestionBackendTLS},
+		BackendTLS: &adminapi.DiagnosisBackendTLS{
+			Source: "traffic", Transport: "grpc", PolicySource: "route", CAMode: "file_only",
+			ClientInstalled: true, State: "observed",
+			Observations: []adminapi.DiagnosisBackendTLSObservation{{Member: "backend:443", Source: "traffic", Outcome: "verified_server"}},
+		},
+	})
+	for _, want := range []string{"Backend TLS: traffic transport grpc", "client credential installed: true", "traffic backend:443: verified_server"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("want %q in:\n%s", want, out.String())
+		}
+	}
+}
+
 func TestRenderDiagnosisSeparatesWASMPreflightFromServingFailures(t *testing.T) {
 	const digest = "sha256:0123456789abcdef"
 	for _, tc := range []struct {

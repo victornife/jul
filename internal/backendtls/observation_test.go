@@ -65,3 +65,38 @@ func TestTransportEvidenceDoesNotInferPeerVerificationFromHTTPStatus(t *testing.
 		t.Fatalf("response status was conflated with connection evidence: %+v", events)
 	}
 }
+
+func BenchmarkHTTPSExchangeEvidence(b *testing.B) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	client := srv.Client()
+	for _, record := range []bool{false, true} {
+		name := "baseline"
+		if record {
+			name = "recorded"
+		}
+		b.Run(name, func(b *testing.B) {
+			evidence := NewTransportEvidence(nil, "https")
+			req, err := http.NewRequestWithContext(b.Context(), http.MethodGet, srv.URL, nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				started := time.Now()
+				resp, err := client.Do(req)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if record {
+					evidence.RecordHTTP(req.URL.Host, started, resp, nil)
+				}
+				if err := resp.Body.Close(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

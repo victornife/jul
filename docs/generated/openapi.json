@@ -8918,6 +8918,9 @@
                       "additionalProperties": false
                     }
                   },
+                  "route_requires_client_cert": {
+                    "type": "boolean"
+                  },
                   "san_entries": {
                     "type": "integer",
                     "format": "int64"

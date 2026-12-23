@@ -44,7 +44,7 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	// server that predates the field.
 	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, or grpc")
 	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream or backend_tls")
-	fs.StringVar(&f.routeID, "route-id", "", "stable route identifier for --question backend_tls")
+	fs.StringVar(&f.routeID, "route-id", "", "stable route identifier for the tls and backend_tls questions")
 	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
 	fs.StringVar(&f.eventID, "event-id", "", "Jul-issued WAF event ID")
 	fs.StringVar(&f.traceID, "trace-id", "", "WAF trace ID hint (not an event identity)")
@@ -86,8 +86,8 @@ func cmdRemoteDiagnose(args []string) int {
 	if backendTLSQuestion && (strings.TrimSpace(f.routeID) == "") == (strings.TrimSpace(f.pool) == "") {
 		return renderUsageError(common.json, "diagnose", "the backend_tls question requires exactly one of --route-id or --pool")
 	}
-	if !backendTLSQuestion && strings.TrimSpace(f.routeID) != "" {
-		return renderUsageError(common.json, "diagnose", "--route-id applies to the backend_tls question only")
+	if !backendTLSQuestion && !tlsQuestion && strings.TrimSpace(f.routeID) != "" {
+		return renderUsageError(common.json, "diagnose", "--route-id applies to the tls and backend_tls questions only")
 	}
 	if tlsQuestion && strings.TrimSpace(f.listen) == "" {
 		return renderUsageError(common.json, "diagnose", "--listen is required for the tls question")
@@ -250,25 +250,28 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 		if auth := d.TLS.ClientAuth; auth != nil {
 			fmt.Fprintf(w, "Installed client authentication: %s; CA entries %d, CRLs %d, SAN entries %d; shared listener %t; protected locations %t; HTTP/3 %s\n",
 				auth.Mode, auth.CAEntries, auth.CRLs, auth.SANEntries, auth.SharedListener, auth.HasProtectedLocations, auth.HTTP3)
+			if auth.RouteRequiresClientCert != nil {
+				fmt.Fprintf(w, "Route %s requires a client certificate: %t\n", d.Scope.RouteID, *auth.RouteRequiresClientCert)
+			}
 			fmt.Fprintf(w, "Local client-auth evidence: %s (truncated: %t)\n", auth.State, auth.Truncated)
 			for _, event := range auth.Observations {
 				fmt.Fprintf(w, "  %s: %s on %s %s: %s\n", event.Time, event.Stage, event.Transport, event.Protocol, event.Outcome)
 			}
-			if b := d.BackendTLS; b != nil {
-				fmt.Fprintf(w, "Backend TLS: %s transport %s; %s policy; trust mode %s; minimum TLS %s; server verification disabled %t\n",
-					b.Source, b.Transport, b.PolicySource, b.CAMode, b.MinVersion, b.VerificationDisabled)
-				if b.ServerName != "" {
-					fmt.Fprintf(w, "Expected server name: %s\n", b.ServerName)
-				}
-				fmt.Fprintf(w, "Peer identity requirements: %d; client credential installed: %t\n", b.PeerIdentityCount, b.ClientInstalled)
-				if b.ClientNotBefore != "" || b.ClientNotAfter != "" {
-					fmt.Fprintf(w, "Client credential validity: %s to %s\n", b.ClientNotBefore, b.ClientNotAfter)
-				}
-				fmt.Fprintf(w, "Recent backend evidence: %s (truncated: %t)\n", b.State, b.Truncated)
-				for _, event := range b.Observations {
-					fmt.Fprintf(w, "  %s: %s %s: %s\n", event.Time, event.Source, event.Member, event.Outcome)
-				}
-			}
+		}
+	}
+	if b := d.BackendTLS; b != nil {
+		fmt.Fprintf(w, "Backend TLS: %s transport %s; %s policy; trust mode %s; minimum TLS %s; server verification disabled %t\n",
+			b.Source, b.Transport, b.PolicySource, b.CAMode, b.MinVersion, b.VerificationDisabled)
+		if b.ServerName != "" {
+			fmt.Fprintf(w, "Expected server name: %s\n", b.ServerName)
+		}
+		fmt.Fprintf(w, "Peer identity requirements: %d; client credential installed: %t\n", b.PeerIdentityCount, b.ClientInstalled)
+		if b.ClientNotBefore != "" || b.ClientNotAfter != "" {
+			fmt.Fprintf(w, "Client credential validity: %s to %s\n", b.ClientNotBefore, b.ClientNotAfter)
+		}
+		fmt.Fprintf(w, "Recent backend evidence: %s (truncated: %t)\n", b.State, b.Truncated)
+		for _, event := range b.Observations {
+			fmt.Fprintf(w, "  %s: %s %s: %s\n", event.Time, event.Source, event.Member, event.Outcome)
 		}
 	}
 	for _, ev := range d.Evidence {

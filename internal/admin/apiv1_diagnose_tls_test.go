@@ -41,7 +41,10 @@ func TestDiagnoseTLSReadsBoundPreHTTPEvidence(t *testing.T) {
 			Listen: addr,
 			TLS: &config.TLSConfig{Enabled: true, Cert: cert, Key: key,
 				ClientAuth: &config.ClientAuthConfig{Mode: "require", CAFile: caFile}},
-			Locations: []config.LocationConfig{{RequireClientCert: true}},
+			Locations: []config.LocationConfig{
+				{RouteID: new("guarded"), RequireClientCert: true},
+				{RouteID: new("public")},
+			},
 		}},
 	}
 	serving := server.New(cfg, cfg, lifecycle.ComputeFingerprint(cfg), slog.New(slog.DiscardHandler),
@@ -108,6 +111,17 @@ func TestDiagnoseTLSReadsBoundPreHTTPEvidence(t *testing.T) {
 	if denied.TLS == nil || denied.TLS.ClientAuth == nil || denied.TLS.ClientAuth.State != "permission_denied" ||
 		len(denied.TLS.ClientAuth.Observations) != 0 {
 		t.Fatalf("status-only scope disclosed handshake history: %+v", denied)
+	}
+	for _, route := range []string{"guarded", "public", "not-on-listener"} {
+		_, d, _ := diagnoseRequest(t, s, `{"question":"tls","listen":"`+addr+`","route_id":"`+route+`"}`, t.Context())
+		if route == "not-on-listener" {
+			if d.Code != adminapi.DiagnosisObservationUnavailable || d.TLS == nil || d.TLS.ClientAuth != nil {
+				t.Fatalf("unbound route must not get listener policy: %+v", d)
+			}
+		} else if d.TLS == nil || d.TLS.ClientAuth == nil ||
+			d.TLS.ClientAuth.RouteRequiresClientCert == nil || *d.TLS.ClientAuth.RouteRequiresClientCert != (route == "guarded") {
+			t.Fatalf("incorrect client-auth policy for %s: %+v", route, d)
+		}
 	}
 }
 

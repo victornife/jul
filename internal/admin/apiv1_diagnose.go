@@ -130,8 +130,8 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 	if question != adminapi.DiagnosisQuestionReload && strings.TrimSpace(req.ApplyID) != "" {
 		return sc, "apply_id applies to the reload question only"
 	}
-	if question != adminapi.DiagnosisQuestionBackendTLS && strings.TrimSpace(req.RouteID) != "" {
-		return sc, "route_id applies to the backend_tls question only"
+	if question != adminapi.DiagnosisQuestionBackendTLS && question != adminapi.DiagnosisQuestionTLS && strings.TrimSpace(req.RouteID) != "" {
+		return sc, "route_id applies to the tls and backend_tls questions only"
 	}
 	switch q := question; q {
 	case "", adminapi.DiagnosisQuestionRoute:
