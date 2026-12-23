@@ -55,6 +55,7 @@ func (h *pluginReloadHarness) writeConfig(pin string) {
 [plugins.p]
 path = %q
 sha256 = %q
+timeout = "5s"
 
 [[servers]]
 listen = %q

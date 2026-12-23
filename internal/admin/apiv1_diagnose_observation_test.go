@@ -577,6 +577,25 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 	}
 }
 
+func TestWAFEvaluationContextRejectsInvalidTransportInput(t *testing.T) {
+	s := newTestServer(t, config.AdminConfig{}, newDiagnoseFixture().deps())
+	for _, tc := range []struct {
+		method, body string
+		status       int
+	}{
+		{http.MethodGet, "", http.StatusBadRequest},
+		{http.MethodPost, `{"event_id":`, http.StatusBadRequest},
+	} {
+		r := httptest.NewRequest(tc.method, "/api/v1/diagnose/waf-evaluation-context", strings.NewReader(tc.body))
+		r.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.handleV1WAFEvaluationContext(rec, r)
+		if rec.Code != tc.status {
+			t.Errorf("%s: got %d %s, want %d", tc.method, rec.Code, rec.Body, tc.status)
+		}
+	}
+}
+
 func TestWAFEvaluationContextBoundsStalledEvidenceReader(t *testing.T) {
 	deps := newDiagnoseFixture().deps()
 	deps.WAFCompiled = true

@@ -93,6 +93,35 @@ func TestResponseReadAndTypedDecodeFailures(t *testing.T) {
 	}
 }
 
+func TestExportWAFEvaluationContext(t *testing.T) {
+	c, err := New(Config{Endpoint: "http://127.0.0.1:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const event = "wev_0123456789abcdef0123456789abcdef"
+	for _, status := range []int{http.StatusOK, http.StatusForbidden} {
+		c.http = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodPost || r.URL.Path != "/api/v1/diagnose/waf-evaluation-context" {
+				t.Fatalf("unexpected request: %s %s", r.Method, r.URL)
+			}
+			if status == http.StatusForbidden {
+				return jsonResp(status, `{"error":{"code":"forbidden","message":"denied"}}`), nil
+			}
+			return jsonResp(status, `{"schema":"jul.waf-evaluation-context.v1","event_id":"`+event+`"}`), nil
+		})}
+		got, _, err := c.ExportWAFEvaluationContext(t.Context(), adminapi.WAFEvaluationContextRequest{
+			EventID: event, OperatorBenign: true,
+		})
+		if status == http.StatusOK && (err != nil || got.EventID != event) {
+			t.Fatalf("export = %+v, %v", got, err)
+		}
+		var apiErr *APIError
+		if status == http.StatusForbidden && (!errors.As(err, &apiErr) || got.EventID != "") {
+			t.Fatalf("forbidden export = %+v, %v", got, err)
+		}
+	}
+}
+
 func TestOptionalQueryAndGeneratedMutationKeys(t *testing.T) {
 	var rawQueries []string
 	ts := http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
