@@ -143,6 +143,11 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 		if sc.RequestID == "" || sc.IntendedTarget != "" {
 			return sc, "traffic diagnosis requires request_id and does not take intended_target"
 		}
+	case adminapi.DiagnosisQuestionLifecycle:
+		sc.Question = q
+		if sc.RequestID == "" || sc.IntendedTarget != "" {
+			return sc, "lifecycle diagnosis requires request_id and does not take intended_target"
+		}
 	case adminapi.DiagnosisQuestionGRPC:
 		sc.Question = q
 		if sc.RequestID == "" || sc.IntendedTarget != "" {
@@ -200,7 +205,7 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, ""
 		}
 	default:
-		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, grpc or triage"
+		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, grpc, triage or lifecycle"
 	}
 	if sc.EventID != "" || sc.TraceID != "" {
 		return sc, "event_id and trace_id apply to the waf question only"
@@ -242,6 +247,11 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 // abandons the rest. The worker keeps the principal's slot until it finishes,
 // so an abandoned read still counts against the one-diagnosis limit.
 func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.DiagnosisScope, req adminapi.DiagnoseRequest) (adminapi.Diagnosis, int, error) {
+	if scope.Question == adminapi.DiagnosisQuestionLifecycle {
+		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
+			return s.readLifecycleDiagnosis(ctx, r, live, d, authorized)
+		})
+	}
 	if scope.Question == adminapi.DiagnosisQuestionTriage {
 		readTraffic := callerHas(r, rbac.ObservabilityRead)
 		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
@@ -763,9 +773,13 @@ func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationSta
 
 func diagnosisLogBytes(e observability.LogEntry, raw []byte) int {
 	// These fields are intentionally excluded from the public log JSON.
+	cacheBytes := 0
+	if e.CacheExchange != 0 {
+		cacheBytes = 8
+	}
 	return len(raw) + len(e.ClientPath) + len(e.ServingListener) + len(e.RouteID) + 5 + e.RateDecision.EvidenceBytes() +
 		len(e.GRPC.Mode) + len(e.GRPC.Outcome) + len(e.GRPC.RPC) + len(e.GRPC.Descriptor) + len(e.GRPC.Status) + len(e.GRPC.Backend) +
-		e.Plugin.EvidenceBytes()
+		e.Plugin.EvidenceBytes() + len(e.WAFEventID) + cacheBytes
 }
 
 func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
@@ -779,6 +793,8 @@ func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
 		Plugin:               e.Plugin,
 		ClientPath:           e.ClientPath,
 		Traffic:              e.Traffic, RateDecision: e.RateDecision, PacingReason: e.PacingReason, Listen: e.ServingListener, TLS: e.TLS,
+		CacheExchange: e.CacheExchange,
+		WAFEventID:    e.WAFEventID,
 	}
 	for _, at := range e.Attempts {
 		rec.Attempts = append(rec.Attempts, adminapi.DiagnosisAttempt{

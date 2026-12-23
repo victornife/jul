@@ -301,6 +301,34 @@ grpc = true
           .press("Space");
         await page.getByLabel("Method", { exact: true }).fill("POST");
         await page.getByLabel("Host (with port when not 80/443)").fill(listen);
+        await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
+        await page.getByLabel("Path (no query)").fill("/v1/echo");
+        for (const [id, outcome, status] of [
+          ["grpc-rejected", "mapping_rejected", 400],
+          ["grpc-application-status", "application_status", 404],
+        ] as const) {
+          const result = await api.post("/api/v1/diagnose", {
+            data: { question: "lifecycle", method: "POST", host: listen, path: "/v1/echo", request_id: id },
+          });
+          expect(result.status(), await result.text()).toBe(200);
+          const observed = DiagnosisSchema.parse(await result.json());
+          expect(observed).toMatchObject({
+            lifecycle: { status, ...(outcome === "mapping_rejected" ? { dispatch_state: "not_run" } : {}) },
+            evidence: expect.arrayContaining([
+              expect.objectContaining({ grpc_outcome: expect.objectContaining({ outcome, mode: "transcoded" }) }),
+            ]),
+          });
+          expect(stable(DiagnosisSchema.parse(cli(
+            "diagnose", "--question", "lifecycle", "--method", "POST", "--host",
+            listen, "--path", "/v1/echo", "--request-id", id,
+          ).diagnosis))).toEqual(stable(observed));
+          await page.getByLabel("Request ID (X-Request-ID)").fill(id);
+          const response = page.waitForResponse((res) => res.url().endsWith("/api/v1/diagnose"));
+          await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+          expect(stable(DiagnosisSchema.parse(await (await response).json()))).toEqual(stable(observed));
+          await expect(page.getByLabel("Exact request lifecycle")).toContainText(String(status));
+        }
+        await page.getByRole("radio", { name: "What happened to this gRPC request?" }).press("Space");
         const nativeStatus = await sendNativeGRPC(listen, "grpc-native");
         expect(nativeStatus).toBe("14");
         const nativeFinding = await diagnose(

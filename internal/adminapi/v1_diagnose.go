@@ -68,20 +68,22 @@ const (
 	DiagnosisTLSNotYetValid        = "tls.not_yet_valid"
 	DiagnosisTLSHandshakeObserved  = "tls.handshake_observed"
 	DiagnosisTriageObserved        = "triage.population_observed"
+	DiagnosisLifecycleObserved     = "lifecycle.exchange_observed"
 )
 
 // Diagnosis questions. The empty question is the route question.
 const (
-	DiagnosisQuestionRoute    = "route"
-	DiagnosisQuestionCache    = "cache"
-	DiagnosisQuestionUpstream = "upstream"
-	DiagnosisQuestionTraffic  = "traffic"
-	DiagnosisQuestionWAF      = "waf"
-	DiagnosisQuestionReload   = "reload"
-	DiagnosisQuestionDisk     = "disk"
-	DiagnosisQuestionTLS      = "tls"
-	DiagnosisQuestionGRPC     = "grpc"
-	DiagnosisQuestionTriage   = "triage"
+	DiagnosisQuestionRoute     = "route"
+	DiagnosisQuestionCache     = "cache"
+	DiagnosisQuestionUpstream  = "upstream"
+	DiagnosisQuestionTraffic   = "traffic"
+	DiagnosisQuestionWAF       = "waf"
+	DiagnosisQuestionReload    = "reload"
+	DiagnosisQuestionDisk      = "disk"
+	DiagnosisQuestionTLS       = "tls"
+	DiagnosisQuestionGRPC      = "grpc"
+	DiagnosisQuestionTriage    = "triage"
+	DiagnosisQuestionLifecycle = "lifecycle"
 )
 
 // AllowsDiagnosisHandoff is the explicit allowlist for Ask Jul projections.
@@ -204,7 +206,30 @@ type Diagnosis struct {
 	Disk        *DiagnosisDisk             `json:"disk,omitempty"`
 	TLS         *DiagnosisTLS              `json:"tls,omitempty"`
 	CachePurge  *DiagnosisCachePurgeReview `json:"cache_purge_review,omitempty"`
+	CacheTool   *DiagnosisCacheToolContext `json:"cache_tool_context,omitempty"`
 	Triage      *DiagnosisTriage           `json:"triage,omitempty"`
+	Lifecycle   *DiagnosisLifecycle        `json:"lifecycle,omitempty"`
+}
+
+// DiagnosisLifecycle describes the retained exchange, not the simulated route.
+// Status is the response status Jul recorded, not proof of delivery.
+type DiagnosisLifecycle struct {
+	RouteID       string             `json:"route_id,omitempty"`
+	LastStage     string             `json:"last_observed_stage"`
+	Status        int                `json:"status,omitempty"`
+	TerminalState string             `json:"terminal_state"`
+	DispatchState string             `json:"dispatch_state"`
+	CacheState    string             `json:"cache_state"`
+	Attempts      []DiagnosisAttempt `json:"attempts,omitempty"`
+	AttemptsTotal int                `json:"attempts_total"`
+	Responder     string             `json:"responder,omitempty"`
+	WAFState      string             `json:"waf_state"`
+}
+
+// DiagnosisCacheToolContext carries display context only, never a selector.
+type DiagnosisCacheToolContext struct {
+	Host    string `json:"host"`
+	RouteID string `json:"route_id"`
 }
 
 // DiagnosisCachePurgeReview is a proposed native preview input, not a preview

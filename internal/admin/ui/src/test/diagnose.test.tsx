@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
 import { OperationsPanel } from "@/features/operations/OperationsPanel.tsx";
@@ -1831,6 +1831,45 @@ describe("diagnose panel", () => {
     expect(screen.getByRole("note")).toHaveTextContent(
       "Without cache:inspect the finding shows the serving cache policy only",
     );
+  });
+
+  it.each(["current", "stale"] as const)("rechecks a %s lifecycle cache shortcut without selecting a purge", async (freshness) => {
+    const d: Diagnosis = {
+      ...finding(),
+      code: "lifecycle.exchange_observed",
+      conclusion: "observed",
+      scope: { method: "GET", host: "127.0.0.1:18081", path: "/api/", request_id: "diag-c1", question: "lifecycle" },
+      lifecycle: {
+        route_id: "api", status: 200, last_observed_stage: "cache",
+        terminal_state: "response_status_recorded", dispatch_state: "not_run",
+        cache_state: "observed", waf_state: "unavailable", attempts_total: 0,
+      },
+      cache_tool_context: { host: "127.0.0.1:18081", route_id: "api" },
+    };
+    const fetcher = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(json(d))
+      .mockResolvedValueOnce(json(freshness === "current" ? d : {
+        ...d, code: "evidence.stale_generation", freshness: { ...d.freshness, state: freshness }, cache_tool_context: undefined,
+      }));
+    globalThis.fetch = fetcher;
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("What happened in this exact request?"));
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), { target: { value: d.scope.host } });
+    fireEvent.change(screen.getByLabelText("Path (no query)"), { target: { value: d.scope.path } });
+    fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), { target: { value: d.scope.request_id } });
+    fireEvent.click(screen.getByRole("button", { name: /^Diagnose$/ }));
+    expect(await screen.findByLabelText("Exact request lifecycle")).toHaveTextContent("Upstream dispatch: not run");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Cache Invalidation" }));
+    if (freshness === "current") {
+      const panel = await screen.findByLabelText("Scoped cache invalidation");
+      expect(panel).toHaveTextContent("Diagnosed host 127.0.0.1:18081, route api");
+      for (const input of within(panel).getAllByRole("textbox")) expect(input).toHaveValue("");
+    } else {
+      expect(await screen.findByRole("alert")).toHaveTextContent("cache context is stale");
+      expect(screen.queryByLabelText("Scoped cache invalidation")).not.toBeInTheDocument();
+    }
+    expect(fetcher.mock.calls.map(([input]) => requestPath(input))).toEqual(["/api/v1/diagnose", "/api/v1/diagnose"]);
+    expect(requestBody(fetcher.mock.calls[1]?.[1])).toMatchObject({ sent_under: d.target, path: "/api/" });
   });
 
   it("shows an upstream pool and a missing route without inventing a target", async () => {

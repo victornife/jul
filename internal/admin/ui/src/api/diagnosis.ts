@@ -319,7 +319,7 @@ export const DiagnosisSchema = z.object({
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
     question: z
-      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "grpc", "triage"])
+      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "grpc", "triage", "lifecycle"])
       .optional(),
     sni: z.string().optional(),
     tls_check: z.boolean().optional(),
@@ -338,6 +338,27 @@ export const DiagnosisSchema = z.object({
   reload: DiagnosisReloadSchema.optional(),
   disk: DiagnosisDiskSchema.optional(),
   triage: DiagnosisTriageSchema.optional(),
+  lifecycle: z
+    .object({
+      route_id: z.string().optional(),
+      last_observed_stage: z.string(),
+      status: z.number().optional(),
+      terminal_state: z.string(),
+      dispatch_state: z.string(),
+      cache_state: z.string(),
+      waf_state: z.string(),
+      attempts_total: z.number(),
+      attempts: z.array(z.object({
+        n: z.number(),
+        backend: z.string(),
+        outcome: z.string(),
+        status: z.number().optional(),
+        tls_failure: z.string().optional(),
+      })).optional(),
+      responder: z.string().optional(),
+    })
+    .optional(),
+  cache_tool_context: z.object({ host: z.string().min(1), route_id: z.string().min(1) }).optional(),
   cache_purge_review: z
     .object({
       token: z.string().min(1),

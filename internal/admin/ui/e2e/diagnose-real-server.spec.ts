@@ -3861,6 +3861,69 @@ cache = true
       "--request-id", "range-waiter")).toMatchObject({
       diagnosis: { code: refusal.code, scope: refusal.scope, target: refusal.target },
     });
+    const lifecycleInput = { question: "lifecycle", method: "GET", host: listen, path: "/range-refusal", request_id: "range-waiter" };
+    const followed = await client.post(diagnoseURL, { data: lifecycleInput });
+    expect(followed.status(), await followed.text()).toBe(200);
+    const lifecycleRefusal = DiagnosisSchema.parse(await followed.json());
+    expect(lifecycleRefusal).toMatchObject({
+      lifecycle: { route_id: "cache-review", status: 206, dispatch_state: "observed", cache_state: "observed" },
+      evidence: expect.arrayContaining([
+        expect.objectContaining({ decision: expect.objectContaining({ reason: "fill_lock_not_reusable", for_request: true }) }),
+        expect.objectContaining({ decision: expect.objectContaining({ reason: "range_bypass", for_request: true }) }),
+      ]),
+    });
+    const queryCanary = "short-cut-private-query";
+    expect(await (await send(`/shortcut?private=${queryCanary}`, "lifecycle-warm")).text()).toBe("cache fixture\n");
+    const hit = await send(`/shortcut?private=${queryCanary}`, "lifecycle-hit");
+    expect(hit.headers.get("x-cache")).toBe("HIT");
+    expect(await hit.text()).toBe("cache fixture\n");
+    const hitInput = { ...lifecycleInput, path: "/shortcut", request_id: "lifecycle-hit" };
+    const hitFinding = await client.post(diagnoseURL, { data: hitInput });
+    expect(hitFinding.status(), await hitFinding.text()).toBe(200);
+    const lifecycleHit = DiagnosisSchema.parse(await hitFinding.json());
+    expect(lifecycleHit).toMatchObject({
+      lifecycle: { route_id: "cache-review", status: 200, last_observed_stage: "cache", dispatch_state: "not_run", attempts_total: 0 },
+      cache_tool_context: { route_id: "cache-review" },
+      evidence: expect.arrayContaining([
+        expect.objectContaining({ decision: expect.objectContaining({ reason: "fresh_hit", has_query: true, for_request: true }) }),
+      ]),
+    });
+    expect(await hitFinding.text()).not.toContain(queryCanary);
+    expect(cli("diagnose", "--question", "lifecycle", "--host", listen, "--path", "/shortcut",
+      "--request-id", "lifecycle-hit")).toMatchObject({
+      diagnosis: { scope: lifecycleHit.scope, target: lifecycleHit.target, lifecycle: lifecycleHit.lifecycle },
+    });
+    const readOnlyHit = await client.post(diagnoseURL, {
+      data: hitInput, headers: { Authorization: `Bearer ${inspectToken}` },
+    });
+    expect(DiagnosisSchema.parse(await readOnlyHit.json()).cache_tool_context).toBeUndefined();
+    await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
+    await page.getByLabel("Path (no query)").fill(hitInput.path);
+    await page.getByLabel("Request ID (X-Request-ID)").fill(hitInput.request_id);
+    await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+    await expect(page.getByLabel("Exact request lifecycle")).toContainText("Upstream dispatch: not run");
+    const shortcutRequests: string[] = [];
+    const purgePaths = /\/api\/v1\/cache\/purge(?:\/|$)/;
+    await page.route(purgePaths, (route) => {
+      shortcutRequests.push(route.request().url());
+      return route.abort();
+    });
+    const [revalidated] = await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith(diagnoseURL), { timeout: 7_000 }),
+      page.getByRole("button", { name: "Open Cache Invalidation" }).press("Enter"),
+    ]);
+    expect(revalidated.request().postData()).not.toContain(queryCanary);
+    const invalidation = page.getByLabel("Scoped cache invalidation");
+    await expect(invalidation).toContainText("cache-review");
+    await expect(invalidation).toContainText(lifecycleHit.cache_tool_context!.host);
+    for (const input of await invalidation.getByRole("textbox").all()) {
+      await expect(input).toHaveValue("");
+    }
+    expect(page.url()).not.toContain(queryCanary);
+    expect(await page.evaluate(() => JSON.stringify(window.history.state))).not.toContain(queryCanary);
+    expect(shortcutRequests).toEqual([]);
+    await page.unroute(purgePaths);
+    await page.getByRole("radio", { name: "Why did the cache bypass, store or reuse it?" }).press("Space");
     await page.getByLabel("Path (no query)").fill("/review");
     await page.getByLabel("Request ID (X-Request-ID)").fill("cache-review-request");
     const diagnosed = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));
@@ -4195,6 +4258,29 @@ return = 203
     await page.getByLabel("Host (with port when not 80/443)").fill(host);
     await page.getByLabel("Path (no query)").fill("/guest");
     await page.getByLabel("Request ID (X-Request-ID)").fill(requestID);
+    const lifecycleRequest = await api.post(diagnoseURL, {
+      data: { question: "lifecycle", method: "GET", host, path: "/guest", request_id: requestID },
+    });
+    expect(lifecycleRequest.status(), await lifecycleRequest.text()).toBe(200);
+    const lifecycle = DiagnosisSchema.parse(await lifecycleRequest.json());
+    expect(lifecycle).toMatchObject({
+      lifecycle: { route_id: "guest-route", status: 500 },
+      evidence: expect.arrayContaining([
+        expect.objectContaining({ plugin_outcome: expect.objectContaining({
+          plugin: "guest", digest: digest(failedBytes), outcome: "guest_exit",
+        }) }),
+      ]),
+    });
+    const lifecycleCLI = remote("diagnose", "--question", "lifecycle", "--host", host, "--path", "/guest", "--request-id", requestID);
+    const fields = { scope: lifecycle.scope, target: lifecycle.target, evidence: lifecycle.evidence, lifecycle: lifecycle.lifecycle };
+    expect(lifecycleCLI.diagnosis).toMatchObject(fields);
+    await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
+    const lifecycleConsole = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));
+    await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+    expect(DiagnosisSchema.parse(await (await lifecycleConsole).json())).toMatchObject(fields);
+    await expect(page.getByLabel("Exact request lifecycle")).toContainText("500");
+    await expect(page.getByText(/WASM guest_exit/)).toBeVisible();
+    await page.getByRole("radio", { name: "Which route and upstream handled it?" }).press("Space");
     await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
     await expect(page.getByText(/WASM guest_exit/)).toBeVisible();
     await page.getByLabel("Operator-confirmed owner or approval reference").fill("fixture-owner");
@@ -5285,6 +5371,23 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
     );
     expect(retry).toMatchObject({ provenance: { records_read: 3 } });
     await expect(page.getByLabel("Serving pool health")).toContainText(plainBackend);
+    const openLifecycle = async (path: string, id: string) => {
+      await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
+      await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
+      await page.getByLabel("Path (no query)").fill(path);
+      await page.getByLabel("Request ID (X-Request-ID)").fill(id);
+    };
+    const lifecycleCase = (path: string, id: string) => trajectoryCase(
+      "lifecycle.exchange_observed",
+      "observed",
+      { question: "lifecycle", method: "GET", host: scope.host, path, request_id: id },
+      ["--question", "lifecycle", "--host", scope.host, "--path", path, "--request-id", id],
+    );
+    await openLifecycle(retryPath, retryID);
+    expect(await lifecycleCase(retryPath, retryID)).toMatchObject({
+      lifecycle: { status: 200, last_observed_stage: "upstream", attempts_total: 2, responder: plainBackend },
+    });
+    await expect(page.getByLabel("Observed upstream attempts").getByRole("listitem")).toHaveCount(2);
 
     const openTraffic = async (id: string) => {
       await page
@@ -5407,8 +5510,9 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
         ["diagnose", "interrupted_request"],
         ["response", "interrupted_response"],
       ] as const) {
+        const id = `life-waf-${marker}`;
         const sent = await traffic.get(`http://${scope.host}/plain/x`, {
-          headers: { "X-Fixture-Marker": marker },
+          headers: { "X-Fixture-Marker": marker, "X-Request-ID": id },
         });
         expect(sent.status()).toBe(403);
         wafID = sent.headers()["x-jul-waf-event"];
@@ -5419,6 +5523,17 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
           evidence: [{ waf_event: { outcome, origin_reached: marker === "response" } }],
         });
         await expect(page.getByLabel("WAF event", { exact: true })).toContainText(outcome);
+        if (marker === "diagnose") {
+          await openLifecycle("/plain/x", id);
+          expect(await lifecycleCase("/plain/x", id)).toMatchObject({
+            lifecycle: {
+              last_observed_stage: "waf", waf_state: "blocked", dispatch_state: "not_run",
+              status: 403, attempts_total: 0,
+            },
+            evidence: [{ waf_event: { event_id: wafID, outcome, origin_reached: false } }],
+          });
+          await expect(page.getByLabel("Exact request lifecycle")).toContainText("WAF: blocked");
+        }
       }
       for (let i = 0; i < 256; i++) {
         expect(

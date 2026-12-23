@@ -291,6 +291,7 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         <p>{d.summary}</p>
       </header>
       {d.triage ? <TriageFinding d={d.triage} /> : null}
+      {d.lifecycle ? <LifecycleFinding d={d.lifecycle} /> : null}
       {d.tls ? (
         <p>
           Listener {d.scope.listen}, SNI {d.scope.sni}: intent {d.tls.intent}; handshake{" "}
@@ -457,7 +458,9 @@ function Finding({ d }: { readonly d: Diagnosis }) {
       </section>
       {decisions.length > 0 ? (
         <section aria-label="Cache decisions">
-          <h3 className="font-medium">Cache decisions (sampled for this path, newest first)</h3>
+          <h3 className="font-medium">
+            {d.lifecycle ? "Cache decisions for this exchange" : "Cache decisions (sampled for this path, newest first)"}
+          </h3>
           <ul className="list-disc pl-5">
             {decisions.map((ev, i) => (
               <EvidenceLine key={i} ev={ev} intent={intent} />
@@ -519,6 +522,87 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         {d.provenance.provider}
       </p>
     </article>
+  );
+}
+
+function LifecycleFinding({ d }: { readonly d: NonNullable<Diagnosis["lifecycle"]> }) {
+  const label = (value: string) => value.replaceAll("_", " ");
+  return (
+    <section aria-label="Exact request lifecycle" className="space-y-2">
+      <p>Resolved route: <code>{d.route_id ?? "not observed"}</code></p>
+      <p>Last observed stage: {label(d.last_observed_stage)}</p>
+      <p>WAF: {label(d.waf_state)} · Cache: {label(d.cache_state)} · Upstream dispatch: {label(d.dispatch_state)}</p>
+      {d.attempts?.length ? (
+        <ol className="list-decimal pl-5" aria-label="Observed upstream attempts">
+          {d.attempts.map((a) => (
+            <li key={a.n}>
+              <code>{a.backend}</code>: {label(a.outcome)}{a.status ? ` (${String(a.status)})` : ""}
+              {a.tls_failure ? `; ${label(a.tls_failure)}` : ""}
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      {d.responder ? <p>Recorded responder: <code>{d.responder}</code></p> : null}
+      <p>Terminal evidence: {label(d.terminal_state)}{d.status ? ` (${String(d.status)})` : ""}</p>
+    </section>
+  );
+}
+
+function CacheToolShortcut({ finding }: { readonly finding: Diagnosis }) {
+  const { has } = usePermission();
+  const [context, setContext] = useState<Diagnosis["cache_tool_context"]>();
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
+  const offered = finding.cache_tool_context;
+  if (!offered || !has("cache:purge")) return null;
+
+  async function openTool() {
+    if (!offered || pending.current || !has("cache:purge")) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setError("");
+    setLoading(true);
+    const { question, host, path, method, scheme, listen, request_id } = finding.scope;
+    try {
+      const current = await diagnoseRequest({
+        host, path, method, sent_under: finding.target,
+        ...(question ? { question } : {}),
+        ...(scheme ? { scheme } : {}),
+        ...(listen ? { listen } : {}),
+        ...(request_id ? { request_id } : {}),
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      const verified = current.cache_tool_context;
+      if (current.freshness.state !== "current" || !verified ||
+          verified.host !== offered.host || verified.route_id !== offered.route_id) {
+        setError("The cache context is stale, no longer available, or no longer authorized. Diagnose again.");
+        return;
+      }
+      setContext({ host: verified.host, route_id: verified.route_id });
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Unable to verify cache context.");
+    } finally {
+      pending.current = null;
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      {error ? <p role="alert">{error}</p> : null}
+      {context ? (
+        <Suspense fallback={null}>
+          <CacheInvalidationPanel cacheEnabled tagHeaders={[]} displayContext={context} />
+        </Suspense>
+      ) : (
+        <button type="button" onClick={() => void openTool()} disabled={loading}
+          className="rounded border border-jul-border px-3 py-1 text-sm">
+          Open Cache Invalidation
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -1392,7 +1476,7 @@ export function DiagnosePanel() {
     (triageQuestion &&
       ((triageScope === "route" && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(triageRoute.trim())) ||
         (triageScope === "listener" && triageListen.trim() === ""))) ||
-    ((question === "traffic" || question === "grpc") && requestId.trim() === "") ||
+    ((question === "traffic" || question === "grpc" || question === "lifecycle") && requestId.trim() === "") ||
     (needsRoute && (host.trim() === "" || path.trim() === ""));
 
   const canCheckTLS = tlsQuestion && has("diagnose:tls-check");
@@ -1700,6 +1784,7 @@ export function DiagnosePanel() {
             [
               ["route", "Which route and upstream handled it?"],
               ["triage", "Which scope is affected without a request ID?"],
+              ["lifecycle", "What happened in this exact request?"],
               ["cache", "Why did the cache bypass, store or reuse it?"],
               ["upstream", "Is this upstream pool eligible to serve?"],
               ["traffic", "Which traffic control decided this request?"],
@@ -1912,6 +1997,13 @@ export function DiagnosePanel() {
       {loading ? <p role="status">Diagnosing…</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       {finding ? <Finding d={finding} /> : null}
+      {finding?.scope.question === "lifecycle" && !finding.lifecycle && has("observability:read") ? (
+        <button type="button" onClick={() => { setQuestion("triage"); }}
+          className="rounded border border-jul-border px-3 py-1 text-sm">
+          Investigate with route triage
+        </button>
+      ) : null}
+      {finding?.cache_tool_context ? <CacheToolShortcut finding={finding} /> : null}
       {finding?.code === "waf.event_observed" &&
       finding.evidence[0]?.waf_event?.evaluation_scope &&
       has("status:read") &&

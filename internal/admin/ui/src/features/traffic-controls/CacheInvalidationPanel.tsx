@@ -201,6 +201,7 @@ export interface CacheInvalidationPanelProps {
   readonly authorityMode?: string | undefined;
   readonly initialExactURL?: { readonly url: string; readonly route_id: string };
   readonly diagnosisToken?: string;
+  readonly displayContext?: { readonly host: string; readonly route_id: string };
 }
 
 const SELECTOR_KIND_OPTIONS: ReadonlyArray<{
@@ -304,6 +305,7 @@ export function CacheInvalidationPanel({
   authorityMode,
   initialExactURL,
   diagnosisToken,
+  displayContext,
 }: CacheInvalidationPanelProps): React.JSX.Element {
   const uid = useId();
   const { has } = usePermission();
@@ -644,6 +646,13 @@ export function CacheInvalidationPanel({
               : "operational"}
         </span>
       </div>
+
+      {displayContext ? (
+        <p className={HINT_CLS}>
+          Diagnosed host <code>{displayContext.host}</code>, route{" "}
+          <code>{displayContext.route_id}</code>. Choose an invalidation selector below.
+        </p>
+      ) : null}
 
       {!cacheEnabled && (
         <div role="note" className={STAT_CLS + " text-xs text-jul-text"}>

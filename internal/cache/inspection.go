@@ -599,6 +599,10 @@ type exchange struct {
 	clientPath     string
 }
 
+// Cache instances can be replaced while earlier access records are retained.
+// Never associate one of those records with a new instance's decisions.
+var sampledExchanges atomic.Uint64
+
 // withExchange numbers r and records its dispatch identity (method, route
 // listener, serving generation and client path) while decision samples are
 // on. Sampling off costs nothing per request.
@@ -607,7 +611,8 @@ func (c *Cache) withExchange(r *http.Request, route *RouteCacheConfig) *http.Req
 		return r
 	}
 	_, generation := respwriter.ExchangeRegistryFrom(r.Context())
-	ex := exchange{serial: c.exchanges.Add(1), method: r.Method, generation: generation, clientPath: middleware.ClientPathFrom(r.Context())}
+	ex := exchange{serial: sampledExchanges.Add(1), method: r.Method, generation: generation, clientPath: middleware.ClientPathFrom(r.Context())}
+	middleware.RecordCacheExchange(r.Context(), ex.serial)
 	if route != nil {
 		ex.listen = route.listen
 	}

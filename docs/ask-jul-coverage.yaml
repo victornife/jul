@@ -102,6 +102,7 @@ families:
     note: 'Native upstream pool owner; Lean CLI/API and Console: U1–U6 cover
       a bounded current pool view, probe state, stale and denied references,
       and a static HTTP(S) pool retry with an exact completed request in a full tail.
+      The lifecycle question presents the same ordered attempts and responding member.
       Request attribution distinguishes a TLS failure, an explicit pre-connection
       refusal and an actual upstream response; missing evidence stays unknown.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
@@ -145,7 +146,10 @@ families:
       lab distinguishes a refused stale copy from a replacement response that was
       not stored. Console-tagged CLI/API/Console fixtures in both authorities also
       verify a standalone reuse refusal when an authenticated range waiter cannot
-      reuse a concurrent anonymous fill and receives a fresh origin 206.
+      reuse a concurrent anonymous fill and receives a fresh origin 206. The lifecycle
+      question joins that refusal and a query-bearing hit to their completed exchanges.
+      The read-only shortcut revalidates the host and route and opens the native tool
+      with a blank selector, no query and no preview or invalidation request.
     evidence: ../examples/ask-jul-baseline/diagnose/README.md
   propose:
     level: partial

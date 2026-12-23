@@ -36,14 +36,47 @@ type UpstreamAttempt struct {
 // the backend whose response Jul relayed, if any. Responder is set only when
 // an upstream produced the response; a Jul-generated error leaves it empty.
 type UpstreamAttempts struct {
-	List         [MaxRecordedAttempts]UpstreamAttempt
-	N            int
-	Total        int
-	Responder    string
-	RouteID      string
-	NotAttempted string
-	GRPC         GRPCRequestOutcome
-	Plugin       PluginInvocationOutcome
+	List           [MaxRecordedAttempts]UpstreamAttempt
+	N              int
+	Total          int
+	Responder      string
+	RouteID        string
+	NotAttempted   string
+	GRPC           GRPCRequestOutcome
+	Plugin         PluginInvocationOutcome
+	CacheExchange  uint64
+	WAFEventID     string
+	cacheAmbiguous bool
+	wafAmbiguous   bool
+}
+
+// RecordCacheExchange binds a cache owner's private serial to this request.
+func RecordCacheExchange(ctx context.Context, serial uint64) {
+	if scope := requestScopeFrom(ctx); scope != nil && scope.attempts != nil && serial != 0 {
+		h := scope.attempts
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.v.cacheAmbiguous || h.v.CacheExchange != 0 && h.v.CacheExchange != serial {
+			h.v.CacheExchange, h.v.cacheAmbiguous = 0, true
+			return
+		}
+		h.v.CacheExchange = serial
+	}
+}
+
+// RecordWAFEvent associates an event retained by the local WAF owner. Never
+// recover this association from a request or response header.
+func RecordWAFEvent(ctx context.Context, id string) {
+	if scope := requestScopeFrom(ctx); scope != nil && scope.attempts != nil && id != "" {
+		h := scope.attempts
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.v.wafAmbiguous || h.v.WAFEventID != "" && h.v.WAFEventID != id {
+			h.v.WAFEventID, h.v.wafAmbiguous = "", true
+			return
+		}
+		h.v.WAFEventID = id
+	}
 }
 
 // PluginInvocationOutcome identifies a failed call without retaining guest errors.

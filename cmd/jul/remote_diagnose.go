@@ -43,7 +43,7 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, grpc, or triage")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, grpc, triage, or lifecycle")
 	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream or triage")
 	fs.StringVar(&f.routeID, "route-id", "", "stable route ID for --question triage")
 	fs.IntVar(&f.windowSeconds, "window-seconds", 0, "triage sample window (5 to 60 seconds; default 10)")
@@ -131,6 +131,9 @@ func cmdRemoteDiagnose(args []string) int {
 	if question == adminapi.DiagnosisQuestionGRPC && strings.TrimSpace(f.requestID) == "" {
 		return renderUsageError(common.json, "diagnose", "--request-id is required for the grpc question")
 	}
+	if question == adminapi.DiagnosisQuestionLifecycle && (strings.TrimSpace(f.requestID) == "" || f.intended != "") {
+		return renderUsageError(common.json, "diagnose", "the lifecycle question requires --request-id and does not take --intended-target")
+	}
 	if wafQuestion {
 		n := 0
 		for _, id := range []string{f.eventID, f.traceID, f.requestID} {
@@ -176,7 +179,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
 	}
 	switch question {
-	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage:
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionLifecycle:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -247,6 +250,21 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	}
 	if d.Triage != nil {
 		renderTriage(w, d.Triage)
+	}
+	if l := d.Lifecycle; l != nil {
+		fmt.Fprintf(w, "Lifecycle: route %s; last observed %s; dispatch %s; WAF %s; cache %s\n",
+			emptyDash(l.RouteID), l.LastStage, l.DispatchState, l.WAFState, l.CacheState)
+		fmt.Fprintf(w, "  Terminal: %s", l.TerminalState)
+		if l.Status != 0 {
+			fmt.Fprintf(w, " (%d)", l.Status)
+		}
+		fmt.Fprintln(w)
+		for _, attempt := range l.Attempts {
+			fmt.Fprintf(w, "  Attempt %d: %s %s\n", attempt.N, attempt.Backend, attempt.Outcome)
+		}
+		if l.Responder != "" {
+			fmt.Fprintf(w, "  Responder: %s\n", l.Responder)
+		}
 	}
 	for _, ev := range d.Evidence {
 		switch {
@@ -424,6 +442,7 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	if d.Scope.Question != adminapi.DiagnosisQuestionCache &&
 		d.Scope.Question != adminapi.DiagnosisQuestionReload &&
 		d.Scope.Question != adminapi.DiagnosisQuestionTriage &&
+		d.Scope.Question != adminapi.DiagnosisQuestionLifecycle &&
 		d.Scope.Question != adminapi.DiagnosisQuestionDisk {
 		fmt.Fprintf(w, "Upstream attribution:  %s\n", d.Attribution)
 	}
