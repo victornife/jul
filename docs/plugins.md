@@ -214,6 +214,7 @@ signature/provenance verification, which is tracked separately.
 | Recent correlated `guest_exit`, current loaded digest and ABI, one stable location consumer | Review an explicitly selected prior revision. |
 | Successful managed History entry whose pre-apply configuration pins the same module digest with the same consumer and host grants | Use it as evidence of prior use, not as proof of the bytes currently staged. |
 | Uploaded `.wasm` asset exists, matches the prior pin and negotiates the declared ABI | Preview only the module path and pin; preserve plugin scope, ABI, and host grants. |
+| Access records disabled, request evidence unavailable, or a trap without a typed guest exit | No revision review; these observations do not establish that a guest exited. |
 | Missing usable History, stale generation, unknown failure, shared consumers, missing asset, changed bytes, wrong digest or incompatible ABI | No handoff. Inspect native History, the rejected reload receipt, or plugin inventory as applicable. |
 | File-owned authority | Native review does not grant publication rights or create missing managed History. The file owner retains control of publication and recovery. |
 

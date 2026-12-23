@@ -3704,7 +3704,7 @@ test(`WASM revision review and native publication (${authority})`, async ({ page
     const seed = resolve(dir, "seed.wasm");
     await writeFile(seed, priorBytes, { mode: 0o600 });
     const configPath = resolve(dir, "jul.toml");
-    const source = (path: string, pin: string, mode: "managed" | "file_owned" = "managed") => `
+    const source = (path: string, pin: string, mode: "managed" | "file_owned" = "managed", accessLog = true) => `
 [global]
 config_authority = "${mode}"
 [admin]
@@ -3730,6 +3730,7 @@ name = "fixture-reader"
 role = "fixture-reader"
 token = "\${env:WASM_FIXTURE_READER}"
 [observability.access_log]
+${accessLog ? "" : "enabled = false"}
 sinks = ["file"]
 file = ${JSON.stringify(resolve(dir, "access.log"))}
 format = "json"
@@ -3765,9 +3766,9 @@ return = 203
       return (await result.json()).base_version as string;
     };
     const apply = async (...args: string[]) => remote("apply", "--base-version", await base(), "--poll-timeout", "10s", ...args);
-    const publish = async (path: string, pin: string) => {
+    const publish = async (path: string, pin: string, accessLog = true) => {
       const candidate = resolve(dir, "candidate.toml");
-      await writeFile(candidate, source(path, pin), { mode: 0o600 });
+      await writeFile(candidate, source(path, pin, "managed", accessLog), { mode: 0o600 });
       const receipt = await apply("--config", candidate);
       expect(receipt).toMatchObject({ terminal: true, outcome: "applied_live" });
       return receipt;
@@ -3926,6 +3927,72 @@ return = 203
     }
     await installed(digest(failedBytes));
     expect((await traffic.get("/guest")).status()).toBe(500);
+    expect((await traffic.get("/control")).status()).toBe(203);
+    const diagnosePluginRequest = async (id: string) => {
+      const result = await api.post(diagnoseURL, {
+        data: { method: "GET", host, path: "/guest", request_id: id },
+      });
+      expect(result.status(), await result.text()).toBe(200);
+      return DiagnosisSchema.parse(await result.json());
+    };
+    const compareWithoutHandoff = async (id: string, expectedText: RegExp) => {
+      const native = await diagnosePluginRequest(id);
+      const cli = DiagnosisSchema.parse(remote("diagnose", "--host", host, "--path", "/guest", "--request-id", id).diagnosis);
+      const evidence = { code: native.code, conclusion: native.conclusion, evidence: native.evidence };
+      expect(cli).toMatchObject(evidence);
+      await page.goto(`${adminURL}/operations/diagnose`);
+      await page.getByLabel("Host (with port when not 80/443)").fill(host);
+      await page.getByLabel("Path (no query)").fill("/guest");
+      await page.getByLabel("Request ID (X-Request-ID)").fill(id);
+      const [result] = await Promise.all([
+        page.waitForResponse((res) => res.url().endsWith(diagnoseURL)),
+        page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter"),
+      ]);
+      expect(result.status(), await result.text()).toBe(200);
+      expect(DiagnosisSchema.parse(await result.json())).toMatchObject(evidence);
+      await expect(page.getByRole("article", { name: "Diagnosis finding" })).toContainText(expectedText);
+      await expect(page.getByRole("button", { name: "Review correction" })).toHaveCount(0);
+      const refused = await api.post(proposalURL, { data: { ...reviewReq, finding: native } });
+      expect(refused.status(), await refused.text()).toBe(409);
+      return native;
+    };
+    const missingRequest = randomUUID();
+    const missing = await compareWithoutHandoff(missingRequest, /no access record carries request ID/);
+    expect(missing.code).toBe("evidence.observation_unavailable");
+    expect(missing.evidence.some((ev) => ev.plugin_outcome)).toBe(false);
+
+    // A plain trap has no typed guest exit; it cannot qualify a revision.
+    const trapBytes = Buffer.from(header + "0105016000017f030201000503010001" + exported + "000a05010300000b", "hex");
+    expect(WebAssembly.validate(trapBytes)).toBe(true);
+    const trap = await upload("trap.wasm", trapBytes);
+    if (authority === "managed") {
+      await publish(trap, digest(trapBytes));
+    } else {
+      await ownerPublish(source(trap, digest(trapBytes), authority), 500);
+    }
+    const runtimeFailure = async () => {
+      const response = await traffic.get("/guest");
+      expect(response.status()).toBe(500);
+      const id = response.headers()["x-request-id"];
+      if (!id) throw new Error("Guest response did not include a request ID");
+      return id;
+    };
+    await expect.poll(async () => (await diagnosePluginRequest(await runtimeFailure())).evidence
+      .find((ev) => ev.plugin_outcome)?.plugin_outcome?.outcome).toBe("unattributed_call_failure");
+    const unattributed = await compareWithoutHandoff(await runtimeFailure(), /WASM unattributed_call_failure/);
+    expect(unattributed.evidence).toEqual(expect.arrayContaining([expect.objectContaining({
+      plugin_outcome: expect.objectContaining({ digest: digest(trapBytes), outcome: "unattributed_call_failure" }),
+    })]));
+    if (authority === "managed") {
+      await publish(failed, digest(failedBytes), false);
+    } else {
+      await ownerPublish(source(failed, digest(failedBytes), authority, false), 500);
+    }
+    await expect.poll(async () => (await diagnosePluginRequest(missingRequest)).summary).toContain("access records are disabled");
+    const disabled = await compareWithoutHandoff(await runtimeFailure(), /access records are disabled/);
+    expect(disabled.code).toBe("evidence.observation_unavailable");
+    expect(disabled.evidence.some((ev) => ev.plugin_outcome)).toBe(false);
+    await installed(digest(failedBytes));
     expect((await traffic.get("/control")).status()).toBe(203);
     if (authority === "file_owned") return;
     // This valid v1 module compiles but traps at native activation.

@@ -218,7 +218,9 @@ families:
     level: partial
     note: >-
       Provider-off console/wasmplugins fixtures in managed and file-owned authority correlate a real
-      guest exit to the installed digest, ABI and stable route in CLI, API and Console. Tagged lifecycle tests separately verify
+      guest exit to the installed digest, ABI and stable route in CLI, API and Console. The same clients
+      distinguish missing request evidence, disabled access records, and a trap without a typed guest exit;
+      none permits revision review. Tagged lifecycle tests separately verify
       rejected pin, compilation and activation candidates; those are not serving observations.
     evidence: https://github.com/victornife/jul/pull/843
   propose:
