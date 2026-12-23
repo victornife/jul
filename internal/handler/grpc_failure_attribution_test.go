@@ -11,11 +11,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/middleware"
 	"jul/internal/upstream"
 )
 
@@ -51,6 +53,36 @@ func (b grpcContextBody) Read([]byte) (int, error) {
 }
 
 func (grpcContextBody) Close() error { return nil }
+
+func TestNativeGRPCPolicyRefusalDoesNotClaimApplicationStatus(t *testing.T) {
+	p := grpcAttributionPool(t, time.Hour)
+	tr := &grpcBalancingTransport{
+		pool: p, tlsBackend: true,
+		base: grpcRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			t.Error("TLS-only route attempted a cleartext connection")
+			return nil, errors.New("unexpected connection attempt")
+		}),
+	}
+	var observed middleware.GRPCRequestOutcome
+	h := middleware.AccessLog(sinkFunc(func(r middleware.AccessRecord) { observed = r.Upstream.GRPC }))(http.HandlerFunc(
+		func(_ http.ResponseWriter, r *http.Request) {
+			if resp, err := tr.RoundTrip(r); resp != nil || err == nil || !strings.Contains(err.Error(), "refusing to downgrade") {
+				t.Errorf("TLS policy refusal: response=%v err=%v", resp, err)
+			}
+		},
+	))
+	req, err := http.NewRequest(http.MethodPost, "https://edge.test/echo.Service/Call", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if observed.Mode != "native" || observed.Outcome != "unattributed" || observed.Status != "" {
+		t.Fatalf("local TLS refusal recorded a backend application result: %+v", observed)
+	}
+	if b := p.Backends()[0]; b.FailCount() != 0 || b.Inflight() != 0 {
+		t.Fatalf("TLS policy refusal affected backend health or leaked a slot: fails=%d inflight=%d", b.FailCount(), b.Inflight())
+	}
+}
 
 func TestNativeGRPCClientCancellationDoesNotTripBackend(t *testing.T) {
 	p := grpcAttributionPool(t, time.Hour)
