@@ -94,22 +94,22 @@ func tlsFailureCategory(err error) string {
 	case errors.As(err, &certVerification):
 		// Unwrap once: the verification error names the underlying reason.
 		if inner := certVerification.Err; inner != nil {
-			if category := tlsFailureCategory(inner); category != "" && category != "tls_other" {
+			if category := tlsFailureCategory(inner); category != "" {
 				return category
 			}
 		}
-		return "unknown_authority"
+		return backendtls.FailureOther
 	case errors.As(err, &unknownAuthority):
-		return "unknown_authority"
+		return backendtls.FailureUnknownAuthority
 	case errors.As(err, &hostnameErr):
-		return "hostname_mismatch"
+		return backendtls.FailureHostnameMismatch
 	case errors.As(err, &invalidCert):
 		if invalidCert.Reason == x509.Expired {
-			return "certificate_expired"
+			return backendtls.FailureCertificateExpired
 		}
-		return "certificate_invalid"
+		return backendtls.FailureCertificateInvalid
 	case errors.As(err, &recordHeader):
-		return "tls_handshake"
+		return backendtls.FailureHandshake
 	}
 
 	// The remaining cases have no typed error in the standard library. Match on
@@ -117,18 +117,18 @@ func tlsFailureCategory(err error) string {
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, backendtls.PeerIdentityErrorFragment):
-		return "peer_identity_mismatch"
+		return backendtls.FailurePeerIdentity
 	case strings.Contains(msg, "tls: protocol version not supported"),
 		strings.Contains(msg, "protocol version not supported"):
-		return "tls_version"
+		return backendtls.FailureVersion
 	case strings.Contains(msg, "certificate required"),
 		strings.Contains(msg, "bad certificate"):
-		return "client_certificate"
+		return backendtls.FailureClientCertificate
 	case strings.Contains(msg, "tls: handshake failure"),
 		strings.Contains(msg, "handshake timeout"):
-		return "tls_handshake"
+		return backendtls.FailureHandshake
 	case strings.Contains(msg, "tls:"), strings.Contains(msg, "x509:"):
-		return "tls_other"
+		return backendtls.FailureOther
 	}
 	return ""
 }

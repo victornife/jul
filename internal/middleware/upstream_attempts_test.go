@@ -46,6 +46,7 @@ func TestUpstreamAttemptsAreBoundedAndOrdered(t *testing.T) {
 func TestUpstreamAttemptsWithoutScopeAreNoOps(t *testing.T) {
 	ctx := context.Background()
 	RecordUpstreamAttempt(ctx, "a:1", AttemptOutcomeResponse, 200)
+	RecordUpstreamFailure(ctx, "a:1", "upstream_tls_identity", "hostname_mismatch")
 	SetUpstreamResponder(ctx, "a:1")
 	if got := UpstreamAttemptsFrom(ctx); got.Total != 0 || got.Responder != "" {
 		t.Fatalf("attempts without a scope = %+v, want none", got)
@@ -56,6 +57,24 @@ func TestUpstreamAttemptsWithoutScopeAreNoOps(t *testing.T) {
 	SetUpstreamResponder(ctx, "a:1")
 	if got := UpstreamAttemptsFrom(ctx); got.Total != 1 || got.Responder != "a:1" {
 		t.Fatalf("attempts = %+v, want one response from a:1", got)
+	}
+}
+
+func TestNoAttemptEvidenceIsExplicitAndClearedByAnAttempt(t *testing.T) {
+	RecordUpstreamNotAttempted(context.Background(), UpstreamNotAttemptedAdmission)
+	ctx := WithUpstreamReason(context.Background())
+	RecordUpstreamNotAttempted(ctx, "unbounded reason")
+	if got := UpstreamAttemptsFrom(ctx); got.NotAttempted != "" {
+		t.Fatalf("unexpected unbounded reason: %+v", got)
+	}
+	RecordUpstreamNotAttempted(ctx, UpstreamNotAttemptedNoBackend)
+	if got := UpstreamAttemptsFrom(ctx); got.NotAttempted != UpstreamNotAttemptedNoBackend || got.Total != 0 {
+		t.Fatalf("missing explicit no-attempt evidence: %+v", got)
+	}
+	RecordUpstreamAttempt(ctx, "a:1", AttemptOutcomeResponse, 200)
+	RecordUpstreamNotAttempted(ctx, UpstreamNotAttemptedAdmission)
+	if got := UpstreamAttemptsFrom(ctx); got.NotAttempted != "" || got.Total != 1 {
+		t.Fatalf("attempt must invalidate no-attempt evidence: %+v", got)
 	}
 }
 

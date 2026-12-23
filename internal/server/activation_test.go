@@ -4,9 +4,40 @@
 package server
 
 import (
+	"crypto/x509"
 	"testing"
 	"time"
 )
+
+func TestLiveSnapshotBindsBackendTLSInputsToServingGeneration(t *testing.T) {
+	s := &Server{}
+	s.publishRuntimeStateDirect(1)
+	if s.LiveSnapshot().BackendTLSMatches("proxy", "first", nil) {
+		t.Fatal("snapshot without loaded inputs accepted a policy")
+	}
+	roots := x509.NewCertPool()
+	first := LoadedHandlerInput{RouteID: "proxy", Identity: "tls:first", RootCAs: roots}
+	s.storeRuntimeState(&runtimeState{
+		Generation: 1, handlerInputs: []LoadedHandlerInput{{Identity: "unrelated"}, first},
+	})
+	old := s.LiveSnapshot()
+	s.storeRuntimeState(&runtimeState{
+		Generation: 2, handlerInputs: []LoadedHandlerInput{{RouteID: "proxy", Identity: "tls:second", RootCAs: roots}},
+	})
+	current := s.LiveSnapshot()
+	if !old.BackendTLSMatches("proxy", "first", roots.Clone()) ||
+		!current.BackendTLSMatches("proxy", "second", roots) ||
+		current.BackendTLSMatches("proxy", "first", roots) ||
+		old.BackendTLSMatches("proxy", "first", nil) ||
+		old.BackendTLSMatches("other-route", "first", roots) ||
+		old.BackendTLSMatches("", "first", roots) {
+		t.Fatal("policy check was not bound to the exact route, roots, and published snapshot")
+	}
+	s.storeRuntimeState(&runtimeState{Generation: 3, handlerInputs: []LoadedHandlerInput{first, first}})
+	if s.LiveSnapshot().BackendTLSMatches("proxy", "first", roots) {
+		t.Fatal("matching duplicate route identities accepted an ambiguous binding")
+	}
+}
 
 func TestStoreRuntimeStateStampsActivation(t *testing.T) {
 	s := &Server{}

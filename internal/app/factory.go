@@ -620,7 +620,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		staticOpts.Encoders = c.Compression.Encoders
 	}
 
-	recordHandlerInput := func(h http.Handler) error {
+	recordHandlerInput := func(h http.Handler, routeID string) error {
 		source, ok := h.(interface {
 			ReloadInputIdentity() (string, *x509.CertPool)
 		})
@@ -631,7 +631,11 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		if identity == "" {
 			return fmt.Errorf("handler reload input identity unavailable")
 		}
-		gen.handlerInputs = append(gen.handlerInputs, server.LoadedHandlerInput{Identity: identity, RootCAs: roots})
+		var withoutName string
+		if tlsSource, ok := h.(interface{ ReloadTLSWithoutName() string }); ok {
+			withoutName = tlsSource.ReloadTLSWithoutName()
+		}
+		gen.handlerInputs = append(gen.handlerInputs, server.LoadedHandlerInput{RouteID: routeID, Identity: identity, RootCAs: roots, TLSWithoutName: withoutName})
 		return nil
 	}
 
@@ -676,7 +680,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 				if c, ok := h.(io.Closer); ok {
 					gen.Stage(c)
 				}
-				if err := recordHandlerInput(h); err != nil {
+				if err := recordHandlerInput(h, ""); err != nil {
 					return nil, err
 				}
 				return h, nil
@@ -693,7 +697,11 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			if c, ok := h.(io.Closer); ok {
 				gen.Stage(c)
 			}
-			if err := recordHandlerInput(h); err != nil {
+			routeID := ""
+			if loc.BackendTLS != nil && loc.RouteID != nil {
+				routeID = *loc.RouteID
+			}
+			if err := recordHandlerInput(h, routeID); err != nil {
 				return nil, err
 			}
 			return withCache(srv, loc, h, router.ActionProxy), nil
@@ -720,7 +728,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			if c, ok := h.(io.Closer); ok {
 				gen.Stage(c)
 			}
-			if err := recordHandlerInput(h); err != nil {
+			if err := recordHandlerInput(h, ""); err != nil {
 				return nil, err
 			}
 			return h, nil

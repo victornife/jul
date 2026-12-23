@@ -119,6 +119,8 @@ type ApplyRequestContext struct {
 	KeepOpenEntries []string
 	// CacheCutover is a one-change retain/invalidate override, never persisted as configuration.
 	CacheCutover string
+	// TLSNameReviewRoute fences prepared handler inputs for a bound TLS-name apply.
+	TLSNameReviewRoute string
 
 	// StartedAt is the wall-clock time the handler admitted the operation. It
 	// is recorded on the terminal ledger record so a browser can observe when

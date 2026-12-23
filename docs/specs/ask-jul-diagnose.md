@@ -728,9 +728,13 @@ the future, or older than twice the configured interval yields
 `evidence.stale_generation`. Pending and disabled probes are distinct and
 yield `upstream.health_unknown`, as does a missing pool. A complete current
 view yields `upstream.eligible` or `upstream.no_eligible_members`. With a
-request reference the separately bound retry/responder may produce
-`upstream.retry_observed`, even when there is no active probe verdict; the
-current member view never explains the earlier retry.
+request reference, separately bound attempts can establish a retry with a
+responder (`upstream.retry_observed`), a failed attempt with no responder
+(`upstream.error_observed`), or an application error sent by the observed
+responder (`route.selection_observed`). A bounded `tls_failure` belongs to
+one recorded attempt, not to the current pool or an HTTP status. These
+conclusions do not require an active probe verdict; the current member view
+never explains the earlier request.
 
 The member view reads up to 32 members and reserves 32 KiB of the shared 1 MiB
 evidence budget for their projection. The access-log owner keeps a request-ID

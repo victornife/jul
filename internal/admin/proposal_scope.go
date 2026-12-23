@@ -146,6 +146,7 @@ func proposalNormalizedEmptySlice(field string) bool {
 		"LocationConfig.Index", "LocationConfig.TryFiles", "LocationConfig.Rewrites", "LocationConfig.Plugins",
 		"AdminRBACConfig.Roles", "AdminRBACConfig.Principals",
 		"AdminOIDCConfig.Scopes", "AdminOIDCConfig.Subjects", "AdminOIDCConfig.Groups",
+		"BackendTLSConfig.PeerIdentities",
 		"CompressionConfig.Encoders", "CompressionConfig.Types",
 		"EgressConfig.Allow", "WAFConfig.DirectivesFiles":
 		return true
@@ -205,6 +206,22 @@ func proposalOnlyRouteRate(before, after *config.Config, routeID string, rate in
 	policy := *limit
 	policy.Rate = rate
 	expected.Servers[i].Locations[j].RateLimit = &policy
+	return proposalConfigEqual(&expected, after)
+}
+
+func proposalOnlyBackendTLSName(before, after *config.Config, routeID, name string) bool {
+	i, j, ok := proposalRouteIndex(before, routeID)
+	if !ok {
+		return false
+	}
+	policy := before.Servers[i].Locations[j].BackendTLS
+	if policy == nil || policy.InsecureSkipVerify || policy.ServerName == name {
+		return false
+	}
+	expected := proposalRouteCopy(before, i)
+	updated := *policy
+	updated.ServerName = name
+	expected.Servers[i].Locations[j].BackendTLS = &updated
 	return proposalConfigEqual(&expected, after)
 }
 

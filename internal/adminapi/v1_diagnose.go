@@ -324,10 +324,11 @@ type DiagnosisEvidence struct {
 	Generation uint64 `json:"generation,omitempty"`
 	// AttemptsTotal counts every upstream attempt; AttemptsTruncated marks an
 	// outcome whose attempts are not all recorded.
-	AttemptsTotal     int               `json:"attempts_total,omitempty"`
-	AttemptsTruncated bool              `json:"attempts_truncated,omitempty"`
-	Attempt           *DiagnosisAttempt `json:"attempt,omitempty"`
-	Responder         string            `json:"responder,omitempty"`
+	AttemptsTotal        int               `json:"attempts_total,omitempty"`
+	AttemptsTruncated    bool              `json:"attempts_truncated,omitempty"`
+	UpstreamNotAttempted string            `json:"upstream_not_attempted,omitempty"`
+	Attempt              *DiagnosisAttempt `json:"attempt,omitempty"`
+	Responder            string            `json:"responder,omitempty"`
 	// CachePolicy is the serving cache policy for the selected location.
 	CachePolicy *DiagnosisCachePolicy `json:"cache_policy,omitempty"`
 	// Decision is one sampled cache decision for the path.
@@ -418,12 +419,14 @@ type DiagnosisCacheDecision struct {
 
 // DiagnosisAttempt is one upstream attempt as the record names it. Backend is
 // host:port, or an opaque unix:<hash> for a unix socket. Outcome is "response"
-// with Status, or an upstream_reason.
+// with Status, or an upstream_reason. TLSFailure is a bounded category for a
+// failed TLS attempt, not the underlying transport error.
 type DiagnosisAttempt struct {
-	N       int    `json:"n"`
-	Backend string `json:"backend"`
-	Outcome string `json:"outcome"`
-	Status  int    `json:"status,omitempty"`
+	N          int    `json:"n"`
+	Backend    string `json:"backend"`
+	Outcome    string `json:"outcome"`
+	Status     int    `json:"status,omitempty"`
+	TLSFailure string `json:"tls_failure,omitempty"`
 }
 
 // DiagnosisActionWithdrawn is the effective action for a withdrawn location.

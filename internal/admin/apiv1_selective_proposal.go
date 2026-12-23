@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/backendtls"
 	"jul/internal/rbac"
 	"jul/internal/redact"
 	"jul/internal/server"
@@ -24,7 +25,12 @@ import (
 const (
 	proposalEvidenceLifetime = 2 * time.Minute
 	proposalDisclosureBytes  = 64 << 10
+	sharingBackendChanged    = "entry target or upstream backend configuration changed"
 )
+
+func proposalNeedsSharingAck(recipe string) bool {
+	return recipe == adminapi.ProposalRouteTarget || recipe == adminapi.ProposalBackendTLSName
+}
 
 type nativeProposalPatch struct {
 	ops   []patchRequest
@@ -260,6 +266,9 @@ func (s *Server) reviewSelectiveProposal(r *http.Request, req adminapi.RouteCorr
 	if proposalAuthority(releaseAuthority) != authority {
 		return out, proposalStale("Configuration authority changed during the evidence recheck.")
 	}
+	if args.Recipe == adminapi.ProposalBackendTLSName && !proposalBackendTLSCurrent(live, recipe.edit.Resource) {
+		return out, proposalStale("The backend TLS trust material changed during review.")
+	}
 	if ctx.Err() != nil || s.currentAuth() != auth || s.diagnosisTarget(s.liveSnapshot()) != target || !binding.expires.After(time.Now()) {
 		return out, proposalStale("Serving, authorization, or the evidence window changed before release.")
 	}
@@ -300,9 +309,12 @@ func (s *Server) reviewSelectiveProposal(r *http.Request, req adminapi.RouteCorr
 	} else if req.Action == adminapi.RouteCorrectionProposalExport {
 		out.State, out.Patch = "exported", selectivePatch(recipe.op)
 	}
+	if args.Recipe == adminapi.ProposalBackendTLSName {
+		out.Handoff += " Review the native trust and audience warning; retire old exchanges rather than keeping them open."
+	}
 	if native != nil {
 		native.state, native.plan = state, plan
-		if args.Recipe == adminapi.ProposalRouteTarget {
+		if proposalNeedsSharingAck(args.Recipe) {
 			out.Assessment.ProposalSharingAcknowledgement = fmt.Sprintf("psa1_%x", proposalDigest(struct {
 				ReviewID   string
 				Assessment [sha256.Size]byte
@@ -333,7 +345,15 @@ func selectiveDiagnosisRequest(f adminapi.Diagnosis, args adminapi.SelectiveProp
 	if msg != "" || scope != fs {
 		return req, scope, "Supply the original normalized scope from Diagnose."
 	}
+	if args.Recipe != adminapi.ProposalBackendTLSName && in.ServerName != "" {
+		return req, scope, "A server name is accepted only for a backend TLS hostname review."
+	}
 	switch args.Recipe {
+	case adminapi.ProposalBackendTLSName:
+		if scope.Question != "" || scope.RequestID == "" || in.Pool != "" || in.ReadinessPath != "" || in.Rate != 0 ||
+			!proposalText(in.Member, 261) || !proposalTLSName(in.ServerName) {
+			return req, scope, "Diagnose the exact failed request and supply its backend address and a concrete owner-confirmed server name."
+		}
 	case adminapi.ProposalRouteTarget:
 		_, poolError := normalizeDiagnoseScope(adminapi.DiagnoseRequest{Question: adminapi.DiagnosisQuestionUpstream, Pool: in.Pool})
 		if scope.Question != "" || in.Pool != strings.TrimSpace(in.Pool) || poolError != "" ||
@@ -361,6 +381,41 @@ func proposalEvidence(f adminapi.Diagnosis, args adminapi.SelectiveProposal, now
 		return nil, time.Time{}, false
 	}
 	switch args.Recipe {
+	case adminapi.ProposalBackendTLSName:
+		if f.Code != adminapi.DiagnosisUpstreamErrorObserved || f.Conclusion != adminapi.ConclusionObserved ||
+			f.Attribution != adminapi.AttributionObserved {
+			break
+		}
+		var outcome, attempt adminapi.DiagnosisEvidence
+		for _, ev := range f.Evidence {
+			if ev.Source != "access_log.tail" || ev.Type != "observed" {
+				continue
+			}
+			switch ev.Fact {
+			case "outcome":
+				if outcome.Fact != "" {
+					return nil, time.Time{}, false
+				}
+				outcome = ev
+			case "attempt":
+				if attempt.Fact != "" {
+					return nil, time.Time{}, false
+				}
+				attempt = ev
+			case "responder":
+				return nil, time.Time{}, false
+			}
+		}
+		if outcome.Status != http.StatusBadGateway || outcome.RouteID == "" || outcome.RequestID != f.Scope.RequestID ||
+			outcome.Generation != f.Target.Generation || outcome.AttemptsTotal != 1 || outcome.AttemptsTruncated ||
+			attempt.Attempt == nil || attempt.Attempt.N != 1 || attempt.Attempt.Status != 0 ||
+			attempt.Attempt.Outcome != "upstream_tls_identity" || attempt.Attempt.TLSFailure != backendtls.FailureHostnameMismatch ||
+			attempt.Attempt.Backend != args.Intent.Member {
+			break
+		}
+		if expires, ok := proposalRequestEvidenceExpiry(f, "outcome", now); ok {
+			return []adminapi.DiagnosisEvidence{outcome, attempt}, expires, true
+		}
 	case adminapi.ProposalRouteTarget:
 		if f.Code != adminapi.DiagnosisRouteUnexpectedSelection || f.Conclusion != adminapi.ConclusionLikely ||
 			f.Attribution != adminapi.AttributionObserved || f.Simulation.Intent != "differs" || proposalEvidenceRoute(f) == "" {
@@ -528,6 +583,9 @@ func (s *Server) proposalScopeMatches(state MutationBaseline, live server.LiveSn
 	case adminapi.ProposalRouteRate:
 		return proposalOnlyRouteRate(state.Config, p.CandidateConfig, id, req.Intent.Rate) &&
 			proposalOnlyRouteRate(live.EffectiveConfig, p.CandidateEffective, id, req.Intent.Rate)
+	case adminapi.ProposalBackendTLSName:
+		return proposalOnlyBackendTLSName(state.Config, p.CandidateConfig, id, after) &&
+			proposalOnlyBackendTLSName(live.EffectiveConfig, p.CandidateEffective, id, after)
 	default:
 		return false
 	}
@@ -551,13 +609,15 @@ func proposalAssessmentAllowed(a patchPreviewResponse, recipe proposalRecipe, na
 		}
 	}
 	for _, e := range a.Diff.Explanations {
-		if e.Kind == "information" || name == adminapi.ProposalRouteTarget && e.Code == "routing.target_retargeted" {
+		if e.Kind == "information" || name == adminapi.ProposalRouteTarget && e.Code == "routing.target_retargeted" ||
+			name == adminapi.ProposalBackendTLSName && e.Code == "tls.backend_trust_changed" {
 			continue
 		}
 		return false
 	}
 	for _, change := range a.Lifecycle.Changes {
-		if change.Effective != "hot_reload" || change.Ignored || change.Reserved {
+		if change.Effective != "hot_reload" || change.Ignored || change.Reserved ||
+			name == adminapi.ProposalBackendTLSName && change.Path != "servers.*.locations.*.backend_tls.server_name" {
 			return false
 		}
 	}
@@ -574,15 +634,18 @@ func proposalAssessmentAllowed(a patchPreviewResponse, recipe proposalRecipe, na
 	if valueDiffs != 1 {
 		return false
 	}
-	if name == adminapi.ProposalRouteTarget {
+	if proposalNeedsSharingAck(name) {
 		if !a.Sharing.RequiresAcknowledgement || len(a.Sharing.AcknowledgementEntries) != 1 || len(a.Sharing.Entries) != 1 {
 			return false
 		}
 		delta := a.Sharing.Entries[0]
-		if delta.Class != AudienceDeltaUncertain || delta.Ref.RouteID != recipe.edit.Resource ||
-			delta.AudienceReasonCode != SharingAudienceReasonRouteTarget || len(delta.Reasons) != 1 ||
+		if delta.Class != AudienceDeltaUncertain || delta.Ref.RouteID != recipe.edit.Resource || len(delta.Reasons) != 1 ||
 			delta.DeclaredModeWidened || !delta.RequiresAcknowledgement || !delta.TriggersRetirement ||
 			delta.RetirementBound == "" || len(delta.IntentFindings) != 0 || delta.ProviderChecklistRequired {
+			return false
+		}
+		if name == adminapi.ProposalRouteTarget && delta.AudienceReasonCode != SharingAudienceReasonRouteTarget ||
+			name == adminapi.ProposalBackendTLSName && (delta.AudienceReasonCode != "" || delta.Reasons[0] != sharingBackendChanged) {
 			return false
 		}
 	} else if a.Sharing.RequiresAcknowledgement || len(a.Sharing.Entries) != 0 {
@@ -647,6 +710,10 @@ func proposalRecovery(mode string) string {
 }
 
 func selectivePatch(op patchRequest) *adminapi.SelectivePatchOperation {
+	if op.Op == "route_set_backend_tls_server_name" {
+		return &adminapi.SelectivePatchOperation{Op: op.Op, Listen: op.Listen, ServerNames: &op.ServerNames,
+			MatchType: op.MatchType, Path: op.Path, ServerName: op.ServerName}
+	}
 	if h := op.HealthCheck; h != nil {
 		return &adminapi.SelectivePatchOperation{Op: op.Op, Upstream: op.Upstream, HealthCheck: &adminapi.ProposalHealthCheck{
 			Enabled: h.Enabled, Type: h.Type, Path: h.Path, Host: h.Host, Interval: h.Interval, Timeout: h.Timeout,

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"jul/internal/backendtls"
 	"jul/internal/middleware"
 	"jul/internal/redact"
 	"jul/internal/upstream"
@@ -45,9 +46,10 @@ type LogEntry struct {
 	// Attempts are the first middleware.MaxRecordedAttempts upstream attempts in
 	// order; AttemptsTotal counts every attempt and AttemptsTruncated marks a
 	// history the entry does not fully describe.
-	Attempts          []UpstreamAttemptEntry `json:"attempts,omitempty"`
-	AttemptsTotal     int                    `json:"attempts_total,omitempty"`
-	AttemptsTruncated bool                   `json:"attempts_truncated,omitempty"`
+	Attempts             []UpstreamAttemptEntry `json:"attempts,omitempty"`
+	AttemptsTotal        int                    `json:"attempts_total,omitempty"`
+	AttemptsTruncated    bool                   `json:"attempts_truncated,omitempty"`
+	UpstreamNotAttempted string                 `json:"upstream_not_attempted,omitempty"`
 	// Responder is the backend whose response Jul relayed. It is empty when Jul
 	// generated the response or no upstream answered.
 	Responder string `json:"responder,omitempty"`
@@ -65,10 +67,11 @@ type LogEntry struct {
 // UpstreamAttemptEntry is one upstream attempt in a log-tail entry. Outcome is
 // "response" (with Status) or a reason from the upstream taxonomy.
 type UpstreamAttemptEntry struct {
-	N       int    `json:"n"`
-	Backend string `json:"backend"`
-	Outcome string `json:"outcome"`
-	Status  int    `json:"status,omitempty"`
+	N          int    `json:"n"`
+	Backend    string `json:"backend"`
+	Outcome    string `json:"outcome"`
+	Status     int    `json:"status,omitempty"`
+	TLSFailure string `json:"tls_failure,omitempty"`
 }
 
 // LogTail is a fixed-size circular buffer of the most recent access-log entries
@@ -133,32 +136,33 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 		routeID = ""
 	}
 	t.record(LogEntry{
-		Time:              rec.Time.UTC(),
-		Method:            rec.Method,
-		Host:              hostLabel(rec.Host),
-		Path:              SanitizePath(rec.Path),
-		Status:            rec.Status,
-		Bytes:             rec.Bytes,
-		DurationMs:        float64(rec.Duration.Microseconds()) / 1000.0,
-		ClientIP:          rec.Client,
-		PeerIP:            peerIfDifferent(rec),
-		RequestID:         rec.RequestID,
-		TraceID:           rec.TraceID,
-		UpstreamReason:    reason,
-		PacingReason:      pacingReason,
-		UserAgent:         userAgentFamily(rec.UserAgent),
-		Proto:             rec.Proto,
-		Generation:        rec.Generation,
-		Attempts:          attemptEntries(&rec.Upstream, secrets),
-		AttemptsTotal:     rec.Upstream.Total,
-		AttemptsTruncated: rec.Upstream.Truncated(),
-		Responder:         backendLabel(secrets, rec.Upstream.Responder),
-		ClientPath:        sanitizedClientPath(rec.ClientPath),
-		Traffic:           rec.Traffic & middleware.TrafficDecisionMask,
-		RateDecision:      rateDecision,
-		RouteID:           routeID,
-		ServingListener:   listener,
-		TLS:               rec.TLS,
+		Time:                 rec.Time.UTC(),
+		Method:               rec.Method,
+		Host:                 hostLabel(rec.Host),
+		Path:                 SanitizePath(rec.Path),
+		Status:               rec.Status,
+		Bytes:                rec.Bytes,
+		DurationMs:           float64(rec.Duration.Microseconds()) / 1000.0,
+		ClientIP:             rec.Client,
+		PeerIP:               peerIfDifferent(rec),
+		RequestID:            rec.RequestID,
+		TraceID:              rec.TraceID,
+		UpstreamReason:       reason,
+		PacingReason:         pacingReason,
+		UserAgent:            userAgentFamily(rec.UserAgent),
+		Proto:                rec.Proto,
+		Generation:           rec.Generation,
+		Attempts:             attemptEntries(&rec.Upstream, secrets),
+		AttemptsTotal:        rec.Upstream.Total,
+		AttemptsTruncated:    rec.Upstream.Truncated(),
+		UpstreamNotAttempted: rec.Upstream.NotAttempted,
+		Responder:            backendLabel(secrets, rec.Upstream.Responder),
+		ClientPath:           sanitizedClientPath(rec.ClientPath),
+		Traffic:              rec.Traffic & middleware.TrafficDecisionMask,
+		RateDecision:         rateDecision,
+		RouteID:              routeID,
+		ServingListener:      listener,
+		TLS:                  rec.TLS,
 	})
 }
 
@@ -182,7 +186,11 @@ func attemptEntries(a *middleware.UpstreamAttempts, secrets redact.State) []Upst
 		if outcome != middleware.AttemptOutcomeResponse && !upstream.Reason(outcome).Valid() {
 			outcome = "unrecognized"
 		}
-		out[i] = UpstreamAttemptEntry{N: i + 1, Backend: backendLabel(secrets, at.Backend), Outcome: outcome, Status: at.Status}
+		entry := UpstreamAttemptEntry{N: i + 1, Backend: backendLabel(secrets, at.Backend), Outcome: outcome, Status: at.Status}
+		if outcome != middleware.AttemptOutcomeResponse && backendtls.ValidFailureCategory(at.TLSFailure) {
+			entry.TLSFailure = at.TLSFailure
+		}
+		out[i] = entry
 	}
 	return out
 }

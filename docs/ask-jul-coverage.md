@@ -90,9 +90,9 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `upstream-retries`, `upstreams-follow-up`, `upstreams-switch-from-routes`, `upstreams-switch-from-routes-full`, `passive-health-neutral-attempts-lean`, `passive-health-neutral-attempts-full`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | qualified | Native upstream pool owner; Lean CLI/API and Console: U1–U6 cover a bounded current pool view, probe state, stale and denied references, and a static HTTP(S) pool retry with an exact completed request in a full tail. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
-| Propose | qualified | SP3-H only; owner-confirmed literal HTTP readiness path for a bound direct scheduled 404/410 on one static member. No other pool change. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
-| Apply/Verify | qualified | SP3-H scheduled probe outcome, threshold and eligibility in either authority. P1 operator-authored pool change still requires ordered retry. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
+| Diagnose | qualified | Native upstream pool owner; Lean CLI/API and Console: U1–U6 cover a bounded current pool view, probe state, stale and denied references, and a static HTTP(S) pool retry with an exact completed request in a full tail. Request attribution distinguishes a TLS failure, an explicit pre-connection refusal and an actual upstream response; missing evidence stays unknown. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
+| Propose | qualified | SP3-H covers an owner-confirmed HTTP readiness path for a bound direct scheduled 404/410 on one static member. SP3-T covers one route-local backend TLS server name, bound to an exact hostname mismatch and operator-confirmed member and name. No other policy edit. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
+| Apply/Verify | qualified | SP3-H covers scheduled probe outcome, threshold and eligibility. SP3-T covers separately authorized publication, a verified handshake and expected response, an unchanged control route, and explicit recovery in both authorities. A wrong name still fails verification. P1 operator-authored pool change still requires ordered retry. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
 
 <a id="caching"></a>
 

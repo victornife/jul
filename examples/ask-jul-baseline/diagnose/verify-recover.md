@@ -262,6 +262,7 @@ The native serving/Console owners maintain the [fixture](../../../internal/admin
 | SP3-R | `api-route.proxy_pass` | Direct `127.0.0.1:18082` to `apipool` | Correlate `WRONG-ORIGIN` versus `INTENDED-POOL`, unchanged route ID and actual responder. Check `/control/` reaches the original healthy pool. The sole native audience warning requires acknowledgement; old exchanges retire within 2s in this fixture. |
 | SP3-H | `healthpool.health_check.path` | `/old-ready` to `/new-ready` | Require direct 404 failures before publication, then three successful scheduled 202s and eligibility. The origin returns 202 only for the new path with the preserved Host and header. Preserve the 750ms interval, 300ms timeout, and 2/3 unhealthy/healthy thresholds. Check `apipool` separately. |
 | SP3-L | `rate-fixture.rate_limit.rate` | 2/s to 1/s | Confirm the effective route rate, burst 2 and key `ip`. After refill, issue two immediate requests and a third 650ms later, stopping within one second. Require attributed allow/allow/allow before and after recovery, allow/allow/refuse after publication. Check `/control/` independently. |
+| SP3-T | `backend-tls-fixture.backend_tls.server_name` | `wrong.fixture` to `backend.fixture` | Correlate a hostname mismatch with one completed request and no upstream responder. Compare the candidate to the canonical source with exactly one field changed. In managed mode, separately rotate an HTTPS control route's CA and its pool probe's CA in place; each must reject the prepared reload and restore the source. Restore the CAs, require the corrected request to return its verified application marker, repeat `/control/` and restore the original mismatch through explicit recovery. |
 
 Run from the repository root:
 
@@ -287,6 +288,22 @@ against its exact terminal receipt. The file owner checks and publishes the
 exact candidate; admin apply is refused. Recovery is distinct in both modes
 and repeats the same observation against the restored base. An observation with
 insufficient grants returns no evidence and does not send traffic or recover.
+
+For a TLS hostname mismatch, save the exact request diagnosis and use
+`jul propose --diagnosis-file finding.json --recipe backend_tls_server_name
+--member <observed-host:port> --server-name <owner-confirmed-name>
+--owner-reference <approval-reference>`. Save the JSON review, then use
+`jul propose --diagnosis-file finding.json --review-file review.json --export`.
+In the Console, confirm the failed backend and name under **Review correction**,
+then select **Open native configuration review**. Neither review dials the
+backend or applies a change. Check the sole edit and the native trust warning;
+the managed apply requires audience acknowledgement. File-owned publication
+is a separate source-owner action.
+
+The fixture rejects a different failed member, a tampered patch, a changed
+target or TLS policy on disk, and an in-place replacement CA file. It also
+publishes a separately reviewed but incorrect name and requires verification
+to continue rejecting the backend instead of accepting an application response.
 
 ## Observe separately authorized changes
 

@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -160,6 +161,27 @@ func serveThrough(t *testing.T, loc config.LocationConfig, upstreams map[string]
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://edge.example/", nil))
 	return rec.Code, rec.Body.String()
+}
+
+func TestProxyReloadTLSWithoutName(t *testing.T) {
+	build := func(name, minVersion string) *proxyHandler {
+		t.Helper()
+		h, err := NewProxy(t.Context(), config.ServerConfig{}, config.LocationConfig{
+			ProxyPass:  "https://127.0.0.1:443",
+			BackendTLS: &config.BackendTLSConfig{ServerName: name, MinVersion: minVersion},
+		}, nil, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.(*proxyHandler)
+	}
+	first := build("one.example", "1.2")
+	renamed := build("two.example", "1.2")
+	changed := build("one.example", "1.3")
+	if first.ReloadTLSWithoutName() == "" || first.ReloadTLSWithoutName() != renamed.ReloadTLSWithoutName() ||
+		first.ReloadTLSWithoutName() == changed.ReloadTLSWithoutName() {
+		t.Fatal("handler did not retain the loaded policy identity excluding only the server name")
+	}
 }
 
 // TestProxyBackendTLSVerification is the matrix that matters: a private-CA
@@ -490,7 +512,12 @@ func TestTLSFailureCategory(t *testing.T) {
 	}
 
 	t.Run("unknown authority", func(t *testing.T) {
-		err := dial(&tls.Config{ServerName: "inventory.internal", MinVersion: tls.VersionTLS12})
+		// Native trust stores may report only an untyped verification failure.
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(newBackendPKI(t).caPEM) {
+			t.Fatal("could not load unrelated fixture CA")
+		}
+		err := dial(&tls.Config{ServerName: "inventory.internal", RootCAs: roots, MinVersion: tls.VersionTLS12})
 		if got := tlsFailureCategory(err); got != "unknown_authority" {
 			t.Fatalf("category = %q for %v", got, err)
 		}
@@ -502,6 +529,29 @@ func TestTLSFailureCategory(t *testing.T) {
 		err := dial(&tls.Config{ServerName: "wrong.internal", RootCAs: pool, MinVersion: tls.VersionTLS12})
 		if got := tlsFailureCategory(err); got != "hostname_mismatch" {
 			t.Fatalf("category = %q for %v", got, err)
+		}
+	})
+
+	t.Run("bounded verification and handshake categories", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+			want string
+		}{
+			{"wrapped unknown verification", &tls.CertificateVerificationError{Err: errors.New("unknown failure")}, "tls_other"},
+			{"wrapped expired certificate", &tls.CertificateVerificationError{Err: x509.CertificateInvalidError{Reason: x509.Expired}}, "certificate_expired"},
+			{"invalid certificate", x509.CertificateInvalidError{Reason: x509.NotAuthorizedToSign}, "certificate_invalid"},
+			{"record header", tls.RecordHeaderError{}, "tls_handshake"},
+			{"protocol version", errors.New("tls: protocol version not supported"), "tls_version"},
+			{"client certificate", errors.New("tls: certificate required"), "client_certificate"},
+			{"handshake failure", errors.New("tls: handshake failure"), "tls_handshake"},
+			{"other TLS error", errors.New("tls: unexpected message"), "tls_other"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := tlsFailureCategory(tc.err); got != tc.want {
+					t.Fatalf("category = %q, want %q", got, tc.want)
+				}
+			})
 		}
 	})
 

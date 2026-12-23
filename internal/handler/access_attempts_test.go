@@ -4,13 +4,17 @@
 package handler
 
 import (
+	"context"
+	"crypto/tls"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"jul/internal/backendtls"
 	"jul/internal/config"
 	"jul/internal/middleware"
 	"jul/internal/upstream"
@@ -61,6 +65,53 @@ func TestProxyRecordsFailedAttemptWithoutResponder(t *testing.T) {
 	}
 	if rec.Status != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Status)
+	}
+}
+
+func TestProxyRecordsNoEligibleBackendWithoutAnAttempt(t *testing.T) {
+	addr := closedAddr(t)
+	upstreams := map[string]config.UpstreamConfig{
+		"api": {Name: "api", Strategy: "round_robin", MaxFails: 1, FailTimeout: config.Duration(10 * time.Second),
+			Servers: []config.UpstreamServer{{Address: addr, Weight: 1}}},
+	}
+	h, err := NewProxy(context.Background(), config.ServerConfig{}, config.LocationConfig{ProxyPass: "http://api"}, upstreams, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.(*proxyHandler).Close() })
+	records := recordAttempts(t, h, 2)
+	if records[0].Upstream.Total != 1 || records[0].Upstream.NotAttempted != "" {
+		t.Fatalf("first request should attempt a connection: %+v", records[0].Upstream)
+	}
+	if records[1].Status != http.StatusServiceUnavailable || records[1].Upstream.Total != 0 ||
+		records[1].Upstream.NotAttempted != middleware.UpstreamNotAttemptedNoBackend {
+		t.Fatalf("second request should report an ineligible pool without an attempt: %+v", records[1])
+	}
+}
+
+func TestProxyRecordsBackendTLSFailureWithoutResponder(t *testing.T) {
+	ca := newBackendPKI(t)
+	unrelatedCA := newBackendPKI(t)
+	origin := tlsBackend(t, &tls.Config{
+		Certificates: []tls.Certificate{ca.issue(t, "backend", []string{"inventory.internal"}, nil)},
+	}, okBackend())
+	for _, tc := range []struct {
+		category string
+		policy   config.BackendTLSConfig
+	}{
+		{backendtls.FailureHostnameMismatch, config.BackendTLSConfig{ServerName: "wrong.internal", CAMode: "file_only", CAFile: ca.caPath}},
+		{backendtls.FailureUnknownAuthority, config.BackendTLSConfig{ServerName: "inventory.internal", CAMode: "file_only", CAFile: unrelatedCA.caPath}},
+	} {
+		t.Run(tc.category, func(t *testing.T) {
+			rec := recordAttempts(t, newProxy(t, config.LocationConfig{ProxyPass: origin.URL, BackendTLS: &tc.policy}, nil), 1)[0]
+			attempts := rec.Upstream.Recorded()
+			if len(attempts) != 1 || attempts[0].Outcome != string(upstream.ReasonUpstreamTLSIdentity) ||
+				attempts[0].TLSFailure != tc.category || attempts[0].Status != 0 ||
+				rec.Upstream.Responder != "" || rec.Status != http.StatusBadGateway {
+				t.Fatalf("want a TLS failure without a responder; attempts=%+v responder=%q status=%d",
+					attempts, rec.Upstream.Responder, rec.Status)
+			}
+		})
 	}
 }
 

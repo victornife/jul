@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"jul/internal/adminapi"
+	"jul/internal/backendtls"
+	"jul/internal/middleware"
 	"jul/internal/redact"
 )
 
@@ -46,6 +48,15 @@ func attribution(r Record) (string, string) {
 
 // selfContradiction checks the facts one record states about its attempts.
 func selfContradiction(r Record) string {
+	if r.UpstreamNotAttempted != "" {
+		if r.UpstreamNotAttempted != middleware.UpstreamNotAttemptedAdmission &&
+			r.UpstreamNotAttempted != middleware.UpstreamNotAttemptedNoBackend {
+			return "the record has an unrecognized no-attempt reason"
+		}
+		if r.AttemptsTotal != 0 || len(r.Attempts) != 0 || r.Responder != "" {
+			return "the record reports both a no-attempt reason and upstream attribution"
+		}
+	}
 	if r.AttemptsTotal < len(r.Attempts) || r.AttemptsTruncated != (r.AttemptsTotal > len(r.Attempts)) {
 		return fmt.Sprintf("the record counts %d attempts but lists %d", r.AttemptsTotal, len(r.Attempts))
 	}
@@ -55,6 +66,9 @@ func selfContradiction(r Record) string {
 		}
 		if (at.Outcome == adminapi.AttemptOutcomeResponse) != (at.Status != 0) {
 			return fmt.Sprintf("attempt %d states a status only a response can have", i+1)
+		}
+		if at.TLSFailure != "" && (at.Outcome == adminapi.AttemptOutcomeResponse || !backendtls.ValidFailureCategory(at.TLSFailure)) {
+			return fmt.Sprintf("attempt %d has invalid TLS failure evidence", i+1)
 		}
 	}
 	if r.Responder == "" {
@@ -96,6 +110,19 @@ func attributedFinding(d *adminapi.Diagnosis, in Input, r Record, contradiction 
 		d.NextCheck = next("Read the record directly and compare its attempts with the upstream logs.", logsCheck(), statusCheck())
 		return
 	}
+	if r.UpstreamNotAttempted != "" && sel.Action == "proxy" && r.Listen != "" &&
+		r.Listen == in.Simulation.ServingListen && r.TLS == (in.Scope.Scheme == "https") &&
+		(sel.RouteID == "" || r.RouteID == sel.RouteID) {
+		d.Code, d.Conclusion, d.Attribution = adminapi.DiagnosisUpstreamErrorObserved, adminapi.ConclusionObserved, adminapi.AttributionObserved
+		if r.UpstreamNotAttempted == middleware.UpstreamNotAttemptedNoBackend {
+			d.Summary = fmt.Sprintf("For request %s, no backend was eligible and Jul made no upstream connection attempt; the request returned %d.", in.Scope.RequestID, r.Status)
+			d.NextCheck = next("Inspect the pool's eligibility and health for a fresh request.", statusCheck())
+		} else {
+			d.Summary = fmt.Sprintf("For request %s, proxy admission rejected the upstream work before any connection attempt; the request returned %d.", in.Scope.RequestID, r.Status)
+			d.NextCheck = next("Inspect the proxy admission limits and the request's bounded refusal reason.", statusCheck(), logsCheck())
+		}
+		return
+	}
 	if redactedBackend(r) {
 		d.Code = adminapi.DiagnosisTargetUnattributed
 		d.Limitations = append(d.Limitations, "A backend address comes from a secret reference and is masked, so the attempts are not compared with the simulation.")
@@ -107,6 +134,7 @@ func attributedFinding(d *adminapi.Diagnosis, in Input, r Record, contradiction 
 	case adminapi.AttributionUnknown:
 		d.Code = adminapi.DiagnosisTargetUnattributed
 		if r.AttemptsTotal == 0 {
+			d.Limitations = append(d.Limitations, "The access-log record contains no upstream attempt details; this does not establish that no upstream attempt occurred.")
 			d.Summary = fmt.Sprintf("%s %s The record contains no upstream attempt details, so neither an attempt nor its absence can be established.", outcome, selection)
 			if check, ok := terminalActionCheck(sel.Action); ok {
 				d.NextCheck = check
@@ -152,11 +180,16 @@ func attributedFinding(d *adminapi.Diagnosis, in Input, r Record, contradiction 
 		d.NextCheck = next(fmt.Sprintf("Change the %s location %s, or add a more specific one, so %s reaches %s; then send the request again.",
 			sel.MatchType, sel.Match, in.Scope.Path, in.Scope.IntendedTarget), statusCheck())
 		d.NextCheck.Docs = DocsLocations
-	case r.UpstreamReason != "":
+	case r.UpstreamReason != "" || last.TLSFailure != "":
 		d.Code = adminapi.DiagnosisUpstreamErrorObserved
 		d.Conclusion = adminapi.ConclusionObserved
 		d.Summary = fmt.Sprintf("%s %s", outcome, selection)
-		d.NextCheck = next(fmt.Sprintf("Check whether %s accepts connections, and its own log for X-Request-ID %s.", last.Backend, in.Scope.RequestID), statusCheck(), logsCheck())
+		if last.TLSFailure != "" {
+			d.NextCheck = next("Inspect the configured backend TLS policy and the certificate or handshake logs for this backend.", statusCheck(), logsCheck())
+			d.NextCheck.Docs = "docs/upstreams.md"
+		} else {
+			d.NextCheck = next(fmt.Sprintf("Check whether %s accepts connections, and its own log for X-Request-ID %s.", last.Backend, in.Scope.RequestID), statusCheck(), logsCheck())
+		}
 	default:
 		d.Code = adminapi.DiagnosisRouteSelectionObserved
 		d.Conclusion = adminapi.ConclusionObserved
@@ -202,6 +235,9 @@ func describeHistory(r Record) string {
 func describeAttempt(at adminapi.DiagnosisAttempt) string {
 	if at.Outcome == adminapi.AttemptOutcomeResponse {
 		return fmt.Sprintf("%s (response %d)", at.Backend, at.Status)
+	}
+	if backendtls.ValidFailureCategory(at.TLSFailure) {
+		return fmt.Sprintf("%s (%s; backend TLS: %s)", at.Backend, at.Outcome, at.TLSFailure)
 	}
 	return fmt.Sprintf("%s (%s)", at.Backend, at.Outcome)
 }

@@ -232,6 +232,31 @@ func TestRemoteSelectiveProposalCLIBindsSavedIntent(t *testing.T) {
 	}
 }
 
+func TestRemoteSelectiveTLSProposalRejectsChangedExportName(t *testing.T) {
+	intent := adminapi.ProposalIntent{OwnerReference: "origin-owner", Member: "127.0.0.1:18443", ServerName: "reviewed.example"}
+	authority := adminapi.ProposalAuthority{Mode: "managed", Source: "explicit"}
+	saved := adminapi.SelectiveProposalReview{
+		Recipe: adminapi.ProposalBackendTLSName, Intent: intent, ReviewID: "prv2_fixture",
+		Edit: adminapi.ProposalEdit{Resource: "tls-route", Field: "backend_tls.server_name", Before: "old.example", After: intent.ServerName},
+	}
+	req := adminapi.RouteCorrectionProposalRequest{
+		Action: adminapi.RouteCorrectionProposalExport, Authority: &authority, BaseVersion: "base-1",
+		Selective: &adminapi.SelectiveProposal{Recipe: saved.Recipe, Intent: intent, ReviewID: saved.ReviewID},
+	}
+	response := adminclient.RouteCorrectionProposalResponse{
+		Schema: adminapi.SelectiveProposalSchema, State: "exported", Action: req.Action,
+		BaseVersion: req.BaseVersion, Authority: authority, Selective: &saved,
+		Assessment: json.RawMessage(`{"valid":true,"diff":{"summary":"One edit"},"lifecycle":{"can_apply_hot":true}}`),
+		Patch:      &adminapi.SelectivePatchOperation{Op: "route_set_backend_tls_server_name", ServerName: "unreviewed.example"},
+	}
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		if code := renderSelectiveProposal(true, req, response, &saved); code == 0 ||
+			!strings.Contains(out.String()+errOut.String(), "different backend TLS edit") {
+			t.Fatalf("changed name was not refused: %d / %s / %s", code, out, errOut)
+		}
+	})
+}
+
 func TestReadProposalFindingRejectsInvalidAndOversizedFiles(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "finding.json")
 	if err := os.WriteFile(path, []byte(`{"schema":"wrong"}`), 0o600); err != nil {

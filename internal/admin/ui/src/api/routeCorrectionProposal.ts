@@ -47,12 +47,14 @@ export const ProposalRecipeSchema = z.enum([
   "route_target",
   "http_health_path",
   "route_rate_limit",
+  "backend_tls_server_name",
 ]);
 const ProposalIntentSchema = z.object({
   owner_reference: z.string(),
   pool: z.string().optional(),
   member: z.string().optional(),
   readiness_path: z.string().optional(),
+  server_name: z.string().optional(),
   rate: z.number().int().optional(),
 });
 export type ProposalRecipe = z.infer<typeof ProposalRecipeSchema>;
@@ -106,6 +108,14 @@ const SelectiveProposalSchema = ProposalBaseSchema.extend({
         }),
       }),
       z.object({
+        op: z.literal("route_set_backend_tls_server_name"),
+        listen: z.string(),
+        server_names: z.array(z.string()),
+        match_type: z.string(),
+        path: z.string(),
+        server_name: z.string(),
+      }),
+      z.object({
         op: z.literal("route_set_rate_limit"),
         listen: z.string(),
         server_names: z.array(z.string()),
@@ -155,6 +165,11 @@ const SelectiveProposalSchema = ProposalBaseSchema.extend({
       !p.patch_operation &&
       p.action === (p.state === "native_reviewed" ? "native_review" : "export")
     );
+  }
+  if (p.selective.recipe === "backend_tls_server_name") {
+    return p.state === "exported" && p.action === "export" && !p.native_intent &&
+      p.patch_operation?.op === "route_set_backend_tls_server_name" &&
+      p.patch_operation.server_name === p.selective.intent.server_name;
   }
   return (
     p.state === "exported" &&

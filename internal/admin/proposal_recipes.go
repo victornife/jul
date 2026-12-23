@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/backendtls"
 	"jul/internal/config"
 	"jul/internal/redact"
 	"jul/internal/server"
@@ -78,9 +79,77 @@ func (s *Server) deriveProposal(state MutationBaseline, live server.LiveSnapshot
 		return deriveHealthProposal(state.Config, live.EffectiveConfig, finding, req.Intent)
 	case adminapi.ProposalRouteRate:
 		return s.deriveRateProposal(state, live, finding, req.Intent)
+	case adminapi.ProposalBackendTLSName:
+		return s.deriveBackendTLSNameProposal(state.Config, live, finding, req.Intent)
 	default:
 		return proposalRecipe{}, adminapi.Errorf(adminapi.CodeInvalidRequest, "Unsupported proposal recipe.")
 	}
+}
+
+func proposalTLSName(name string) bool {
+	if !proposalText(name, 253) {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
+			strings.Trim(label, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) deriveBackendTLSNameProposal(source *config.Config, live server.LiveSnapshot, f adminapi.Diagnosis, intent adminapi.ProposalIntent) (proposalRecipe, *adminapi.Error) {
+	id := proposalEvidenceRoute(f)
+	op, ok := proposalRouteOperation(source, id)
+	sim, _ := s.simulateServing(live, f.Scope)
+	if !ok || sim.Selected == nil || sim.Selected.Action != "proxy" || sim.Location == nil ||
+		routeID(sim.Location) != id || sim.Location.GRPC || sim.TargetRedacted || !sim.BackendsKnown ||
+		len(sim.Backends) != 1 || sim.Backends[0] != intent.Member {
+		return proposalIneligible("The failed backend must be the sole static member of one unambiguous HTTP proxy route.")
+	}
+	i, j, _ := proposalRouteIndex(source, id)
+	loc := &source.Servers[i].Locations[j]
+	u, err := url.Parse(loc.ProxyPass)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.ForceQuery ||
+		u.RawQuery != "" || u.Fragment != "" || !proposalText(loc.ProxyPass, 1024) ||
+		loc.ProxyPass != sim.Location.ProxyPass {
+		return proposalIneligible("The current route must name the same disclosed HTTPS target in source and serving configuration.")
+	}
+	if sim.Selected.Upstream != "" {
+		if _, ok := uniqueUpstreamIndex(live.EffectiveConfig, sim.Selected.Upstream); !ok {
+			return proposalIneligible("The selected upstream is not unique.")
+		}
+	}
+	policy, serving := loc.BackendTLS, sim.Location.BackendTLS
+	if policy == nil || serving == nil || policy.InsecureSkipVerify || serving.InsecureSkipVerify ||
+		policy.ServerName != serving.ServerName || !proposalTLSName(policy.ServerName) ||
+		strings.EqualFold(policy.ServerName, intent.ServerName) {
+		return proposalIneligible("The correction requires an existing verified route-local policy and a different literal server name. Shared or implicit policies require native configuration review.")
+	}
+	if !proposalBackendTLSCurrent(live, id) {
+		return proposalRecipe{}, proposalStale("The backend TLS trust material does not match the installed policy; reconcile it before reviewing.")
+	}
+	op.Op, op.ServerName = "route_set_backend_tls_server_name", intent.ServerName
+	return proposalRecipe{
+		op: op, edit: adminapi.ProposalEdit{Resource: id, Field: "backend_tls.server_name", Before: policy.ServerName, After: intent.ServerName},
+		consumer: []adminapi.ProposalRouteConsumer{{RouteID: id, Listen: op.Listen, ServerNames: op.ServerNames, Match: op.MatchType, Path: op.Path}},
+		verify:   "Confirm the intended name and address with the backend owner. This preview does not contact the backend. After separate publication, send a fresh request and confirm the same route, verified handshake, expected responder and application response. Check the control route independently.",
+	}, nil
+}
+
+func proposalBackendTLSCurrent(live server.LiveSnapshot, id string) bool {
+	i, j, ok := proposalRouteIndex(live.EffectiveConfig, id)
+	if !ok || live.BackendTLSMatches == nil {
+		return false
+	}
+	policy := live.EffectiveConfig.Servers[i].Locations[j].BackendTLS
+	if policy == nil {
+		return false
+	}
+	resolved, err := backendtls.Resolve(policy.Options(), "")
+	return err == nil && resolved != nil &&
+		live.BackendTLSMatches(id, resolved.Fingerprint(), resolved.ClientConfig().RootCAs)
 }
 
 func (s *Server) deriveTargetProposal(source *config.Config, live server.LiveSnapshot, f adminapi.Diagnosis, intent adminapi.ProposalIntent) (proposalRecipe, *adminapi.Error) {

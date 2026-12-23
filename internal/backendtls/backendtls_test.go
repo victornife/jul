@@ -456,6 +456,15 @@ func TestFingerprintTracksContentNotPaths(t *testing.T) {
 	if first.Fingerprint() != again.Fingerprint() {
 		t.Fatal("the same configuration and material must fingerprint identically")
 	}
+	renamedOpts := opts
+	renamedOpts.ServerName = "another.internal"
+	renamed, err := Resolve(renamedOpts, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Fingerprint() == renamed.Fingerprint() || first.NameIndependentFingerprint() != renamed.NameIndependentFingerprint() {
+		t.Fatal("name-independent fingerprint must ignore only the server name")
+	}
 
 	// Rotate the file in place, leaving the configured path untouched.
 	rotated := newPKI(t, "rotating-ca-2")
@@ -466,7 +475,7 @@ func TestFingerprintTracksContentNotPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.Fingerprint() == first.Fingerprint() {
+	if after.Fingerprint() == first.Fingerprint() || after.NameIndependentFingerprint() == first.NameIndependentFingerprint() {
 		t.Fatal("an in-place rotation must change the fingerprint")
 	}
 
@@ -477,7 +486,7 @@ func TestFingerprintTracksContentNotPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if other.Fingerprint() == after.Fingerprint() {
+	if other.Fingerprint() == after.Fingerprint() || other.NameIndependentFingerprint() == after.NameIndependentFingerprint() {
 		t.Fatal("a different minimum version must fingerprint differently")
 	}
 }

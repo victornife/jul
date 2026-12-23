@@ -8629,6 +8629,9 @@
               "status": {
                 "type": "integer",
                 "format": "int64"
+              },
+              "tls_failure": {
+                "type": "string"
               }
             },
             "required": [
@@ -8849,6 +8852,9 @@
             "additionalProperties": false
           },
           "type": {
+            "type": "string"
+          },
+          "upstream_not_attempted": {
             "type": "string"
           },
           "upstream_reason": {
@@ -11048,6 +11054,9 @@
                   "type": "integer",
                   "format": "int64"
                 },
+                "server_name": {
+                  "type": "string"
+                },
                 "server_names": {
                   "type": "array",
                   "items": {
@@ -11396,6 +11405,9 @@
                         "format": "int64"
                       },
                       "readiness_path": {
+                        "type": "string"
+                      },
+                      "server_name": {
                         "type": "string"
                       }
                     },
@@ -12871,6 +12883,9 @@
                   },
                   "readiness_path": {
                     "type": "string"
+                  },
+                  "server_name": {
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -14281,6 +14296,9 @@
                 ],
                 "additionalProperties": false
               },
+              "server_name": {
+                "type": "string"
+              },
               "server_names": {
                 "type": "array",
                 "items": {
@@ -14355,6 +14373,9 @@
                     "format": "int64"
                   },
                   "readiness_path": {
+                    "type": "string"
+                  },
+                  "server_name": {
                     "type": "string"
                   }
                 },

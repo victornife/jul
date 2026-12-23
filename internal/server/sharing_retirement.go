@@ -246,8 +246,10 @@ type LoadedServingInputs struct {
 // LoadedHandlerInput identifies a handler's resolved inputs, including the
 // actual root pool, which may contain system roots absent from its fingerprint.
 type LoadedHandlerInput struct {
-	Identity string
-	RootCAs  *x509.CertPool
+	RouteID        string
+	Identity       string
+	RootCAs        *x509.CertPool
+	TLSWithoutName string
 }
 
 // WrapHandlersWithLoadedAccess attaches the generation-owned loaded access
@@ -368,6 +370,32 @@ func (f *LoadedAccessFiles) samePacingInputs(next *LoadedAccessFiles, cfg *confi
 		}
 	}
 	return true
+}
+
+// sameTLSNameReviewInputs compares the actual prepared handlers, not files
+// reread after preparation. Only one reviewed route may change its TLS name,
+// and the staged pools (including their health-probe clients) must be reused.
+func sameTLSNameReviewInputs(before, after *LoadedAccessFiles, routeID string) bool {
+	if routeID == "" || before == nil || after == nil || !before.servingInputsKnown ||
+		!after.servingInputsKnown || !after.poolsUnchanged || len(before.handlerInputs) != len(after.handlerInputs) {
+		return false
+	}
+	found := false
+	for i, old := range before.handlerInputs {
+		next := after.handlerInputs[i]
+		if old.RouteID != next.RouteID || !old.RootCAs.Equal(next.RootCAs) {
+			return false
+		}
+		if old.RouteID == routeID {
+			if found || old.TLSWithoutName == "" || old.TLSWithoutName != next.TLSWithoutName {
+				return false
+			}
+			found = true
+		} else if old.Identity != next.Identity {
+			return false
+		}
+	}
+	return found
 }
 
 // WithCompiledWAF binds engine-owned external source digests from compiled

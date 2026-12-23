@@ -314,8 +314,28 @@ func TestDiagnoseUpstreamRetryRejectsUnboundRequestRecords(t *testing.T) {
 		dynamic    bool
 		noTail     bool
 		noLookup   bool
+		attempts   int
+		noAttempt  string
 	}{
-		{name: "real retry and responder", want: adminapi.DiagnosisUpstreamRetryObserved},
+		{name: "real retry and responder", want: adminapi.DiagnosisUpstreamRetryObserved, attempts: 2},
+		{name: "connection failed without a responder", want: adminapi.DiagnosisUpstreamErrorObserved, attempts: 1, alter: func(f *diagnoseFixture) {
+			f.logs[0].Status, f.logs[0].UpstreamReason = http.StatusBadGateway, "upstream_connect_failed"
+			f.attribute(1, "", attempted(1, diagAPIAddr, "upstream_connect_failed", 0))
+		}},
+		{name: "no eligible backend", want: adminapi.DiagnosisUpstreamErrorObserved, noAttempt: "no_eligible_backend", alter: func(f *diagnoseFixture) {
+			f.logs[0].Status = http.StatusServiceUnavailable
+			f.attribute(1, "")
+			f.logs[0].UpstreamNotAttempted = "no_eligible_backend"
+		}},
+		{name: "admission rejected", want: adminapi.DiagnosisUpstreamErrorObserved, noAttempt: "admission_rejected", alter: func(f *diagnoseFixture) {
+			f.logs[0].Status = http.StatusServiceUnavailable
+			f.attribute(1, "")
+			f.logs[0].UpstreamNotAttempted = "admission_rejected"
+		}},
+		{name: "single application error from a responder", want: adminapi.DiagnosisRouteSelectionObserved, attempts: 1, alter: func(f *diagnoseFixture) {
+			f.logs[0].Status = http.StatusServiceUnavailable
+			f.attribute(1, diagAPIAddr, attempted(1, diagAPIAddr, "response", http.StatusServiceUnavailable))
+		}},
 		{name: "other listener", want: adminapi.DiagnosisAmbiguous, alter: func(f *diagnoseFixture) { f.logs[0].ServingListener = "elsewhere" }},
 		{name: "other scheme", want: adminapi.DiagnosisAmbiguous, alter: func(f *diagnoseFixture) { f.logs[0].TLS = true }},
 		{name: "stale retry", want: adminapi.DiagnosisStaleGeneration, alter: func(f *diagnoseFixture) { f.gen.Add(1) }},
@@ -361,9 +381,15 @@ func TestDiagnoseUpstreamRetryRejectsUnboundRequestRecords(t *testing.T) {
 				t.Fatalf("unexpected finding: %d %s", status, raw)
 			}
 			attempts := evidenceFacts(d, "attempt")
-			if tc.want == adminapi.DiagnosisUpstreamRetryObserved {
-				if len(attempts) != 2 || d.Conclusion != adminapi.ConclusionObserved || d.Attribution != adminapi.AttributionObserved {
-					t.Fatalf("missing retry evidence: %s", raw)
+			if tc.attempts > 0 {
+				if len(attempts) != tc.attempts || d.Conclusion != adminapi.ConclusionObserved || d.Attribution != adminapi.AttributionObserved {
+					t.Fatalf("missing correlated evidence: %s", raw)
+				}
+			} else if tc.noAttempt != "" {
+				outcome := evidenceFacts(d, "outcome")
+				if len(attempts) != 0 || len(outcome) != 1 || outcome[0].UpstreamNotAttempted != tc.noAttempt ||
+					d.Conclusion != adminapi.ConclusionObserved || d.Attribution != adminapi.AttributionObserved {
+					t.Fatalf("missing explicit zero-attempt evidence: %s", raw)
 				}
 			} else if len(attempts) != 0 || d.Conclusion != adminapi.ConclusionUnknown {
 				t.Fatalf("unbound retry was attributed: %s", raw)

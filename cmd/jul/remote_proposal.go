@@ -34,10 +34,11 @@ func newRemoteProposalFlagSet() (*flag.FlagSet, *remoteCommon, *remoteProposalFl
 	fs.StringVar(&flags.reviewFile, "review-file", "", "saved JSON output from 'jul propose --json' (required with --export)")
 	fs.BoolVar(&flags.export, "export", false, "revalidate a saved review and print its typed handoff; does not apply or stage")
 	fs.BoolVar(&flags.nativeReview, "native-review", false, "revalidate a saved route-target review at the native handoff; does not approve or apply")
-	fs.StringVar(&flags.recipe, "recipe", "", "selective recipe: route_target, http_health_path, or route_rate_limit (omit for S1)")
+	fs.StringVar(&flags.recipe, "recipe", "", "selective recipe: route_target, http_health_path, route_rate_limit, or backend_tls_server_name (omit for S1)")
 	fs.StringVar(&flags.intent.OwnerReference, "owner-reference", "", "operator-confirmed owner or approval reference")
 	fs.StringVar(&flags.intent.Pool, "pool", "", "intended existing pool for route_target")
-	fs.StringVar(&flags.intent.Member, "member", "", "exact failed member for http_health_path")
+	fs.StringVar(&flags.intent.Member, "member", "", "exact failed member for http_health_path or backend_tls_server_name")
+	fs.StringVar(&flags.intent.ServerName, "server-name", "", "owner-confirmed backend identity for backend_tls_server_name")
 	fs.StringVar(&flags.intent.ReadinessPath, "readiness-path", "", "owner-confirmed literal path for http_health_path")
 	fs.IntVar(&flags.intent.Rate, "rate", 0, "owner-confirmed positive requests per second for route_rate_limit")
 	common.bind(fs)
@@ -205,6 +206,10 @@ func renderSelectiveProposal(jsonOutput bool, request adminapi.RouteCorrectionPr
 			if result.State != "exported" || result.Patch == nil || result.NativeIntent != nil {
 				return renderUsageError(jsonOutput, "propose", "the server did not return a bound typed patch")
 			}
+			if p.Recipe == adminapi.ProposalBackendTLSName && (result.Patch.Op != "route_set_backend_tls_server_name" ||
+				result.Patch.ServerName != p.Intent.ServerName) {
+				return renderUsageError(jsonOutput, "propose", "the server returned a different backend TLS edit")
+			}
 			patch = struct {
 				BaseVersion string                                  `json:"base_version"`
 				Ops         []adminapi.SelectivePatchOperation      `json:"ops"`
@@ -216,6 +221,9 @@ func renderSelectiveProposal(jsonOutput bool, request adminapi.RouteCorrectionPr
 		return renderRouteProposal(true, result, patch, 0)
 	}
 	fmt.Fprintf(stdout, "Selective proposal %s: %s\nIntent: operator-confirmed reference %s\n", p.Recipe, result.State, p.Intent.OwnerReference)
+	if p.Recipe == adminapi.ProposalBackendTLSName {
+		fmt.Fprintf(stdout, "Confirmed backend: %s\n", p.Intent.Member)
+	}
 	fmt.Fprintf(stdout, "Semantic diff: %s %s: %s -> %s\n", p.Edit.Resource, p.Edit.Field, p.Edit.Before, p.Edit.After)
 	fmt.Fprintf(stdout, "Evidence expires: %s\n", p.EvidenceExpiresAt)
 	for _, e := range p.Evidence {
@@ -224,7 +232,7 @@ func renderSelectiveProposal(jsonOutput bool, request adminapi.RouteCorrectionPr
 		}
 	}
 	for _, c := range p.RouteConsumers {
-		fmt.Fprintf(stdout, "Pool consumer: %s %s %s %s\n", c.RouteID, c.Listen, c.Match, c.Path)
+		fmt.Fprintf(stdout, "Affected route: %s %s %s %s\n", c.RouteID, c.Listen, c.Match, c.Path)
 	}
 	fmt.Fprintf(stdout, "Verify: %s\nRecover: %s\n", p.Verification, p.Recovery)
 	renderRouteProposalText(stdout, result, patch)

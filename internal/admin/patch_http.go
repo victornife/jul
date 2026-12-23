@@ -488,7 +488,7 @@ func (s *Server) applyPatchOps(w http.ResponseWriter, r *http.Request, params pa
 		state, execution, err = s.executeCurrentPatchBatch(opCtx, &reqCtx, true, params.baseVersion, params.ops)
 	} else {
 		response, native, apiErr := s.proposalPatch(r.WithContext(opCtx), params.proposalReview, params.baseVersion, params.ops, &reqCtx)
-		if apiErr == nil && params.proposalReview.Selective.Recipe == adminapi.ProposalRouteTarget &&
+		if apiErr == nil && proposalNeedsSharingAck(params.proposalReview.Selective.Recipe) &&
 			(response.Assessment.ProposalSharingAcknowledgement == "" ||
 				response.Assessment.ProposalSharingAcknowledgement != params.proposalSharingAcknowledgement) {
 			apiErr = adminapi.Errorf(adminapi.CodeInvalidRequest, "Acknowledge the current audience change in native patch preview before applying the route proposal.").
@@ -500,6 +500,9 @@ func (s *Server) applyPatchOps(w http.ResponseWriter, r *http.Request, params pa
 			return
 		}
 		state, execution = native.state, native.plan
+		if params.proposalReview.Selective.Recipe == adminapi.ProposalBackendTLSName {
+			reqCtx.TLSNameReviewRoute = response.Selective.Edit.Resource
+		}
 	}
 	if err != nil {
 		var baselineErr *patchBaselineError

@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"jul/internal/adminapi"
+	"jul/internal/backendtls"
 	"jul/internal/config"
+	"jul/internal/middleware"
 	"jul/internal/observability"
 	"jul/internal/redact"
 	"jul/internal/server"
@@ -92,6 +94,22 @@ func TestDiagnoseAttribution(t *testing.T) {
 				}
 				if !strings.Contains(d.NextCheck.Confirm, diagAPIAddr+" accepts connections") {
 					t.Errorf("next check: %q", d.NextCheck.Confirm)
+				}
+			}},
+		{"correlated backend TLS failure", func(f *diagnoseFixture) {
+			s2(f)
+			f.logs[0].UpstreamReason = "upstream_tls_identity"
+			attempt := attempted(1, diagAPIAddr, "upstream_tls_identity", 0)
+			attempt.TLSFailure = backendtls.FailureHostnameMismatch
+			f.attribute(1, "", attempt)
+		}, s2Body, adminapi.DiagnosisUpstreamErrorObserved, adminapi.ConclusionObserved, adminapi.AttributionObserved,
+			func(t *testing.T, d adminapi.Diagnosis) {
+				at := evidenceFacts(d, "attempt")
+				if len(at) != 1 || at[0].Attempt.TLSFailure != backendtls.FailureHostnameMismatch ||
+					len(evidenceFacts(d, "responder")) != 0 ||
+					!strings.Contains(d.Summary, "backend TLS: hostname_mismatch") ||
+					!strings.Contains(d.NextCheck.Confirm, "configured backend TLS policy") {
+					t.Errorf("TLS failure was not attributed to the attempt: %+v", d)
 				}
 			}},
 		{"A37 retry: first fails, second responds", func(f *diagnoseFixture) {
@@ -203,6 +221,19 @@ func TestDiagnoseAttribution(t *testing.T) {
 				}
 				if len(d.Limitations) != 1 || !strings.Contains(d.Limitations[0], "does not establish that no upstream attempt occurred") {
 					t.Errorf("limitation: %v", d.Limitations)
+				}
+			}},
+		{"explicit no eligible backend", func(f *diagnoseFixture) {
+			f.record("diag-s1", 503, "upstream_unavailable")
+			f.attribute(1, "")
+			f.logs[0].ServingListener = f.cfg.Servers[0].Listen
+			f.logs[0].UpstreamNotAttempted = middleware.UpstreamNotAttemptedNoBackend
+		}, s1Body, adminapi.DiagnosisUpstreamErrorObserved, adminapi.ConclusionObserved, adminapi.AttributionObserved,
+			func(t *testing.T, d adminapi.Diagnosis) {
+				outcome := evidenceFacts(d, "outcome")
+				if len(outcome) != 1 || outcome[0].UpstreamNotAttempted != middleware.UpstreamNotAttemptedNoBackend ||
+					!strings.Contains(d.Summary, "no backend was eligible") {
+					t.Errorf("explicit refusal not attributed: %+v", d)
 				}
 			}},
 		{"A22 upstream error on an unintended target", func(f *diagnoseFixture) {

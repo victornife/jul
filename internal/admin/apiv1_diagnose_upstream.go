@@ -251,7 +251,7 @@ func classifyUpstreamReference(d *adminapi.Diagnosis, in diagnose.Input, duplica
 	obs := in.Observation
 	d.NextCheck.Confirm = "Check the correlated attempts and responding backend in the access-log tail. Pool health now cannot explain an older request."
 	d.NextCheck.Jul = append(d.NextCheck.Jul, adminapi.DiagnosisNativeCheck{API: "GET /api/observability/logs", Permission: "observability:read", Purpose: "Inspect the request record."})
-	d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable, "No complete request evidence identifies a retry and responder for this pool."
+	d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable, "No complete request evidence establishes an upstream failure, application error, or retry for this pool."
 	if obs.State == diagnose.ObservationDisabled {
 		d.NextCheck.Confirm = "Enable access logging and check the records for a fresh request ID; pool health does not establish retry behavior."
 		d.NextCheck.Docs = diagnose.DocsAccessLog
@@ -287,15 +287,21 @@ func classifyUpstreamReference(d *adminapi.Diagnosis, in diagnose.Input, duplica
 			d.Code, d.Summary = adminapi.DiagnosisAmbiguous, "The record's serving listener or scheme does not match the selected pool."
 			return
 		}
-		if record.AttemptsTotal < 2 || record.Responder == "" || record.AttemptsTruncated {
+		switch {
+		case record.AttemptsTotal >= 2 && record.Responder != "":
+			d.Code, d.Summary, d.Conclusion = adminapi.DiagnosisUpstreamRetryObserved, "The correlated request retried and received an upstream response.", adminapi.ConclusionObserved
+		case finding.Code == adminapi.DiagnosisUpstreamErrorObserved && record.Responder == "",
+			record.AttemptsTotal == 1 && record.Responder != "" && record.Attempts[0].Status >= http.StatusBadRequest:
+			d.Code, d.Summary, d.Conclusion, d.NextCheck = finding.Code, finding.Summary, finding.Conclusion, finding.NextCheck
+			d.Simulation = finding.Simulation
+		default:
 			return
 		}
 		for _, ev := range finding.Evidence {
-			if ev.Fact == "attempt" || ev.Fact == "responder" {
+			if ev.Fact == "attempt" || ev.Fact == "responder" || ev.Fact == "outcome" && ev.UpstreamNotAttempted != "" {
 				d.Evidence = append(d.Evidence, ev)
 			}
 		}
-		d.Code, d.Summary, d.Conclusion = adminapi.DiagnosisUpstreamRetryObserved, "The correlated request retried and received an upstream response.", adminapi.ConclusionObserved
 		d.Freshness.State, d.Attribution = "current", adminapi.AttributionObserved
 	}
 }

@@ -160,17 +160,18 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 		},
 	}
 	return &proxyHandler{
-		ReverseProxy:  rp,
-		pool:          pool,
-		inputIdentity: "tls:" + policy.Fingerprint(),
-		inputRootCAs:  policy.ClientConfig().RootCAs,
-		retryOverride: retryOverride,
-		transport:     transport,
-		websocket:     websocketTransport,
-		websocketH3:   websocketTransport != nil,
-		admission:     pool.Admission(),
-		retire:        make(chan struct{}),
-		logger:        log,
+		ReverseProxy:        rp,
+		pool:                pool,
+		inputIdentity:       "tls:" + policy.Fingerprint(),
+		inputTLSWithoutName: policy.NameIndependentFingerprint(),
+		inputRootCAs:        policy.ClientConfig().RootCAs,
+		retryOverride:       retryOverride,
+		transport:           transport,
+		websocket:           websocketTransport,
+		websocketH3:         websocketTransport != nil,
+		admission:           pool.Admission(),
+		retire:              make(chan struct{}),
+		logger:              log,
 	}, nil
 }
 
@@ -180,13 +181,14 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 // when that generation retires.
 type proxyHandler struct {
 	*httputil.ReverseProxy
-	pool          *upstream.Pool
-	inputIdentity string
-	inputRootCAs  *x509.CertPool
-	retryOverride upstream.RetryOverride
-	transport     *http.Transport
-	websocket     websocketUpstreamTransport
-	websocketH3   bool
+	pool                *upstream.Pool
+	inputIdentity       string
+	inputRootCAs        *x509.CertPool
+	inputTLSWithoutName string
+	retryOverride       upstream.RetryOverride
+	transport           *http.Transport
+	websocket           websocketUpstreamTransport
+	websocketH3         bool
 
 	// admission bounds the pool's in-flight work. It is the pool's own admission
 	// owner, so it is shared with every other route pointing at the same upstream
@@ -209,6 +211,8 @@ func (h *proxyHandler) ReloadInputIdentity() (string, *x509.CertPool) {
 	return h.inputIdentity, h.inputRootCAs
 }
 
+func (h *proxyHandler) ReloadTLSWithoutName() string { return h.inputTLSWithoutName }
+
 // ServeHTTP admits the request before any upstream work happens, then delegates
 // to the reverse proxy.
 //
@@ -224,6 +228,7 @@ func (h *proxyHandler) ReloadInputIdentity() (string, *x509.CertPool) {
 // correctness outranks CPU savings on the rejection path.
 func (h *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := admitTraced(r, h.admission, h.retire); err != nil {
+		middleware.RecordUpstreamNotAttempted(r.Context(), middleware.UpstreamNotAttemptedAdmission)
 		writeAdmissionError(w, err)
 		return
 	}
@@ -628,7 +633,13 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		aspan.RecordError(err)
 		aspan.End()
 		err = inbound.Attribute(err)
-		middleware.RecordUpstreamAttempt(req.Context(), backendLabel, string(upstream.ReasonFor(err, req.Context())), 0)
+		tlsFailure := tlsFailureCategory(err)
+		reason := string(upstream.ReasonFor(err, req.Context()))
+		if t.tlsBackend {
+			middleware.RecordUpstreamFailure(req.Context(), backendLabel, reason, tlsFailure)
+		} else {
+			middleware.RecordUpstreamAttempt(req.Context(), backendLabel, reason, 0)
+		}
 		if errors.Is(err, errExtendedConnectUnsupported) || errors.Is(err, errWebSocketH3StreamUnavailable) {
 			t.pool.RecordAttempt(b, upstream.JulPolicyFailure(""))
 			return upstream.AttemptResult{Err: err, Terminal: true}
@@ -645,10 +656,13 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		return upstream.AttemptResult{
 			Err:             err,
 			ResponseStarted: committed != nil && committed.Load(),
-			Terminal:        tlsFailureCategory(err) != "",
+			Terminal:        tlsFailure != "",
 		}
 	})
 	if err != nil {
+		if attempts == 0 && stop == upstream.StopNoBackend && errors.Is(err, upstream.ErrNoAvailableBackend) && req.Context().Err() == nil {
+			middleware.RecordUpstreamNotAttempted(req.Context(), middleware.UpstreamNotAttemptedNoBackend)
+		}
 		if attempts == 0 && t.dialFailure != nil && req.Context().Err() == nil {
 			// Every backend was already in cooldown before this call made any
 			// attempt of its own: count it (bounded reason "no_backend"), same as

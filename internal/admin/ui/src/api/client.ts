@@ -3171,6 +3171,7 @@ export type ConfigPatch =
   | ({ op: "location_cache_policy_clear" } & RouteTarget)
   | ({ op: "route_toggle_rate_limit"; enabled: boolean } & RouteTarget)
   | ({ op: "route_set_rate_limit"; rate_limit: RateLimitPatch } & RouteTarget)
+  | ({ op: "route_set_backend_tls_server_name"; server_name: string } & RouteTarget)
   | ({ op: "route_set_quota_policy"; route_quota: RouteQuotaPatch } & RouteTarget)
   | { op: "admission_policy_set"; admission_policy: AdmissionPolicyPatch }
   | { op: "admission_policy_remove"; admission_policy_name: string }

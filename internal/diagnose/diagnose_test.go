@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/middleware"
 )
 
 const (
@@ -526,6 +527,10 @@ func TestAttributionStates(t *testing.T) {
 		{"empty backend", adminapi.AttributionUnknown, "attempt 1 is out of order or incomplete", rec(1, false, "", fail(1, ""))},
 		{"status on a failure", adminapi.AttributionUnknown, "attempt 1 states a status", rec(1, false, "", adminapi.DiagnosisAttempt{N: 1, Backend: "a", Outcome: "upstream_timeout", Status: 504})},
 		{"response without status", adminapi.AttributionUnknown, "attempt 1 states a status", rec(1, false, "", adminapi.DiagnosisAttempt{N: 1, Backend: "a", Outcome: adminapi.AttemptOutcomeResponse})},
+		{"unrecognized TLS category", adminapi.AttributionUnknown, "invalid TLS failure evidence", rec(1, false, "", adminapi.DiagnosisAttempt{N: 1, Backend: "a", Outcome: "upstream_connect_failed", TLSFailure: "untrusted raw error"})},
+		{"TLS failure with response", adminapi.AttributionUnknown, "invalid TLS failure evidence", rec(1, false, "a", adminapi.DiagnosisAttempt{N: 1, Backend: "a", Outcome: adminapi.AttemptOutcomeResponse, Status: 200, TLSFailure: "hostname_mismatch"})},
+		{"unrecognized no-attempt reason", adminapi.AttributionUnknown, "unrecognized no-attempt reason", Record{Generation: 1, UpstreamNotAttempted: "raw error"}},
+		{"attempt contradicts no-attempt reason", adminapi.AttributionUnknown, "both a no-attempt reason and upstream attribution", Record{Generation: 1, UpstreamNotAttempted: middleware.UpstreamNotAttemptedAdmission, AttemptsTotal: 1, Attempts: []adminapi.DiagnosisAttempt{fail(1, "a")}}},
 		{"responder without attempts", adminapi.AttributionUnknown, "without any attempt", rec(0, false, "a")},
 		{"responder is not the last", adminapi.AttributionUnknown, "but the last attempt is b (response 200)", rec(2, false, "a", resp(1, "a"), resp(2, "b"))},
 		{"responder after a failure", adminapi.AttributionUnknown, "but the last attempt is a (upstream_connect_failed)", rec(1, false, "a", fail(1, "a"))},
@@ -538,6 +543,54 @@ func TestAttributionStates(t *testing.T) {
 	}
 	if h := describeHistory(rec(0, false, "")); !strings.Contains(h, "does not establish that no attempt occurred") {
 		t.Errorf("empty history: %q", h)
+	}
+}
+
+func TestDiagnoseExplicitNoAttemptEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, listener, summary string
+		want                            string
+	}{
+		{"no eligible backend", middleware.UpstreamNotAttemptedNoBackend, "127.0.0.1:18081", "no backend was eligible", adminapi.DiagnosisUpstreamErrorObserved},
+		{"admission refusal", middleware.UpstreamNotAttemptedAdmission, "127.0.0.1:18081", "admission rejected", adminapi.DiagnosisUpstreamErrorObserved},
+		{"missing evidence", "", "127.0.0.1:18081", "neither an attempt nor its absence", adminapi.DiagnosisTargetUnattributed},
+		{"wrong listener", middleware.UpstreamNotAttemptedNoBackend, "", "neither an attempt nor its absence", adminapi.DiagnosisTargetUnattributed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := record(http.StatusServiceUnavailable, "upstream_unavailable")
+			r.Generation, r.Listen, r.UpstreamNotAttempted = 1, tc.listener, tc.reason
+			got := Diagnose(base(api, read(r)))
+			if got.Code != tc.want || !strings.Contains(got.Summary, tc.summary) {
+				t.Fatalf("finding = %+v, want %s and %q", got, tc.want, tc.summary)
+			}
+		})
+	}
+}
+
+func TestDiagnoseNoAttemptEvidenceDoesNotClaimCachedResponseWasRefused(t *testing.T) {
+	r := record(http.StatusOK, "upstream_unavailable")
+	r.Generation, r.Listen, r.UpstreamNotAttempted = 1, "127.0.0.1:18081", middleware.UpstreamNotAttemptedNoBackend
+	got := Diagnose(base(api, read(r)))
+	if got.Code != adminapi.DiagnosisUpstreamErrorObserved || !strings.Contains(got.Summary, "returned 200") ||
+		strings.Contains(got.Summary, "request was refused") {
+		t.Fatalf("cached response finding = %+v", got)
+	}
+}
+
+func TestDiagnoseAttributedTLSFailureWithoutUpstreamReason(t *testing.T) {
+	r := record(http.StatusBadGateway, "")
+	r.Generation, r.AttemptsTotal = 1, 1
+	r.Attempts = []adminapi.DiagnosisAttempt{{
+		N: 1, Backend: "backend:443", Outcome: "upstream_tls_identity", TLSFailure: "hostname_mismatch",
+	}}
+	in := base(api, read(r))
+	in.Simulation.BackendsKnown = true
+	in.Simulation.Backends = []string{"backend:443"}
+	got := Diagnose(in)
+	if got.Code != adminapi.DiagnosisUpstreamErrorObserved || got.Conclusion != adminapi.ConclusionObserved ||
+		!strings.Contains(got.Summary, "backend TLS: hostname_mismatch") ||
+		!strings.Contains(got.NextCheck.Confirm, "backend TLS policy") {
+		t.Fatalf("TLS finding = %+v", got)
 	}
 }
 

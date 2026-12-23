@@ -99,16 +99,17 @@ func (i Identity) String() string { return i.Kind + ":" + i.Value }
 // between consumers and across goroutines: every accessor returns a copy or a
 // freshly built value, so no consumer can mutate what another one reads.
 type Policy struct {
-	rootCAs      *x509.CertPool
-	clientCert   *tls.Certificate
-	serverName   string
-	minVersion   uint16
-	peers        []Identity
-	insecure     bool
-	fingerprint  string
-	certSubject  string
-	certNotAfter string
-	caMode       string
+	rootCAs                    *x509.CertPool
+	clientCert                 *tls.Certificate
+	serverName                 string
+	minVersion                 uint16
+	peers                      []Identity
+	insecure                   bool
+	fingerprint                string
+	nameIndependentFingerprint string
+	certSubject                string
+	certNotAfter               string
+	caMode                     string
 }
 
 // Resolve builds a policy from opts for a backend whose configured logical
@@ -178,6 +179,9 @@ func Resolve(opts Options, logicalHost string) (*Policy, error) {
 	}
 	p.peers = dedupeIdentities(p.peers)
 	p.fingerprint = computeFingerprint(p, material)
+	withoutName := *p
+	withoutName.serverName = ""
+	p.nameIndependentFingerprint = computeFingerprint(&withoutName, material)
 	return p, nil
 }
 
@@ -236,6 +240,14 @@ func (p *Policy) Fingerprint() string {
 		return ""
 	}
 	return p.fingerprint
+}
+
+// NameIndependentFingerprint identifies the loaded policy excluding its server name.
+func (p *Policy) NameIndependentFingerprint() string {
+	if p == nil {
+		return ""
+	}
+	return p.nameIndependentFingerprint
 }
 
 // Metadata is the status-safe projection of a policy. It carries no key

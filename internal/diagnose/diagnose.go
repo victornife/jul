@@ -111,12 +111,13 @@ type Record struct {
 	UpstreamReason string
 	// Generation, Attempts, AttemptsTotal, AttemptsTruncated and Responder
 	// are absent from records written before attribution existed.
-	Generation        uint64
-	Attempts          []adminapi.DiagnosisAttempt
-	AttemptsTotal     int
-	AttemptsTruncated bool
-	Responder         string
-	RouteID           string
+	Generation           uint64
+	Attempts             []adminapi.DiagnosisAttempt
+	AttemptsTotal        int
+	AttemptsTruncated    bool
+	UpstreamNotAttempted string
+	Responder            string
+	RouteID              string
 	// ClientPath is the path the client sent when a location rewrite changed
 	// it to Path, or "". The request is correlated by the path it was sent to.
 	ClientPath   string
@@ -282,9 +283,7 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	} else {
 		d.Evidence = append(d.Evidence, attemptEvidence(*rec)...)
 		d.Attribution, contradiction = attribution(*rec)
-		if rec.AttemptsTotal == 0 {
-			d.Limitations = append(d.Limitations, "The access-log record contains no upstream attempt details; this does not establish that no upstream attempt occurred.")
-		} else if rec.AttemptsTruncated {
+		if rec.AttemptsTruncated {
 			d.Limitations = append(d.Limitations, fmt.Sprintf("The request made %d upstream attempts; the record keeps the first %d, so no target is concluded.", rec.AttemptsTotal, len(rec.Attempts)))
 		}
 	}
@@ -520,6 +519,7 @@ func observedEvidence(id string, r Record) adminapi.DiagnosisEvidence {
 		ev.Fact, ev.Generation = "outcome", r.Generation
 		ev.RouteID = r.RouteID
 		ev.AttemptsTotal, ev.AttemptsTruncated = r.AttemptsTotal, r.AttemptsTruncated
+		ev.UpstreamNotAttempted = r.UpstreamNotAttempted
 	}
 	return ev
 }

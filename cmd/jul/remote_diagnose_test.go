@@ -345,6 +345,19 @@ func TestRenderDiagnosisAttemptHistory(t *testing.T) {
 	}
 }
 
+func TestRenderDiagnosisBackendTLSFailure(t *testing.T) {
+	var out bytes.Buffer
+	renderDiagnosis(&out, adminapi.Diagnosis{Evidence: []adminapi.DiagnosisEvidence{{
+		Type: "observed", Source: "access_log.tail", Fact: "attempt",
+		Attempt: &adminapi.DiagnosisAttempt{N: 1, Backend: "127.0.0.1:8443", Outcome: "upstream_tls_identity", TLSFailure: "unknown_authority"},
+	}}})
+	text := out.String()
+	if !strings.Contains(text, "Attempt 1:  127.0.0.1:8443 upstream_tls_identity; backend TLS: unknown_authority (no response)") ||
+		strings.Contains(text, "Responded:") {
+		t.Fatalf("want a TLS failure without a responder; got:\n%s", text)
+	}
+}
+
 func TestRenderDiagnosisMissingAttemptCountAsUnavailable(t *testing.T) {
 	var out bytes.Buffer
 	renderDiagnosis(&out, adminapi.Diagnosis{
@@ -357,6 +370,22 @@ func TestRenderDiagnosisMissingAttemptCountAsUnavailable(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "0 upstream attempt(s)") {
 		t.Fatalf("rendered missing attempt count as zero:\n%s", out.String())
+	}
+}
+
+func TestRenderDiagnosisExplicitNoAttempt(t *testing.T) {
+	for _, reason := range []string{"admission_rejected", "no_eligible_backend"} {
+		t.Run(reason, func(t *testing.T) {
+			var out bytes.Buffer
+			renderDiagnosis(&out, adminapi.Diagnosis{Evidence: []adminapi.DiagnosisEvidence{{
+				Type: "observed", Source: "access_log.tail", Fact: "outcome",
+				Generation: 3, UpstreamNotAttempted: reason,
+			}}})
+			if !strings.Contains(out.String(), "0 upstream attempts ("+reason+")") ||
+				strings.Contains(out.String(), "upstream attempt count unavailable") {
+				t.Fatalf("no-attempt evidence rendered incorrectly:\n%s", out.String())
+			}
+		})
 	}
 }
 

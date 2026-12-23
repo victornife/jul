@@ -36,6 +36,43 @@ import (
 	"jul/internal/upstream"
 )
 
+func TestTLSNameReviewPreparedInputs(t *testing.T) {
+	inputs := func() *LoadedAccessFiles {
+		return &LoadedAccessFiles{servingInputsKnown: true, poolsUnchanged: true, handlerInputs: []LoadedHandlerInput{
+			{RouteID: "reviewed", Identity: "tls:old", TLSWithoutName: "same"},
+			{RouteID: "control", Identity: "tls:control"},
+		}}
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*LoadedAccessFiles)
+		want   bool
+	}{
+		{"reviewed name only", func(f *LoadedAccessFiles) { f.handlerInputs[0].Identity = "tls:new" }, true},
+		{"reviewed trust changed", func(f *LoadedAccessFiles) { f.handlerInputs[0].TLSWithoutName = "changed" }, false},
+		{"control trust changed", func(f *LoadedAccessFiles) { f.handlerInputs[1].Identity = "tls:changed" }, false},
+		{"probe pool changed", func(f *LoadedAccessFiles) { f.poolsUnchanged = false }, false},
+		{"control roots changed", func(f *LoadedAccessFiles) { f.handlerInputs[1].RootCAs = x509.NewCertPool() }, false},
+		{"missing metadata", func(f *LoadedAccessFiles) { f.servingInputsKnown = false }, false},
+		{"missing reviewed identity", func(f *LoadedAccessFiles) { f.handlerInputs[0].TLSWithoutName = "" }, false},
+		{"changed route", func(f *LoadedAccessFiles) { f.handlerInputs[0].RouteID = "other" }, false},
+		{"missing handler", func(f *LoadedAccessFiles) { f.handlerInputs = f.handlerInputs[:1] }, false},
+		{"duplicate route", func(f *LoadedAccessFiles) { f.handlerInputs[1].RouteID = "reviewed" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, after := inputs(), inputs()
+			tc.mutate(after)
+			if got := sameTLSNameReviewInputs(before, after, "reviewed"); got != tc.want {
+				t.Fatalf("got %t, want %t", got, tc.want)
+			}
+		})
+	}
+	if sameTLSNameReviewInputs(nil, inputs(), "reviewed") || sameTLSNameReviewInputs(inputs(), nil, "reviewed") ||
+		sameTLSNameReviewInputs(inputs(), inputs(), "") || sameTLSNameReviewInputs(inputs(), inputs(), "missing") {
+		t.Fatal("incomplete input proof was accepted")
+	}
+}
+
 func TestPacingInputProofRejectsChangedResources(t *testing.T) {
 	first, err := os.Stat(t.TempDir())
 	if err != nil {

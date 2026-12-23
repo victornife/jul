@@ -51,12 +51,14 @@ export const DiagnosisEvidenceSchema = z.object({
   generation: z.number().optional(),
   attempts_total: z.number().optional(),
   attempts_truncated: z.boolean().optional(),
+  upstream_not_attempted: z.enum(["admission_rejected", "no_eligible_backend"]).optional(),
   attempt: z
     .object({
       n: z.number(),
       backend: z.string(),
       outcome: z.string(),
       status: z.number().optional(),
+      tls_failure: z.string().optional(),
     })
     .optional(),
   responder: z.string().optional(),

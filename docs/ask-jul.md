@@ -1104,6 +1104,7 @@ and `config:raw`; they do not require or grant apply or rollback permission.
 | `route_target` | A fresh observed request on one uniquely selectable route with a stable ID. Diagnose with the intended existing static HTTP(S) pool, which must have a currently eligible member. | One fresh request: unchanged route ID, intended pool, observed responder, expected status and endpoint marker. |
 | `http_health_path` | A direct scheduled 404 or 410 under the exact static member's current HTTP probe; confirm the literal replacement path with the service owner. Only the path can change. If the existing body matcher cannot be preserved by the typed operation, use the owning source. | Wait for fresh scheduled passes at the new path to meet the preserved threshold in the new generation. Check eligibility and the unchanged control pool. |
 | `route_rate_limit` | A fresh request attributed to the same route-local limiter under its actual active policy. A bare 429 is insufficient. Confirm a positive lower sustained rate with the policy owner; the source must explicitly set enabled, burst and key. | Inspect the effective rate and compare a predeclared, bounded sequence of fresh local allows/refusals with the control route. A lower rate may refuse more requests. |
+| `backend_tls_server_name` | An exact observed `hostname_mismatch` on a stable HTTPS route with one static backend and an existing route-local verified policy. Confirm both the backend address and its intended name with the service owner. | Confirm a fresh handshake and the expected application response from the same route and backend. Repeat an unaffected control request. Review sends no traffic and cannot verify the supplied name. |
 
 For the CLI, save `jul diagnose --json` as `finding.json`. Save a review
 and inspect its exact diff, authority, warning and evidence expiry before
@@ -1118,7 +1119,9 @@ jul propose --profile lab --diagnosis-file finding.json \
 ```
 
 For route targets use `--recipe route_target --pool <name>`; for the rate
-recipe use `--recipe route_rate_limit --rate <requests-per-second>`. The
+recipe use `--recipe route_rate_limit --rate <requests-per-second>`. For
+backend TLS use `--recipe backend_tls_server_name --member <host:port>
+--server-name <confirmed-name>`. The
 owner or approval reference records operator confirmation, not proof of
 prior approval. In the Console, fill the corresponding intent fields, then
 choose **Review correction**, revalidate/export, copy or reject. A bounded
@@ -1140,12 +1143,15 @@ explicitly acknowledge the warning in the normal apply confirmation.
 `jul propose --native-review` revalidates the saved route review but cannot
 acknowledge, approve or apply it.
 
-For health and rate corrections, use **Open native configuration review**
+For health, rate and TLS-name corrections, use **Open native configuration review**
 or carry the whole exported patch envelope, including `proposal_review`,
 to native review. Keep the exact base and single operation together. A
 different operator credential needs its own fresh Diagnose and review.
+For TLS names, check that only `backend_tls.server_name` changes, and
+acknowledge the native trust and audience warning before managed publication.
+Use the source owner's workflow for inherited policies or multi-member pools.
 
-For all three recipes, wait for the exact managed terminal receipt before
+For every recipe, wait for the exact managed terminal receipt before
 verifying. Pending, staged or saved-but-not-live changes are not verified.
 For file-owned authority, the source owner checks the reviewed exact
 candidate and base, then publishes through the owning workflow. Recover
