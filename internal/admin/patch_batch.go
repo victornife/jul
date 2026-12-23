@@ -361,7 +361,7 @@ func (s *Server) executeCurrentPatchBatch(
 	ops []patchRequest,
 ) (MutationBaseline, patchBatchExecution, error) {
 	for i, op := range ops {
-		if op.Op == "route_set_backend_tls_server_name" || op.Op == grpcMappingOperation {
+		if op.Op == "route_set_backend_tls_server_name" || op.Op == grpcMappingOperation || op.Op == pluginRevisionOperation {
 			return MutationBaseline{}, patchBatchExecution{}, &patchOperationError{
 				OpIndex: i, Op: op.Op, Err: errors.New("this correction requires its saved proposal review"),
 			}

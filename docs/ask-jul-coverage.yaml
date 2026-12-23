@@ -202,9 +202,9 @@ families:
   docs: [plugins.md, abi.md]
   topics: ['wasm-*', config-plugins, troubleshoot-plugins, troubleshoot-plugin-development]
   surfaces:
-    cli: [jul check]
-    api: []
-    console: [Plugins]
+    cli: [jul check, jul diagnose, jul propose]
+    api: [/api/v1/diagnose, /api/v1/diagnose/proposal]
+    console: [Plugins, Operations > Diagnose, Configuration]
   explain:
     level: qualified
     cases: [wasm-response-lean, wasm-response-full, wasm-abi-full, wasm-follow-up-full, wasm-switch-full,
@@ -212,17 +212,27 @@ families:
       proxy-without-waf-with-wasm-lean, with-wasm-then-unused-plugins-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
-    level: deferred
-    note: Needs its own feature-domain tranche.
-    evidence: https://github.com/victornife/jul/issues/804
+    level: partial
+    note: >-
+      A provider-off console/wasmplugins fixture correlates a real guest exit to the installed digest,
+      ABI and stable route in CLI, API and Console. Tagged lifecycle tests separately verify
+      rejected pin, compilation and activation candidates; those are not serving observations.
+    evidence: https://github.com/victornife/jul/pull/843
   propose:
-    level: deferred
-    note: Needs its own feature-domain tranche.
-    evidence: https://github.com/victornife/jul/issues/804
+    level: partial
+    note: >-
+      Managed History and native upload bind one prior pinned module to one route.
+      The provider-off CLI and embedded Console review/export the same path-and-pin plan.
+      File-owned review without qualifying managed History is refused.
+    evidence: https://github.com/victornife/jul/pull/843
   apply_verify:
-    level: deferred
-    note: Module upload and pinning stay on their native workflow.
-    evidence: https://github.com/victornife/jul/issues/804
+    level: partial
+    note: >-
+      The managed fixture separately acknowledges and publishes the native patch, reads its terminal
+      receipt and installed digest, proves recovery of the target with an unchanged control,
+      and separately restores the original pinned revision. Exact file-owner publication
+      and hosted final-head coverage are not yet qualified.
+    evidence: https://github.com/victornife/jul/pull/843
 
 - id: grpc
   name: gRPC passthrough and transcoding

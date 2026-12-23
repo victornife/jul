@@ -36,6 +36,40 @@ import (
 	"jul/internal/upstream"
 )
 
+func TestPluginRevisionReviewFencesPreparedInputs(t *testing.T) {
+	inputs := func(digest string) *LoadedAccessFiles {
+		return &LoadedAccessFiles{servingInputsKnown: true, poolsUnchanged: true,
+			pluginDigestByName: map[string]string{"guest": digest, "control": "stable"},
+			globalWAFDigest:    "policy",
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*LoadedAccessFiles)
+	}{
+		{"exact revision", nil},
+		{"unexpected module", func(f *LoadedAccessFiles) { f.pluginDigestByName["guest"] = "wrong" }},
+		{"unrelated module drift", func(f *LoadedAccessFiles) { f.pluginDigestByName["control"] = "changed" }},
+		{"unrelated WAF drift", func(f *LoadedAccessFiles) { f.globalWAFDigest = "changed" }},
+		{"probe pool rebuilt", func(f *LoadedAccessFiles) { f.poolsUnchanged = false }},
+		{"unknown prepared inputs", func(f *LoadedAccessFiles) { f.servingInputsKnown = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, after := inputs("old"), inputs("reviewed")
+			if tc.mutate != nil {
+				tc.mutate(after)
+			}
+			change := PluginModuleChange{Name: "guest", Before: "old", After: "reviewed"}
+			if got := samePluginRevisionInputs(before, after, &config.Config{}, change); got != (tc.mutate == nil) {
+				t.Fatalf("unexpected prepared input decision: %v", got)
+			}
+			if before.pluginDigestByName["guest"] != "old" {
+				t.Fatal("publication fence mutated the live digest map")
+			}
+		})
+	}
+}
+
 func TestTLSNameReviewPreparedInputs(t *testing.T) {
 	inputs := func() *LoadedAccessFiles {
 		return &LoadedAccessFiles{servingInputsKnown: true, poolsUnchanged: true, handlerInputs: []LoadedHandlerInput{

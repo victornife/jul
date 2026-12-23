@@ -107,10 +107,11 @@ type ReloadRequest struct {
 	// open exchanges the operator requested to keep open on an uncertain-only
 	// change (SD-09, ADR 0026 #642 amendment). Mandatory tightenings,
 	// withdrawals, and removals always override this list.
-	CacheCutover       string
-	KeepOpenEntries    []string
-	TLSNameReviewRoute string
-	GRPCMappingReview  bool
+	CacheCutover         string
+	KeepOpenEntries      []string
+	TLSNameReviewRoute   string
+	GRPCMappingReview    bool
+	PluginRevisionReview *PluginModuleChange
 	// AdminErr, when set by the caller, is reported as a failed admin
 	// subsystem in the reload result. The app layer uses this to surface RBAC
 	// policy update failures independently of stream-proxy reload status.
@@ -1767,6 +1768,7 @@ func (s *Server) doReload(req ReloadRequest) {
 			plan.keepOpenEntries = req.KeepOpenEntries
 			plan.tlsNameReviewRoute = req.TLSNameReviewRoute
 			plan.grpcMappingReview = req.GRPCMappingReview
+			plan.pluginRevisionReview = req.PluginRevisionReview
 			preparedOwned = false
 		} else {
 			result.Outcome = ReloadNotApplied

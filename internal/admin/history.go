@@ -250,6 +250,10 @@ func (h *history) snapshotWithMeta(raw []byte, meta *HistoryMetadata) (id string
 // when the snapshot exists without a sidecar (older raw-only snapshots remain
 // valid). The id is validated so it can never escape the history directory.
 func (h *history) getMeta(id string) (*HistoryMetadata, error) {
+	return h.readMeta(id, os.ReadFile)
+}
+
+func (h *history) readMeta(id string, read func(string) ([]byte, error)) (*HistoryMetadata, error) {
 	if !h.enabled() {
 		return nil, fmt.Errorf("history is disabled")
 	}
@@ -267,7 +271,7 @@ func (h *history) getMeta(id string) (*HistoryMetadata, error) {
 		}
 		return nil, err
 	}
-	data, err := os.ReadFile(path)
+	data, err := read(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil // raw-only snapshot; no metadata is not an error

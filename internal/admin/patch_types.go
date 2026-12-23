@@ -157,7 +157,8 @@ type patchRequest struct {
 	// plugin_remove, and the plugin to attach/detach for
 	// location_attach_plugin / location_detach_plugin (the location is
 	// addressed by the route coordinates above).
-	PluginName string `json:"plugin_name,omitempty"`
+	PluginName     string                        `json:"plugin_name,omitempty"`
+	PluginRevision *adminapi.PluginRevisionPatch `json:"plugin_revision,omitempty"`
 
 	// plugin_set payload: the plugin declaration to add or replace.
 	PluginDef *pluginDef `json:"plugin,omitempty"`

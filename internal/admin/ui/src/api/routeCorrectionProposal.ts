@@ -41,6 +41,7 @@ export const ProposalRecipeSchema = z.enum([
   "route_rate_limit",
   "backend_tls_server_name",
   "grpc_unary_mapping",
+  "plugin_revision",
 ]);
 const ProposalIntentSchema = z.object({
   owner_reference: z.string(),
@@ -50,6 +51,11 @@ const ProposalIntentSchema = z.object({
   server_name: z.string().optional(),
   rpc: z.string().optional(),
   rate: z.number().int().optional(),
+  plugin_revision: z.object({
+    history_id: z.string(),
+    filename: z.string(),
+    digest: z.string(),
+  }).optional(),
 });
 export type ProposalRecipe = z.infer<typeof ProposalRecipeSchema>;
 export type ProposalIntent = z.infer<typeof ProposalIntentSchema>;
@@ -86,6 +92,14 @@ const SelectiveProposalSchema = ProposalBaseSchema.extend({
   }),
   patch_operation: z
     .discriminatedUnion("op", [
+      z.object({
+        op: z.literal("plugin_set_revision"),
+        plugin_revision: z.object({
+          name: z.string(),
+          path: z.string(),
+          sha256: z.string().regex(/^[0-9a-f]{64}$/),
+        }),
+      }),
       z.object({
         op: z.literal("upstream_set_health_check"),
         upstream: z.string(),
@@ -196,6 +210,17 @@ const SelectiveProposalSchema = ProposalBaseSchema.extend({
       op.unary_mapping.from_rpc === evidence.rpc &&
       op.unary_mapping.to_rpc === p.selective.intent.rpc
     );
+  }
+  if (p.selective.recipe === "plugin_revision") {
+    const op = p.patch_operation;
+    const intent = p.selective.intent.plugin_revision;
+    const pin = intent?.digest.trim().toLowerCase().replace(/^sha256:/, "");
+    return p.state === "exported" && p.action === "export" && !p.native_intent &&
+      op?.op === "plugin_set_revision" &&
+      intent !== undefined && op.plugin_revision.sha256 === pin &&
+      op.plugin_revision.path.split(/[/\\]/).at(-1) === intent.filename &&
+      op.plugin_revision.name === p.selective.evidence[0]?.plugin_outcome?.plugin &&
+      `sha256:${op.plugin_revision.sha256}` === p.selective.edit.after;
   }
   return (
     p.state === "exported" &&

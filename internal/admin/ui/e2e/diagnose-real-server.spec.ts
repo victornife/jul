@@ -3569,6 +3569,280 @@ for (const authority of ["file_owned", "managed"] as const) {
   });
 }
 
+test("managed WASM revision review and native publication", async ({ page }) => {
+  test.setTimeout(150_000);
+  page.setDefaultTimeout(12_000);
+  const root = resolve(import.meta.dirname, "../../../..");
+  const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-wasm-review-"));
+  const binary = resolve(process.env.JUL_WASM_CONSOLE_BIN ?? resolve(dir, "jul"));
+  const token = randomUUID();
+  const reader = randomUUID();
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("JUL_"))),
+    JUL_EFFECTIVE_VERSION_KEY_FILE: resolve(dir, "version.key"),
+    WASM_FIXTURE_TOKEN: token,
+    WASM_FIXTURE_READER: reader,
+  };
+  const freeAddress = async () => {
+    const socket = createServer();
+    await new Promise<void>((ok, fail) => {
+      socket.once("error", fail);
+      socket.listen(0, "127.0.0.1", ok);
+    });
+    const addr = socket.address();
+    await new Promise<void>((ok, fail) => socket.close((err) => err ? fail(err) : ok()));
+    if (!addr || typeof addr === "string") throw new Error("Fixture listener has no address");
+    return `127.0.0.1:${addr.port}`;
+  };
+  const host = await freeAddress();
+  let adminAddr = await freeAddress();
+  while (adminAddr === host) adminAddr = await freeAddress();
+  const adminURL = `http://${adminAddr}`;
+  const api = await request.newContext({ baseURL: adminURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` } });
+  const traffic = await request.newContext({ baseURL: `http://${host}` });
+  let child: ReturnType<typeof spawn> | undefined;
+  let logs = "";
+  try {
+    if (!process.env.JUL_WASM_CONSOLE_BIN) {
+      execFileSync("go", ["build", "-tags", "console wasmplugins", "-o", binary, "./cmd/jul"], { cwd: root, env, timeout: 120_000 });
+    }
+    const run = (args: string[]) => execFileSync(binary, args, { cwd: dir, env, input: token, encoding: "utf8", timeout: 15_000 });
+    const remoteArgs = (command: string, ...args: string[]) => [
+      command, "--endpoint", adminURL, "--token-file", "-", "--json", ...args,
+    ];
+    const remote = (command: string, ...args: string[]) => JSON.parse(run(remoteArgs(command, ...args)));
+    run(["version-key", "init"]);
+    // Minimal jul-abi/v1 guests: continue normally, or exit during handle_request.
+    const header = "0061736d01000000";
+    const exported = "0712010e68616e646c655f7265717565737400";
+    const priorBytes = Buffer.from(header + "0105016000017f030201000503010001" + exported + "000a0601040041010b", "hex");
+    const failedBytes = Buffer.from(header + "01090260017f006000017f02240116776173695f736e617073686f745f70726576696577310970726f635f657869740000030201010503010001" + exported + "010a0a0108004107100041000b", "hex");
+    expect(WebAssembly.validate(priorBytes)).toBe(true);
+    expect(WebAssembly.validate(failedBytes)).toBe(true);
+    const digest = (buf: Buffer) => `sha256:${createHash("sha256").update(buf).digest("hex")}`;
+    const uploadDir = resolve(dir, "uploads");
+    const seed = resolve(dir, "seed.wasm");
+    await writeFile(seed, priorBytes, { mode: 0o600 });
+    const configPath = resolve(dir, "jul.toml");
+    const source = (path: string, pin: string) => `
+[global]
+config_authority = "managed"
+[admin]
+enabled = true
+listen = "${adminAddr}"
+console = true
+history_dir = ${JSON.stringify(resolve(dir, "history"))}
+plugin_upload_enabled = true
+plugin_upload_dir = ${JSON.stringify(uploadDir)}
+plugin_upload_max_size = 1
+rate_limit_read_per_min = 6000
+[admin.rbac]
+enabled = true
+[[admin.rbac.roles]]
+name = "fixture-reader"
+permissions = ["status:read", "observability:read"]
+[[admin.rbac.principals]]
+name = "fixture-admin"
+role = "admin"
+token = "\${env:WASM_FIXTURE_TOKEN}"
+[[admin.rbac.principals]]
+name = "fixture-reader"
+role = "fixture-reader"
+token = "\${env:WASM_FIXTURE_READER}"
+[observability.access_log]
+sinks = ["file"]
+file = ${JSON.stringify(resolve(dir, "access.log"))}
+format = "json"
+[plugins.guest]
+path = ${JSON.stringify(path)}
+sha256 = "${pin}"
+type = "middleware"
+[[servers]]
+listen = "${host}"
+[[servers.locations]]
+match = { type = "exact", path = "/guest" }
+route_id = "guest-route"
+plugins = ["guest"]
+return = 204
+[[servers.locations]]
+match = { type = "exact", path = "/control" }
+route_id = "control-route"
+return = 203
+`;
+    await writeFile(configPath, source(seed, digest(priorBytes)), { mode: 0o600 });
+    child = spawn(binary, ["serve", "-config", configPath], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
+    child.stderr?.on("data", (data: Buffer) => { logs = (logs + data.toString()).slice(-16384); });
+    await expect.poll(async () => {
+      if (child?.exitCode !== null) throw new Error(logs);
+      return (await api.get("/readyz", { timeout: 500 }).catch(() => undefined))?.status();
+    }, { timeout: 15_000 }).toBe(200);
+    const base = async () => {
+      const result = await api.post("/api/v1/routes/test", { data: { method: "GET", host, path: "/guest" } });
+      expect(result.status(), await result.text()).toBe(200);
+      return (await result.json()).base_version as string;
+    };
+    const apply = async (...args: string[]) => remote("apply", "--base-version", await base(), "--poll-timeout", "10s", ...args);
+    const publish = async (path: string, pin: string) => {
+      const candidate = resolve(dir, "candidate.toml");
+      await writeFile(candidate, source(path, pin), { mode: 0o600 });
+      const receipt = await apply("--config", candidate);
+      expect(receipt).toMatchObject({ terminal: true, outcome: "applied_live" });
+      return receipt;
+    };
+    const upload = async (name: string, buffer: Buffer) => {
+      const result = await api.post("/api/plugins/upload", { multipart: { wasm: { name, mimeType: "application/wasm", buffer } } });
+      expect(result.ok(), await result.text()).toBe(true);
+      return (await result.json()).path as string;
+    };
+    expect(await apply("--adopt-external")).toMatchObject({ terminal: true });
+    const prior = await upload("prior.wasm", priorBytes);
+    const failed = await upload("failed.wasm", failedBytes);
+    await publish(prior, digest(priorBytes));
+    expect((await traffic.get("/guest")).status()).toBe(204);
+    const replaced = await publish(failed, digest(failedBytes));
+    const history = await (await api.get("/api/v1/config/history")).json();
+    const historyID = history.entries.find((item: { apply_id?: string }) => item.apply_id === replaced.apply_id)?.id;
+    expect(historyID).toBeTruthy();
+    const failure = await traffic.get("/guest");
+    const requestID = failure.headers()["x-request-id"];
+    expect(failure.status()).toBe(500);
+    expect(requestID).toBeTruthy();
+    expect((await traffic.get("/control")).status()).toBe(203);
+    const accessLog = resolve(dir, "access.log");
+    const accessBeforeReview = await readFile(accessLog, "utf8");
+    const stateBeforeReview = await readFile(configPath, "utf8");
+    const cli = remote("diagnose", "--host", host, "--path", "/guest", "--request-id", requestID);
+    const finding = DiagnosisSchema.parse(cli.diagnosis);
+    expect(finding).toMatchObject({ provenance: { provider: "not_used" } });
+    expect(finding.evidence).toEqual(expect.arrayContaining([expect.objectContaining({
+      plugin_outcome: expect.objectContaining({ digest: digest(failedBytes), outcome: "guest_exit" }),
+    })]));
+    const selective = {
+      recipe: "plugin_revision",
+      intent: { owner_reference: "fixture-owner", plugin_revision: {
+        history_id: historyID, filename: "prior.wasm", digest: digest(priorBytes),
+      } },
+    };
+    const reviewReq = { action: "review", finding, selective };
+    const proposalURL = "/api/v1/diagnose/proposal";
+    const denied = await api.post(proposalURL, { data: reviewReq, headers: { Authorization: `Bearer ${reader}` } });
+    expect(denied.status(), await denied.text()).toBe(403);
+    for (const invalid of [{ filename: "missing.wasm" }, { digest: digest(failedBytes) }]) {
+      const refusal = await api.post(proposalURL, { data: {
+        ...reviewReq, selective: { ...selective, intent: {
+          ...selective.intent, plugin_revision: { ...selective.intent.plugin_revision, ...invalid },
+        } },
+      } });
+      expect(refusal.status(), await refusal.text()).toBe(409);
+    }
+    const reviewResp = await api.post(proposalURL, { data: reviewReq });
+    expect(reviewResp.status(), await reviewResp.text()).toBe(200);
+    const review = await reviewResp.json();
+    const diagnosisFile = resolve(dir, "diagnosis.json");
+    const reviewFile = resolve(dir, "review.json");
+    await writeFile(diagnosisFile, JSON.stringify(cli), { mode: 0o600 });
+    const cliReview = remote("propose", "--diagnosis-file", diagnosisFile, "--recipe", "plugin_revision",
+      "--owner-reference", "fixture-owner", "--history-id", historyID, "--staged-module", "prior.wasm", "--module-digest", digest(priorBytes));
+    expect(cliReview.proposal.assessment.diff).toEqual(review.assessment.diff);
+    await writeFile(reviewFile, JSON.stringify(cliReview), { mode: 0o600 });
+    const cliExport = remote("propose", "--diagnosis-file", diagnosisFile, "--review-file", reviewFile, "--export");
+    await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
+    await page.goto(`${adminURL}/operations/diagnose`);
+    await page.getByLabel("Host (with port when not 80/443)").fill(host);
+    await page.getByLabel("Path (no query)").fill("/guest");
+    await page.getByLabel("Request ID (X-Request-ID)").fill(requestID);
+    await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+    await expect(page.getByText(/WASM guest_exit/)).toBeVisible();
+    await page.getByLabel("Operator-confirmed owner or approval reference").fill("fixture-owner");
+    await page.getByLabel("Prior managed History snapshot ID").fill(historyID);
+    await page.getByLabel("Staged WASM filename").fill("prior.wasm");
+    await page.getByLabel("Approved module SHA-256 digest").fill(digest(priorBytes));
+    const browserProposal = (button: string) => Promise.all([
+      page.waitForResponse((res) => res.url().endsWith(proposalURL)),
+      page.getByRole("button", { name: button, exact: true }).press("Enter"),
+    ]).then(([res]) => res);
+    const browserReview = await browserProposal("Review correction");
+    expect(browserReview.status(), await browserReview.text()).toBe(200);
+    expect((await browserReview.json()).assessment.diff).toEqual(review.assessment.diff);
+    const browserExport = await browserProposal("Revalidate and export patch");
+    expect(browserExport.status(), await browserExport.text()).toBe(200);
+    const handoff = await browserExport.json();
+    expect(handoff.patch_operation).toEqual(cliExport.proposal.patch_operation);
+    expect(await base()).toBe(review.base_version);
+    expect(await readFile(accessLog, "utf8")).toBe(accessBeforeReview);
+    expect(await readFile(configPath, "utf8")).toBe(stateBeforeReview);
+    expect(await (await api.get("/api/v1/config/history")).json()).toEqual(history);
+    const [nativePreview] = await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/config/patch/preview")),
+      page.getByRole("button", { name: "Open native configuration review" }).press("Enter"),
+    ]);
+    expect(nativePreview.status(), await nativePreview.text()).toBe(200);
+    expect((await nativePreview.json()).diff.modifications).toEqual(review.assessment.diff.modifications);
+    await expect(page).toHaveURL(/\/config$/);
+    const patch = {
+      base_version: review.base_version,
+      ops: [handoff.patch_operation],
+      proposal_review: browserExport.request().postDataJSON(),
+    };
+    const preview = await api.post("/api/config/patch/preview", { data: patch });
+    expect(preview.status(), await preview.text()).toBe(200);
+    const plan = await preview.json();
+    expect(plan.diff.modifications).toEqual(review.assessment.diff.modifications);
+    expect(plan.proposal_sharing_acknowledgement).toBeTruthy();
+    await writeFile(prior, failedBytes, { mode: 0o600 });
+    const changed = await api.post("/api/config/patch/preview", { data: patch });
+    expect(changed.status(), await changed.text()).toBe(409);
+    await writeFile(prior, priorBytes, { mode: 0o600 });
+    const publication = await api.post("/api/v1/config/patch/apply", {
+      data: { ...patch, proposal_sharing_acknowledgement: plan.proposal_sharing_acknowledgement },
+    });
+    expect(publication.ok(), await publication.text()).toBe(true);
+    const { apply_id: applyID } = await publication.json();
+    expect(applyID).toBeTruthy();
+    await expect.poll(async () => (await (await api.get(`/api/v1/config/applies/${applyID}`)).json()).outcome).toBe("applied_live");
+    const installed = async (pin: string) => {
+      const result = await api.get("/api/plugins");
+      expect(result.status(), await result.text()).toBe(200);
+      expect((await result.json()).plugins).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "guest", pinned: true, digest: pin }),
+      ]));
+    };
+    await installed(digest(priorBytes));
+    expect((await traffic.get("/guest")).status()).toBe(204);
+    expect((await traffic.get("/control")).status()).toBe(203);
+    const stale = await api.post("/api/config/patch/preview", { data: patch });
+    expect(stale.status(), await stale.text()).toBe(409);
+    await publish(failed, digest(failedBytes));
+    await installed(digest(failedBytes));
+    expect((await traffic.get("/guest")).status()).toBe(500);
+    expect((await traffic.get("/control")).status()).toBe(203);
+    // This valid v1 module compiles but traps at native activation.
+    const activationBytes = Buffer.from(header + "0108026000006000017f03030200010503010001" + exported + "010801000a0a020300000b040041010b", "hex");
+    expect(WebAssembly.validate(activationBytes)).toBe(true);
+    const activation = await upload("activation.wasm", activationBytes);
+    const rejectedCandidate = resolve(dir, "rejected.toml");
+    await writeFile(rejectedCandidate, source(activation, digest(activationBytes)), { mode: 0o600 });
+    const rejected = spawnSync(binary, remoteArgs("apply", "--base-version", await base(),
+      "--poll-timeout", "10s", "--config", rejectedCandidate), { cwd: dir, env, input: token, encoding: "utf8", timeout: 15_000 });
+    expect(rejected.error).toBeUndefined();
+    expect(rejected.status).not.toBe(0);
+    const refusal = JSON.parse(rejected.stdout);
+    expect(refusal).toMatchObject({ ok: false, outcome: null, error: { code: "invalid_request" } });
+    expect(refusal).not.toHaveProperty("apply_id");
+    await installed(digest(failedBytes));
+    expect((await traffic.get("/guest")).status()).toBe(500);
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const closed = new Promise<void>((ok) => child?.once("exit", () => ok()));
+      child.kill("SIGTERM");
+      await closed;
+    }
+    await api.dispose();
+    await traffic.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 async function clientTLSJourney(page: Page, testInfo: TestInfo, authority: "file_owned" | "managed") {
   test.setTimeout(150_000);
   page.setDefaultTimeout(12_000);

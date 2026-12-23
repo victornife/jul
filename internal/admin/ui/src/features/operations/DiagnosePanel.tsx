@@ -523,6 +523,10 @@ function Finding({ d }: { readonly d: Diagnosis }) {
 
 function selectiveRecipe(d: Diagnosis): ProposalRecipe | undefined {
   if (d.freshness.state !== "current") return undefined;
+  if (!d.scope.question && d.scope.request_id && !d.scope.intended_target &&
+    d.evidence.some((ev) => ev.plugin_outcome?.outcome === "guest_exit")) {
+    return "plugin_revision";
+  }
   if (
     d.scope.question === "grpc" &&
     d.code === "grpc.application_status" &&
@@ -590,6 +594,7 @@ function SelectiveProposalForm({
   const [value, setValue] = useState("");
   const [rate, setRate] = useState("");
   const [member, setMember] = useState("");
+  const [revision, setRevision] = useState({ history_id: "", filename: "", digest: "" });
   const pool = finding.scope.intended_target?.replace(/^https?:\/\//, "") ?? "";
   const tls = recipe === "backend_tls_server_name";
   const members = finding.evidence.flatMap(({ member_health: h, attempt }) => {
@@ -601,13 +606,18 @@ function SelectiveProposalForm({
       ? [h.backend]
       : [];
   });
-  function change(nextOwner: string, nextValue: string, nextRate: string, nextMember: string) {
+  function change(nextOwner: string, nextValue: string, nextRate: string, nextMember: string, nextRevision = revision) {
     const ref = nextOwner.trim();
     if (!ref) {
       onIntent(undefined);
       return;
     }
     switch (recipe) {
+      case "plugin_revision":
+        onIntent(nextRevision.history_id.trim() && nextRevision.filename.endsWith(".wasm") &&
+          /^(sha256:)?[0-9a-f]{64}$/.test(nextRevision.digest)
+          ? { owner_reference: ref, plugin_revision: nextRevision } : undefined);
+        break;
       case "route_target":
         onIntent(/^[a-zA-Z0-9_.-]{1,128}$/.test(pool) ? { owner_reference: ref, pool } : undefined);
         break;
@@ -660,6 +670,25 @@ function SelectiveProposalForm({
           change(next, value, rate, member);
         }}
       />
+      {recipe === "plugin_revision" ? ([
+        ["history_id", "Prior managed History snapshot ID", 64],
+        ["filename", "Staged WASM filename", 255],
+        ["digest", "Approved module SHA-256 digest", 71],
+      ] as const).map(([field, label, maxLength]) => (
+        <label key={field}>
+          {label}
+          <input
+            value={revision[field]}
+            maxLength={maxLength}
+            className="block rounded border border-jul-border bg-transparent px-2 py-1"
+            onChange={(e) => {
+              const next = { ...revision, [field]: e.target.value.trim() };
+              setRevision(next);
+              change(owner, value, rate, member, next);
+            }}
+          />
+        </label>
+      )) : null}
       {recipe === "http_health_path" || tls ? (
         <>
           <label htmlFor={`${id}-member`}>

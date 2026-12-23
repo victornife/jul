@@ -10928,6 +10928,26 @@
                 "plugin_name": {
                   "type": "string"
                 },
+                "plugin_revision": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "sha256": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "path",
+                    "sha256"
+                  ],
+                  "additionalProperties": false
+                },
                 "plugin_upload": {
                   "type": "object",
                   "properties": {
@@ -11721,6 +11741,26 @@
                       },
                       "owner_reference": {
                         "type": "string"
+                      },
+                      "plugin_revision": {
+                        "type": "object",
+                        "properties": {
+                          "digest": {
+                            "type": "string"
+                          },
+                          "filename": {
+                            "type": "string"
+                          },
+                          "history_id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "digest",
+                          "filename",
+                          "history_id"
+                        ],
+                        "additionalProperties": false
                       },
                       "pool": {
                         "type": "string"
@@ -13202,6 +13242,26 @@
                   "owner_reference": {
                     "type": "string"
                   },
+                  "plugin_revision": {
+                    "type": "object",
+                    "properties": {
+                      "digest": {
+                        "type": "string"
+                      },
+                      "filename": {
+                        "type": "string"
+                      },
+                      "history_id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "digest",
+                      "filename",
+                      "history_id"
+                    ],
+                    "additionalProperties": false
+                  },
                   "pool": {
                     "type": "string"
                   },
@@ -14601,6 +14661,26 @@
               "path": {
                 "type": "string"
               },
+              "plugin_revision": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "path",
+                  "sha256"
+                ],
+                "additionalProperties": false
+              },
               "rate_limit": {
                 "type": "object",
                 "properties": {
@@ -14723,6 +14803,26 @@
                   },
                   "owner_reference": {
                     "type": "string"
+                  },
+                  "plugin_revision": {
+                    "type": "object",
+                    "properties": {
+                      "digest": {
+                        "type": "string"
+                      },
+                      "filename": {
+                        "type": "string"
+                      },
+                      "history_id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "digest",
+                      "filename",
+                      "history_id"
+                    ],
+                    "additionalProperties": false
                   },
                   "pool": {
                     "type": "string"

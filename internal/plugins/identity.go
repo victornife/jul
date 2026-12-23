@@ -5,6 +5,7 @@ package plugins
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -93,11 +94,34 @@ func ReadModule(pc config.PluginConfig) (Module, error) {
 	if err != nil {
 		return Module{}, err
 	}
+	return verifyModule(wasm, source, pc.SHA256)
+}
+
+// ReadVerifiedModuleFile is for bounded evidence reads. It verifies a fresh
+// byte snapshot and does not compile or activate the candidate.
+func ReadVerifiedModuleFile(ctx context.Context, path, pin string) (ModuleIdentity, error) {
+	module, err := readVerifiedModuleFile(ctx, path, pin)
+	return module.Identity, err
+}
+
+func readVerifiedModuleFile(ctx context.Context, path, pin string) (Module, error) {
+	wasm, err := config.ReadBoundedRegularFile(ctx, path, moduleByteLimit, false)
+	if err != nil {
+		return Module{}, err
+	}
+	module, err := verifyModule(wasm, SourcePath, pin)
+	if err != nil {
+		return Module{}, err
+	}
+	return module, ctx.Err()
+}
+
+func verifyModule(wasm []byte, source, rawPin string) (Module, error) {
 	if len(wasm) < len(wasmHeader) || !bytes.Equal(wasm[:len(wasmHeader)], wasmHeader) {
 		return Module{}, errors.New("module is not a WebAssembly version 1 binary")
 	}
 	sum := sha256.Sum256(wasm)
-	pin, err := config.ParseSHA256Pin(pc.SHA256)
+	pin, err := config.ParseSHA256Pin(rawPin)
 	if err != nil {
 		return Module{}, err
 	}

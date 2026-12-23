@@ -207,6 +207,41 @@ artifact, a mistaken copy, a volume that drifted. It does **not** protect
 against anyone who can edit both the configuration and the module; that needs
 signature/provenance verification, which is tracked separately.
 
+### Review a known WASM revision
+
+| Evidence | Native review decision |
+| --- | --- |
+| Recent correlated `guest_exit`, current loaded digest and ABI, one stable location consumer | Review an explicitly selected prior revision. |
+| Successful managed History entry whose pre-apply configuration pins the same module digest with the same consumer and host grants | Use it as evidence of prior use, not as proof of the bytes currently staged. |
+| Uploaded `.wasm` asset exists, matches the prior pin and negotiates the declared ABI | Preview only the module path and pin; preserve plugin scope, ABI, and host grants. |
+| Missing usable History, stale generation, unknown failure, shared consumers, missing asset, changed bytes, wrong digest or incompatible ABI | No handoff. Inspect native History, the rejected reload receipt, or plugin inventory as applicable. |
+| File-owned authority | Native review does not grant publication rights or create missing managed History. The file owner retains control of publication and recovery. |
+
+On a managed node, stage the exact prior bytes with the native plugin upload
+form (`POST /api/plugins/upload`), and identify the History snapshot from the
+transition **away from** that revision. Use the snapshot ID, not its apply ID.
+The owner reference records the operator's confirmation; it is not a signature.
+Save `jul diagnose --json` for the failing request as `finding.json`, then run:
+
+```sh
+jul propose --endpoint "$JUL_ADMIN" --token-file "$JUL_TOKEN_FILE" --json \
+  --diagnosis-file finding.json --recipe plugin_revision \
+  --owner-reference "$APPROVAL_REFERENCE" --history-id "$HISTORY_ID" \
+  --staged-module prior.wasm --module-digest "$PRIOR_DIGEST" > review.json
+jul propose --endpoint "$JUL_ADMIN" --token-file "$JUL_TOKEN_FILE" --json \
+  --diagnosis-file finding.json --review-file review.json --export
+```
+
+In the Console use **Operations → Diagnose**, enter the request scope and ID,
+then complete **Review a bounded correction** with the same values. Review and
+export do not publish or send traffic. Open native configuration review, check
+the exact path and pin and the affected route, and acknowledge retirement before
+separately approving publication. Inspect the terminal apply receipt and
+`GET /api/plugins` for the installed digest. Send fresh requests to the reviewed
+route and an unaffected control. Preserve the pre-change source and pinned asset
+for recovery; use a separate native plan and publication, then verify both routes
+again.
+
 ## Writing a plugin
 
 A plugin is an ordinary Go program that imports the guest SDK and sets a single

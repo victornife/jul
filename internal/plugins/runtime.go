@@ -772,6 +772,23 @@ func (m *Manager) inspectPlugin(ctx context.Context, name string, pc config.Plug
 	if err != nil {
 		return inspection.PluginFacts{}, moduleFailure(ctx, name, config.EffectivePluginABI(pc), "", ModuleLoadFailed, err)
 	}
+	return m.inspectModule(ctx, name, pc, module)
+}
+
+// VerifyPinnedFileABI checks a bounded, pinned snapshot without running the guest.
+func (m *Manager) VerifyPinnedFileABI(ctx context.Context, name string, pc config.PluginConfig) error {
+	module, err := readVerifiedModuleFile(ctx, pc.Path, pc.SHA256)
+	if err != nil {
+		return err
+	}
+	if !module.Identity.Pinned {
+		return errors.New("a module pin is required for ABI verification")
+	}
+	_, err = m.inspectModule(ctx, name, pc, module)
+	return err
+}
+
+func (m *Manager) inspectModule(ctx context.Context, name string, pc config.PluginConfig, module Module) (inspection.PluginFacts, error) {
 	p, pages, err := newPluginLimits(name, pc)
 	if err != nil {
 		return inspection.PluginFacts{}, err

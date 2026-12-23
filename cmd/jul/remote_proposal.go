@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"strings"
 
 	"jul/internal/adminapi"
 	"jul/internal/adminclient"
+	"jul/internal/config"
 )
 
 type remoteProposalFlags struct {
@@ -35,13 +37,16 @@ func newRemoteProposalFlagSet() (*flag.FlagSet, *remoteCommon, *remoteProposalFl
 	fs.StringVar(&flags.reviewFile, "review-file", "", "saved JSON output from 'jul propose --json' (required with --export)")
 	fs.BoolVar(&flags.export, "export", false, "revalidate a saved review and print its typed handoff; does not apply or stage")
 	fs.BoolVar(&flags.nativeReview, "native-review", false, "revalidate a saved route-target review at the native handoff; does not approve or apply")
-	fs.StringVar(&flags.recipe, "recipe", "", "selective recipe: route_target, http_health_path, route_rate_limit, backend_tls_server_name, grpc_unary_mapping, or waf_evaluation (omit for S1)")
+	fs.StringVar(&flags.recipe, "recipe", "", "selective recipe: route_target, http_health_path, route_rate_limit, backend_tls_server_name, grpc_unary_mapping, plugin_revision, or waf_evaluation (omit for S1)")
 	fs.BoolVar(&flags.classifyBenign, "classify-benign", false, "classify the observed WAF event as a suspected false positive")
 	fs.StringVar(&flags.intent.OwnerReference, "owner-reference", "", "operator-confirmed owner or approval reference")
 	fs.StringVar(&flags.intent.Pool, "pool", "", "intended existing pool for route_target")
 	fs.StringVar(&flags.intent.Member, "member", "", "exact failed member for http_health_path or backend_tls_server_name")
 	fs.StringVar(&flags.intent.ServerName, "server-name", "", "owner-confirmed backend identity for backend_tls_server_name")
 	fs.StringVar(&flags.intent.RPC, "rpc", "", "owner-confirmed replacement RPC for grpc_unary_mapping")
+	fs.StringVar(&flags.intent.PluginRevision.HistoryID, "history-id", "", "prior managed History snapshot for plugin_revision")
+	fs.StringVar(&flags.intent.PluginRevision.Filename, "staged-module", "", "uploaded WASM filename for plugin_revision")
+	fs.StringVar(&flags.intent.PluginRevision.Digest, "module-digest", "", "approved SHA-256 module identity for plugin_revision")
 	fs.StringVar(&flags.intent.ReadinessPath, "readiness-path", "", "owner-confirmed literal path for http_health_path")
 	fs.IntVar(&flags.intent.Rate, "rate", 0, "owner-confirmed positive requests per second for route_rate_limit")
 	common.bind(fs)
@@ -256,6 +261,16 @@ func renderSelectiveProposal(jsonOutput bool, request adminapi.RouteCorrectionPr
 					m.FromRPC != p.Edit.Before || m.Method != request.Finding.Scope.Method || m.Path != request.Finding.Scope.Path ||
 					len(p.Evidence) != 1 || p.Evidence[0].GRPC == nil || m.DescriptorSHA256 != p.Evidence[0].GRPC.Descriptor {
 					return renderUsageError(jsonOutput, "propose", "the server returned a different unary mapping edit")
+				}
+			}
+			if p.Recipe == adminapi.ProposalPluginRevision {
+				op := result.Patch.PluginRevision
+				pin, err := config.ParseSHA256Pin(p.Intent.PluginRevision.Digest)
+				if result.Patch.Op != "plugin_set_revision" || op == nil ||
+					err != nil || pin == "" || op.SHA256 != pin || p.Edit.After != "sha256:"+pin ||
+					path.Base(strings.ReplaceAll(op.Path, `\`, "/")) != p.Intent.PluginRevision.Filename ||
+					len(p.Evidence) != 1 || p.Evidence[0].Plugin == nil || p.Evidence[0].Plugin.Plugin != op.Name {
+					return renderUsageError(jsonOutput, "propose", "the server returned a different plugin revision")
 				}
 			}
 			patch = struct {
