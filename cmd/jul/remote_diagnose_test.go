@@ -166,6 +166,52 @@ func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 	}
 }
 
+func TestRemoteDiagnoseGRPCHumanEvidence(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req adminapi.DiagnoseRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.Question != adminapi.DiagnosisQuestionGRPC || req.RequestID != "grpc-request" {
+			t.Errorf("unexpected request: %+v", req)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(adminapi.Diagnosis{
+			Schema: adminapi.DiagnosisSchemaV1, Code: "grpc.application_status", Conclusion: adminapi.ConclusionObserved,
+			Scope: adminapi.DiagnosisScope{Question: req.Question, Method: req.Method, Host: req.Host,
+				Path: req.Path, RequestID: req.RequestID},
+			Evidence: []adminapi.DiagnosisEvidence{
+				{Type: "observed", Source: "access_log.tail", Method: "POST", Path: "/v1/echo", Status: 200, Generation: 3},
+				{Type: "observed", Source: "access_log.tail", Fact: "grpc_outcome", RouteID: "echo-route",
+					GRPC: &adminapi.DiagnosisGRPCOutcome{Mode: "transcoded", Outcome: "application_status",
+						RPC: "echo.EchoService.Echo", Backend: "echo-backend", Status: "InvalidArgument"}},
+			},
+		})
+	}))
+	defer ts.Close()
+	token := filepath.Join(t.TempDir(), "admin.token")
+	if err := os.WriteFile(token, []byte("test-diagnose-token-32-chars-00000"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--endpoint", ts.URL, "--token-file", token, "--question", "grpc", "--host", "test", "--path", "/v1/echo", "--method", "POST"}
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		if code := cmdRemoteDiagnose(slices.Clone(args)); code == 0 || !strings.Contains(errOut.String(), "--request-id is required") {
+			t.Fatalf("missing gRPC reference was not rejected: %d %s %s", code, out, errOut)
+		}
+	})
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		if code := cmdRemoteDiagnose(append(args, "--request-id", "grpc-request")); code != 0 {
+			t.Fatal(code, errOut.String())
+		}
+		text := out.String()
+		if !strings.Contains(text, "echo.EchoService.Echo") || !strings.Contains(text, "status InvalidArgument") ||
+			!strings.Contains(text, "generation 3") || strings.Contains(text, "attempt count unavailable") {
+			t.Fatalf("incorrect gRPC attribution: %s", text)
+		}
+	})
+}
+
 func TestRemoteDiagnoseCLI(t *testing.T) {
 	var got adminapi.DiagnoseRequest
 	var rawKeys map[string]json.RawMessage
