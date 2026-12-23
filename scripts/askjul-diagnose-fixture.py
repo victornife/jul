@@ -1013,6 +1013,9 @@ def comparable(finding: dict) -> dict:
     out = json.loads(json.dumps(finding))
     for section, key in VOLATILE:
         (out.get(section) or {}).pop(key, None)
+    review = out.get("cache_purge_review")
+    if review and "token" in review:
+        review["token"] = isinstance(review["token"], str) and bool(review["token"])
     if out.get("scope", {}).get("question") == "upstream":
         # The checker can publish another probe between the API and CLI reads.
         for ev in out.get("evidence", []):
@@ -1533,7 +1536,11 @@ def run_cache_purge_review(lab: "Lab", failures: list[str], evidence: dict) -> N
     check(failures, sid, "origin response not stored", finding.get("code"), "cache.not_stored_observed")
     check(failures, sid, "cached response refused independently",
           "refused to reuse an existing representation (auth_reuse_restricted)" in finding.get("summary", ""), True)
-    check(failures, sid, "review selector", finding.get("cache_purge_review"), {"selector": selector})
+    review = finding.get("cache_purge_review") or {}
+    check(failures, sid, "review selector", review.get("selector"), selector)
+    diagnosis_token = review.get("token")
+    if not isinstance(diagnosis_token, str) or not diagnosis_token:
+        raise FixtureError(f"{sid}: diagnosis did not issue a purge review token")
     check(failures, sid, "CLI equals API", comparable(lab.diagnose_cli(body, token=lab.admin_token)),
           comparable(finding))
     for scope, token in ((body, lab.cache_token),
@@ -1548,7 +1555,8 @@ def run_cache_purge_review(lab: "Lab", failures: list[str], evidence: dict) -> N
     check(failures, sid, "inspect grant does not grant preview", denied, 403)
     cli = subprocess.run([lab.jul, "cache", "purge", "--preview", "--include-samples", "--json",
                           "--endpoint", ADMIN, "--token-file", "-", "--url", selector["url"],
-                          "--route-id", selector["route_id"]], input=lab.admin_token,
+                          "--route-id", selector["route_id"], "--diagnosis-token", diagnosis_token],
+                         input=lab.admin_token,
                          text=True, capture_output=True, timeout=30, env=lab_env(lab.env))
     if cli.returncode != 0:
         raise FixtureError(f"{sid}: native CLI preview failed with exit {cli.returncode}")
@@ -1562,10 +1570,11 @@ def run_cache_purge_review(lab: "Lab", failures: list[str], evidence: dict) -> N
     check(failures, sid, "stale object", [s["freshness_state"] for s in resources], ["stale"])
     purge = ADMIN + "/api/v1/cache/purge"
     approval = {"selector": selector, "preview_token": preview["preview_token"]}
-    status, _, _ = http("POST", purge, token=lab.admin_token, body={
+    status, _, raw = http("POST", purge, token=lab.admin_token, body={
         **approval, "selector": {**selector, "url": PROXY + control["path"]}},
         headers={"Idempotency-Key": sid + "-changed"})
-    check(failures, sid, "token rejects a changed selector", status, 400)
+    check(failures, sid, "token rejects a changed selector",
+          [status, json.loads(raw).get("error", {}).get("code")], [409, "stale_evidence"])
     status, headers, raw = http("POST", purge, token=lab.admin_token, body=approval,
                                 headers={"Idempotency-Key": sid})
     require_status("POST cache purge", status, headers, raw)
