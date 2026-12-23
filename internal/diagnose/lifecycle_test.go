@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/middleware"
 )
 
 func TestLifecycleCacheJoinsOnlyTheNativeExchange(t *testing.T) {
@@ -18,6 +19,12 @@ func TestLifecycleCacheJoinsOnlyTheNativeExchange(t *testing.T) {
 	refresh, other := hit, hit
 	refresh.Refresh, refresh.Reason = true, "response_stored"
 	other.Exchange--
+	stale := hit
+	stale.Reason = "stale_if_error_reuse"
+	tooMany := make([]CacheDecision, MaxCacheDecisions+1)
+	for i := range tooMany {
+		tooMany[i] = stale
+	}
 	for _, tc := range []struct {
 		name string
 		in   CacheInput
@@ -30,6 +37,9 @@ func TestLifecycleCacheJoinsOnlyTheNativeExchange(t *testing.T) {
 		{"conflicting attempt", CacheInput{Decisions: []CacheDecision{hit}}, func(r *Record) { r.AttemptsTotal++ }, "conflicting"},
 		{"retained after overwrite", CacheInput{Decisions: []CacheDecision{hit}, Overwritten: true}, nil, "observed"},
 		{"evicted after overwrite", CacheInput{Decisions: []CacheDecision{other}, Overwritten: true}, nil, "partial"},
+		{"relayed response conflicts with reuse", CacheInput{Decisions: []CacheDecision{stale}, Overwritten: true}, func(r *Record) { r.Responder = "origin:80" }, "conflicting"},
+		{"fresh and stale cannot both serve the exchange", CacheInput{Decisions: []CacheDecision{stale, hit}}, nil, "conflicting"},
+		{"exact evidence still bounded", CacheInput{Decisions: tooMany, Overwritten: true}, nil, "partial"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			exchange := r
@@ -58,5 +68,39 @@ func TestLifecycleCacheJoinsOnlyTheNativeExchange(t *testing.T) {
 				t.Fatalf("unbound cache data changed the exchange: %+v", d)
 			}
 		})
+	}
+}
+
+func TestLifecycleTailDoesNotAttributeAnIncompleteAttemptList(t *testing.T) {
+	r := Record{
+		RouteID: "catalog", Status: 200, AttemptsTotal: 2, AttemptsTruncated: true, Responder: "origin-b:80",
+		Attempts: []adminapi.DiagnosisAttempt{{N: 1, Backend: "origin-a:80", Outcome: "upstream_connect_failed"}},
+	}
+	got, ok := LifecycleTail(r)
+	if !ok || got.DispatchState != "partial" || got.LastStage != "upstream" ||
+		len(got.Attempts) != 1 || got.Attempts[0] != r.Attempts[0] || got.Responder != "" {
+		t.Fatalf("want the retained attempt without attribution: %+v, valid=%t", got, ok)
+	}
+	r.AttemptsTruncated = false
+	if got, ok := LifecycleTail(r); ok {
+		t.Fatalf("accepted a record whose count contradicts its completeness: %+v", got)
+	}
+}
+
+func TestLifecycleTransportCannotOverrideExplicitNonDispatch(t *testing.T) {
+	r := Record{RouteID: "echo", Generation: 3, Listen: ":8080", UpstreamNotAttempted: middleware.UpstreamNotAttemptedNoBackend,
+		GRPC: middleware.GRPCRequestOutcome{Mode: "transcoded", Outcome: "transport_failure", Backend: "origin:9000"},
+	}
+	projection, ok := LifecycleTail(r)
+	if !ok {
+		t.Fatal("explicit non-dispatch without any attempt should be valid")
+	}
+	d := adminapi.Diagnosis{Lifecycle: &projection}
+	LifecycleFeatureDetails(&d, Input{
+		Target: adminapi.DiagnosisTarget{Generation: 3}, GRPCEnabled: true,
+		Simulation: Simulation{Selected: &adminapi.DiagnosisSelection{RouteID: "echo", Action: "grpc_transcode"}, ServingListen: ":8080"},
+	}, r)
+	if projection.DispatchState != "not_run" || projection.LastStage != "route" || len(d.Evidence) != 0 || len(d.Limitations) == 0 {
+		t.Fatalf("conflicting transport evidence was not withheld: %+v, %+v", projection, d.Limitations)
 	}
 }
