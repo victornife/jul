@@ -345,7 +345,7 @@ func rankTriage(window observability.HTTPTriageWindow, scope observability.HTTPT
 		switch {
 		case key.Kind == "bucket" && inScope && (scope.Kind != "node" || key.Listener == ""):
 			out.Buckets = append(out.Buckets, adminapi.DiagnosisTriageRank{Scope: projectTriageScope(key), Impact: projectTriageImpact(row.Counts)})
-		case key.Kind == kind && inScope && row.Counts.Affected > 0:
+		case key.Kind == kind && (window.RouteLabels || kind == "pool") && inScope && row.Counts.Affected > 0:
 			if (kind == "pool" && validDiagnosisPool(key.Name)) ||
 				(kind == "route" && validTriageRouteID(key.Name) && validTriageListener(key.Listener)) {
 				rows = append(rows, row)

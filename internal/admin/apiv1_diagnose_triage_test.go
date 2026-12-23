@@ -5,6 +5,7 @@ package admin
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ func TestTriageRejectsIncompatibleSelectors(t *testing.T) {
 		{Question: "route", RouteID: "api"},
 		{Question: "triage", RouteID: "_unidentified"},
 		{Question: "triage", RouteID: "api", Pool: "origin"},
+		{Question: "triage", Pool: "origin:8443"},
 		{Question: "triage", Listen: "127.0.0.1:8443/path"},
 		{Question: "triage", PoolScheme: "https"},
 		{Question: "triage", Pool: "origin", PoolScheme: "tcp"},
@@ -33,6 +35,103 @@ func TestTriageRejectsIncompatibleSelectors(t *testing.T) {
 		if _, msg := normalizeDiagnoseScope(req); msg == "" {
 			t.Errorf("accepted %+v", req)
 		}
+	}
+}
+
+func TestTriageRanksOnlyAuthorizedScopeAndFallsBackWhenSeriesAreAbsent(t *testing.T) {
+	const listen, other = "127.0.0.1:8080", "127.0.0.1:9090"
+	start := time.Now().Add(-10 * time.Second)
+	live := server.LiveSnapshot{
+		Generation: 1, ActivatedAt: start.Add(-time.Second),
+		Listeners: map[string]server.BoundListenerInfo{listen: {}, other: {}},
+		EffectiveConfig: &config.Config{
+			Upstreams: []config.UpstreamConfig{{Name: "origin"}},
+			Servers: []config.ServerConfig{{Listen: listen, Locations: []config.LocationConfig{
+				{RouteID: new("api"), ProxyPass: "http://origin"},
+				{RouteID: new("direct"), ProxyPass: "http://direct.example"},
+			}}},
+		},
+	}
+	row := func(kind, name, listener string, impacted uint64, failure middleware.HTTPOutcome) observability.HTTPTriageRow {
+		return observability.HTTPTriageRow{
+			Scope:  observability.HTTPTriageScope{Kind: kind, Name: name, Listener: listener},
+			Counts: observability.HTTPTriageCounts{Requests: impacted, Affected: impacted, LastFailure: failure},
+		}
+	}
+	window := observability.HTTPTriageWindow{State: "sampled", RouteLabels: true, Start: start, End: start.Add(5 * time.Second)}
+	deps := Deps{
+		PoolHealth: func(_ uint64, key upstream.PoolSnapshotKey, _ int) (upstream.PoolHealth, bool, func() bool) {
+			if key.Name != "origin" || key.Scheme != "http" {
+				t.Errorf("scope read an unrelated pool: %+v", key)
+			}
+			return upstream.PoolHealth{Total: 2, Members: []upstream.MemberHealth{{Eligible: true}}}, true, func() bool { return true }
+		},
+	}
+	read := func(s *Server, req adminapi.DiagnoseRequest) adminapi.Diagnosis {
+		t.Helper()
+		req.Question = "triage"
+		scope, message := normalizeDiagnoseScope(req)
+		if message != "" {
+			t.Fatal(message)
+		}
+		return s.readTriage(t.Context(), live, adminapi.Diagnosis{Scope: scope, Conclusion: adminapi.ConclusionUnknown}, func() bool { return true }, true)
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	d := read(s, adminapi.DiagnoseRequest{RouteID: "direct"})
+	if d.Triage.Scope.Kind != "listener" || d.Triage.Fallback != "route_series_unavailable" ||
+		d.Triage.Window != nil || d.Conclusion != adminapi.ConclusionUnknown {
+		t.Fatalf("missing sampler cannot prove no traffic: %+v", d.Triage)
+	}
+	deps.HTTPTriage = func(uint64, time.Duration) observability.HTTPTriageWindow { return window }
+	s = newTestServer(t, config.AdminConfig{}, deps)
+	for _, selector := range []adminapi.DiagnoseRequest{{RouteID: "unknown"}, {Pool: "unknown"}, {Listen: "127.0.0.1:9999"}} {
+		d = read(s, selector)
+		if d.Code != adminapi.DiagnosisObservationUnavailable || d.Triage != nil || d.Provenance.EvidenceReads != 0 {
+			t.Fatalf("unknown selector disclosed another scope: %+v", d)
+		}
+	}
+	window.Rows = []observability.HTTPTriageRow{
+		row("listener", listen, "", 15, middleware.HTTPUpstreamTimeout),
+		row("node", "", "", 21, middleware.HTTPUpstreamConnectionFailed),
+		row("route", "b", listen, 5, middleware.HTTPUpstreamTimeout),
+		row("route", "a", listen, 5, middleware.HTTPNoEligibleBackend),
+		row("route", "outside", other, 6, middleware.HTTPAdmissionRefused),
+		row("route", "_unidentified", listen, 3, middleware.HTTPPoolAdmissionRefused),
+		row("bucket", "_unidentified", listen, 3, middleware.HTTPPoolAdmissionRefused),
+	}
+	d = read(s, adminapi.DiagnoseRequest{Listen: listen})
+	var names []string
+	for _, ranked := range d.Triage.Window.Ranked {
+		names = append(names, ranked.Scope.Name)
+	}
+	if !slices.Equal(names, []string{"a", "b"}) || d.Triage.Window.RankingState != "partial" ||
+		len(d.Triage.Window.Buckets) != 1 || d.Triage.Window.Buckets[0].Scope.Name != "_unidentified" ||
+		!strings.Contains(d.NextCheck.Confirm, "timeouts") {
+		t.Fatalf("ranking leaked, dropped or mislabeled scoped evidence: %+v", d)
+	}
+	d = read(s, adminapi.DiagnoseRequest{RouteID: "api"})
+	if d.Triage.Scope.Kind != "listener" || d.Triage.Fallback != "pool_series_unavailable" ||
+		d.Triage.Pool.State != "membership_incomplete" || d.Triage.Pool.Eligible != nil {
+		t.Fatalf("route or incomplete pool was mistaken for sampled evidence: %+v", d.Triage)
+	}
+	d = read(s, adminapi.DiagnoseRequest{Pool: "origin"})
+	if d.Triage.Scope.Kind != "node" || d.Triage.Fallback != "pool_series_unavailable" ||
+		!strings.Contains(d.NextCheck.Confirm, "reachability") {
+		t.Fatalf("a missing pool should fall back to node evidence: %+v", d)
+	}
+	window.RouteLabels = false
+	d = read(s, adminapi.DiagnoseRequest{Listen: other})
+	if d.Triage.State != "scope_unavailable" || d.Triage.Window != nil {
+		t.Fatalf("missing listener series produced a sampled result: %+v", d.Triage)
+	}
+	d = read(s, adminapi.DiagnoseRequest{Listen: listen})
+	if d.Triage.Window.RankingState != "route_labels_disabled" || len(d.Triage.Window.Ranked) != 0 {
+		t.Fatalf("disabled listener labels still produced a ranking: %+v", d.Triage.Window)
+	}
+	window.State = "superseded"
+	d = read(s, adminapi.DiagnoseRequest{})
+	if d.Triage != nil || d.Code != adminapi.DiagnosisStaleGeneration || d.Freshness.State != "stale" {
+		t.Fatalf("obsolete inventory produced evidence: %+v", d)
 	}
 }
 
