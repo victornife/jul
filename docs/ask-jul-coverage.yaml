@@ -289,7 +289,7 @@ families:
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: partial
-    note: The provider-off Lean CLI, native API and embedded Console fixture observes static SNI selection, leaf expiry, rotation and recovery in file-owned and managed mode. A separately authorized TCP TLS check does not attribute prior client handshakes, inspect an external trust store, or trigger ACME issuance. A real loopback DNS-01 ACME renewal exercises the process-local exact-domain producer, with a separate API test for its disclosure boundary. The browser fixture does not drive that renewal.
+    note: The provider-off Lean CLI, native API and embedded Console fixture verifies absent ACME capability, static SNI selection, a missing listener, leaf expiry, rotation and recovery in file-owned and managed mode. A separately authorized TCP TLS check does not attribute prior client handshakes, inspect an external trust store, or trigger ACME issuance. A real loopback DNS-01 ACME renewal exercises the process-local exact-domain producer, with a separate API test for its disclosure boundary. The browser fixture does not drive that renewal.
     evidence: ../examples/ask-jul-baseline/diagnose/README.md
   propose: {level: unavailable, note: Edit TLS settings with jul plan and jul apply.}
   apply_verify: {level: unavailable, note: Use jul status after a native apply.}
