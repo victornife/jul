@@ -3664,7 +3664,7 @@ return = 204
     await writeFile(configPath, source, { mode: 0o600 });
     execFileSync(binary, ["check", "-config", configPath], { env, timeout: 10_000 });
     child = spawn(binary, ["serve", "-config", configPath, "-effective-version-key-file", versionKey], {
-      env, stdio: ["ignore", "ignore", "pipe"],
+      cwd: dir, env, stdio: ["ignore", "ignore", "pipe"],
     });
     let logs = "";
     child.stderr?.on("data", (data: Buffer) => { logs = (logs + data.toString()).slice(-16384); });
@@ -3804,6 +3804,7 @@ commonName=supplied
     const recovery = await publish(source);
     await expect.poll(async () => (await native(sni)).tls?.leaf_sha256).toBe(initial.tls?.leaf_sha256);
     const restored = await compare(sni, false, "tls.material_observed", "not_observed");
+    await compare(sni, true, "tls.handshake_observed", "unknown_authority");
     expect(await readFile(configPath, "utf8")).toBe(source);
     await testInfo.attach("client-tls-diagnosis.json", {
       body: JSON.stringify({ authority, initial, wrong, expired, restored, rotation, recovery }, null, 2),
