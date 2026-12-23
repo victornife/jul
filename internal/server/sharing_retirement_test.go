@@ -36,6 +36,24 @@ import (
 	"jul/internal/upstream"
 )
 
+func TestUnaryMappingReviewRejectsPreparedExternalDrift(t *testing.T) {
+	cfg := &config.Config{}
+	inputs := &LoadedAccessFiles{servingInputsKnown: true, poolsUnchanged: true, globalWAFDigest: "installed"}
+	prepared := *inputs
+	prepared.globalWAFDigest = "replaced"
+	s := &Server{cfg: cfg, rawCfg: cfg, loadedAccessFiles: inputs}
+	initial := &handlerGen{}
+	s.handlers.Store(initial)
+	plan := &ReloadPlan{
+		s: s, ctx: t.Context(), Candidate: &config.Candidate{Raw: cfg, Effective: cfg},
+		grpcMappingReview: true, nextAccessFiles: &prepared,
+	}
+	retire, err := plan.Publish()
+	if retire != nil || err == nil || !strings.Contains(err.Error(), "reviewed unary mapping") || s.handlers.Load() != initial {
+		t.Fatalf("changed WAF policy crossed the unary mapping publication fence: %v", err)
+	}
+}
+
 func TestTLSNameReviewPreparedInputs(t *testing.T) {
 	inputs := func() *LoadedAccessFiles {
 		return &LoadedAccessFiles{servingInputsKnown: true, poolsUnchanged: true, handlerInputs: []LoadedHandlerInput{
