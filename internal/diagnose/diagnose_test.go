@@ -86,7 +86,8 @@ func TestPluginOutcomeRequiresCurrentExactRoute(t *testing.T) {
 			for _, ev := range got.Evidence {
 				if ev.Plugin != nil {
 					found = true
-					if ev.Plugin.Digest != r.Plugin.Digest || ev.RouteID != tc.route || ev.Generation != tc.generation {
+					if ev.Plugin.Digest != r.Plugin.Digest || ev.RouteID != tc.route ||
+						ev.Generation != tc.generation || ev.Time != adminapi.Timestamp(r.Time) || ev.Time == "" {
 						t.Fatalf("unexpected plugin evidence: %+v", ev)
 					}
 				}

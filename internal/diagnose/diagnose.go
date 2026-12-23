@@ -341,7 +341,7 @@ func Diagnose(in Input) adminapi.Diagnosis {
 		p := rec.Plugin
 		d.Evidence = append(d.Evidence, adminapi.DiagnosisEvidence{
 			Type: "observed", Source: "access_log.tail", Fact: "plugin_outcome",
-			RequestID: in.Scope.RequestID, RouteID: rec.RouteID, Generation: rec.Generation,
+			RequestID: in.Scope.RequestID, RouteID: rec.RouteID, Generation: rec.Generation, Time: adminapi.Timestamp(rec.Time),
 			Plugin: &adminapi.DiagnosisPluginOutcome{
 				Plugin: p.Plugin, Digest: p.Digest, ABI: p.ABI, Phase: p.Phase, Outcome: p.Outcome,
 			},
