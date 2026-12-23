@@ -1992,7 +1992,8 @@ refusals do not offer this handoff.
 Confirm the URL, review the native preview's selector and matched
 representations, then approve execution separately with its preview token
 and an idempotency key. Jul checks the diagnosed serving publication at
-preview and again at execution. If a reload changes it, diagnose the
+preview and again before committing the execution fence or its disk recovery
+intent. If a reload changes the serving publication, diagnose the
 request again rather than reusing the diagnosis or preview token. The route ID validates configured hostname scope; it
 does not isolate the purge to one route's representations of a shared URL.
 Invalidation removes cached copies, not the rule that refused reuse. Check
