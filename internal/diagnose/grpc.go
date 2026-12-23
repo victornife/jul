@@ -28,6 +28,8 @@ func grpcFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSelecti
 		d.Summary = "The transcoder rejected the request before dispatching an RPC."
 	case "transport_failure":
 		d.Summary = "The upstream gRPC transport failed without an attributable application status."
+	case "unattributed":
+		d.Summary = "The gRPC call failed without evidence that its status came from the backend application."
 	case "application_status":
 		if g.Status == "" || g.Backend == "" {
 			return

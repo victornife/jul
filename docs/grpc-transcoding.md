@@ -327,6 +327,7 @@ transcoding. It never includes request bodies, gRPC messages or metadata.
 | Transcoder rejected the binding or request before dispatch | `grpc.mapping_rejected`; check the method, binding and body locally. No backend status is attributed. |
 | Connection or stream failed without attributable application status | `grpc.transport_failure`; check backend health and transport separately. |
 | A backend returned a complete, attributable gRPC status | `grpc.application_status`; compare the RPC and status with the operation approved by the service owner. Only a completed transcoded unary outcome can support a mapping review. |
+| A transcoded unary call failed and grpc-go could have created the status locally | `grpc.unattributed`; no backend application status or mapping review is offered. For example, wire `OK` without a response message produces `Internal` in the client. A failed call with trailers is attributable only when the status is reserved for applications. |
 | Missing, expired, ambiguous, denied, or inconclusive evidence | No RPC or responder is inferred. In particular, a synthesized status, canceled call, or a transcoded stream does not prove an application status. |
 | Binary lacks `grpc` | `grpc.capability_unavailable`; use a build that includes the feature. |
 
