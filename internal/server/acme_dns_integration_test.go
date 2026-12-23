@@ -33,6 +33,7 @@ import (
 
 	"jul/internal/config"
 	"jul/internal/egress"
+	"jul/internal/observability"
 )
 
 type testACMEAuthorization struct {
@@ -53,34 +54,35 @@ type testACMEOrder struct {
 }
 
 type testDNSACMECA struct {
-	mu                  sync.Mutex
-	dns                 *testRFC2136Server
-	issuer              *ocspTestCA
-	server              *httptest.Server
-	orders              map[string]*testACMEOrder
-	auths               map[string]*testACMEAuthorization
-	thumbprint          string
-	registrations       int
-	validations         int
-	processingReads     int
-	nonce               int
-	fault               string
-	omitChallenge       string
-	authFailures        int
-	authStatus          int
-	authReads           int
-	authAttempts        int
-	authRetryAfter      string
-	challengeFailures   int
-	challengeStatus     int
-	challengeAttempts   int
-	challengeTimes      []time.Time
-	challengeRetryAfter string
-	challengeGate       <-chan struct{}
-	challengeSeen       chan struct{}
-	challengeOnce       sync.Once
-	orderRetryAfter     string
-	orderReads          int
+	mu                   sync.Mutex
+	dns                  *testRFC2136Server
+	issuer               *ocspTestCA
+	server               *httptest.Server
+	orders               map[string]*testACMEOrder
+	auths                map[string]*testACMEAuthorization
+	thumbprint           string
+	registrations        int
+	validations          int
+	processingReads      int
+	renewalExpiryAdvance time.Duration
+	nonce                int
+	fault                string
+	omitChallenge        string
+	authFailures         int
+	authStatus           int
+	authReads            int
+	authAttempts         int
+	authRetryAfter       string
+	challengeFailures    int
+	challengeStatus      int
+	challengeAttempts    int
+	challengeTimes       []time.Time
+	challengeRetryAfter  string
+	challengeGate        <-chan struct{}
+	challengeSeen        chan struct{}
+	challengeOnce        sync.Once
+	orderRetryAfter      string
+	orderReads           int
 }
 
 func startTestDNSACMECA(t *testing.T, dns *testRFC2136Server, fault string) *testDNSACMECA {
@@ -358,7 +360,7 @@ func (ca *testDNSACMECA) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		leaf, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
 			SerialNumber: big.NewInt(order.serial), DNSNames: csr.DNSNames,
-			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(12 * time.Hour),
+			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(12*time.Hour + ca.renewalExpiryAdvance),
 			KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		}, ca.issuer.issuer, csr.PublicKey, ca.issuer.key)
 		if err != nil {
@@ -410,6 +412,10 @@ func (ca *testDNSACMECA) orderResponse(id string, order *testACMEOrder) map[stri
 }
 
 func testIntegratedDNSManager(t *testing.T, ca *testDNSACMECA, provider *rfc2136Provider, dir string) *dnsACMEManager {
+	return testIntegratedDNSManagerWithObserver(t, ca, provider, dir, nil)
+}
+
+func testIntegratedDNSManagerWithObserver(t *testing.T, ca *testDNSACMECA, provider *rfc2136Provider, dir string, observe func(string, time.Time)) *dnsACMEManager {
 	t.Helper()
 	m, err := newDNSACMEManager(&config.ACMEConfig{
 		Email: "ops@example.test", CA: ca.server.URL + "/directory", CacheDir: dir,
@@ -417,7 +423,7 @@ func testIntegratedDNSManager(t *testing.T, ca *testDNSACMECA, provider *rfc2136
 			Server: provider.server, Observers: append([]string(nil), provider.observers...), Zone: "example.test", TSIGKeyName: testTSIGName, TSIGSecret: testTSIGSecret,
 			PropagationTimeout: config.Duration(time.Second), PollInterval: config.Duration(5 * time.Millisecond),
 		},
-	}, nil, ca.server.Client(), nil, ACMEOptions{DNSDialContext: (&net.Dialer{}).DialContext})
+	}, observe, ca.server.Client(), nil, ACMEOptions{DNSDialContext: (&net.Dialer{}).DialContext})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,10 +631,11 @@ func TestDNS01InProcessACMEIssuanceRenewalAndRestart(t *testing.T) {
 	dns.mu.Unlock()
 	ca := startTestDNSACMECA(t, dns, "")
 	dir := t.TempDir()
-	m := testIntegratedDNSManager(t, ca, provider, dir)
+	metrics := observability.NewMetrics()
+	m := testIntegratedDNSManagerWithObserver(t, ca, provider, dir, metrics.ObserveCertExpiry)
 	names := []string{"*.example.test", "example.test"}
 	serving := m.Provider(names)
-	hellos := []*tls.ClientHelloInfo{dnsTestHello("www.example.test"), dnsTestRSAHello("www.example.test")}
+	hellos := []*tls.ClientHelloInfo{dnsTestHello("example.test"), dnsTestRSAHello("www.example.test")}
 	first := make([]*tls.Certificate, len(hellos))
 	for i, hello := range hellos {
 		var err error
@@ -647,6 +654,12 @@ func TestDNS01InProcessACMEIssuanceRenewalAndRestart(t *testing.T) {
 		}
 	}
 	assertIntegratedDNSClean(t, dns)
+	if at, _ := metrics.CertRenewalObservation("example.test"); !at.IsZero() {
+		t.Fatal("initial issuance was presented as a renewal")
+	}
+	ca.mu.Lock()
+	ca.renewalExpiryAdvance = time.Hour
+	ca.mu.Unlock()
 	m.mu.Lock()
 	group := m.groups[dnsNamesKey(canonicalDNSNames(names))]
 	for i := range group.variants {
@@ -670,6 +683,12 @@ func TestDNS01InProcessACMEIssuanceRenewalAndRestart(t *testing.T) {
 		}
 	}
 	assertIntegratedDNSClean(t, dns)
+	if at, success := metrics.CertRenewalObservation("example.test"); at.IsZero() || !success {
+		t.Fatalf("exact-domain renewal observation = %v, %t", at, success)
+	}
+	if at, _ := metrics.CertRenewalObservation("unrelated.example.test"); !at.IsZero() {
+		t.Fatal("a separate SNI inherited a renewal observation")
+	}
 	if err := m.Close(); err != nil {
 		t.Fatal(err)
 	}
