@@ -93,6 +93,65 @@ func cacheDiagnose(t *testing.T, handler http.Handler, token, body string) (int,
 
 const cacheBody = `{"question":"cache","host":"example.com","path":"/app/page"}`
 
+func TestDiagnoseCachePurgeHandoffChecksNativeSelectorAndGrants(t *testing.T) {
+	const id, listen = "cache-app", "127.0.0.1:18081"
+	cfg := cacheDiagnoseConfig(true)
+	cfg.Servers[0].Locations[1].RouteID = ptr(id)
+	now := time.Now()
+	inspector := &countingInspector{decisions: []cache.CacheDecision{{
+		Reason: "auth_reuse_restricted", Stage: "reuse", Host: "example.com", Path: "/app/page",
+		ObservedAt: now, RequestID: "specific", Exchange: 1, Method: "GET", Listen: listen, Generation: 1,
+	}}}
+	deps := cacheDiagnoseDeps(cfg, inspector)
+	deps.RecentLogs = func(int) []observability.LogEntry {
+		return []observability.LogEntry{{
+			Time: now, Method: "GET", Host: "example.com", Path: "/app/page", Status: http.StatusOK,
+			RequestID: "specific", RouteID: id, Generation: 1, ServingListener: listen,
+		}}
+	}
+	s := newTestServer(t, config.AdminConfig{RBAC: config.AdminRBACConfig{Enabled: true}}, deps)
+	tokens := map[string]string{
+		"inspect-only": "cache-inspect-only-0123456789abcd",
+		"purge-only":   "cache-purge-only-0123456789abcde",
+		"operator":     "cache-full-operator-0123456789ab",
+	}
+	policy, err := rbac.Build(true, rbac.RoleViewer, map[string][]string{
+		"inspect-only": {string(rbac.StatusRead), string(rbac.ObservabilityRead), string(rbac.CacheInspect)},
+		"purge-only":   {string(rbac.StatusRead), string(rbac.ObservabilityRead), string(rbac.CachePurge)},
+		"operator":     {string(rbac.StatusRead), string(rbac.ObservabilityRead), string(rbac.CacheInspect), string(rbac.CachePurge)},
+	}, []rbac.PrincipalDef{
+		{Name: "root", Role: rbac.RoleAdmin, Token: "cache-purge-root-0123456789abcde"},
+		{Name: "inspect-only", Role: "inspect-only", Token: tokens["inspect-only"]},
+		{Name: "purge-only", Role: "purge-only", Token: tokens["purge-only"]},
+		{Name: "operator", Role: "operator", Token: tokens["operator"]},
+	}, "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.UpdatePolicy(policy)
+	handler := s.routes()
+	request := `{"question":"cache","host":"example.com","path":"/app/page","request_id":"specific"}`
+	for principal, token := range tokens {
+		t.Run(principal, func(t *testing.T) {
+			code, d, body := cacheDiagnose(t, handler, token, request)
+			if code != http.StatusOK {
+				t.Fatalf("diagnose: %d %s", code, body)
+			}
+			if principal != "operator" {
+				if d.CachePurge != nil {
+					t.Fatalf("unexpected purge handoff: %s", body)
+				}
+				if principal == "purge-only" && d.Code != adminapi.DiagnosisPermissionDenied {
+					t.Fatalf("purge-only principal read inspect evidence: %s", body)
+				}
+			} else if d.CachePurge == nil || d.CachePurge.Selector.Kind != "exact_url" ||
+				d.CachePurge.Selector.URL != "http://example.com/app/page" || d.CachePurge.Selector.RouteID != id {
+				t.Fatalf("expected a normalized native URL and route selector: %s", body)
+			}
+		})
+	}
+}
+
 type coarseClockInspector struct{ *cache.Cache }
 
 func (c coarseClockInspector) InspectScope(ctx context.Context, sel cache.NormalizedSelector) (cache.Inspection, error) {
