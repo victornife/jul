@@ -19,9 +19,10 @@ pnpm --dir internal/admin/ui exec playwright test --project=diagnose-real-server
   --grep 'Client TLS Diagnose'
 ```
 
-The fixture uses a Lean CLI and embedded Console on loopback, with no ACME or
-model provider. It generates its own key pairs, runs `jul check`, and compares
-the native API, CLI JSON and rendered Console. It also tests a status-only
+The fixture uses a Lean CLI and embedded Console on loopback, asserts that the
+server build has no ACME capability, and uses no model provider. It generates
+its own key pairs, runs `jul check`, and compares the native API, CLI JSON and
+rendered Console for an installed certificate and a missing listener. It also tests a status-only
 principal and rotates the certificate in both authorities: an owner reload
 after replacing the file in place, and a separate managed `jul apply` that
 changes the certificate path after adopting the source. The managed fixture
