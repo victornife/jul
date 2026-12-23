@@ -357,3 +357,27 @@ func TestDiagnoseChangeGuardsDeniedAndDifferentBoot(t *testing.T) {
 		t.Fatalf("different boot disclosed current evidence: %+v", d)
 	}
 }
+
+func TestDiagnoseChangeRefusesUnboundRecoveryReferences(t *testing.T) {
+	const scope = `{"question":"change","route_id":"api","host":"127.0.0.1","path":"/api/","change":`
+	for _, tc := range []struct {
+		name, refs, problem string
+	}{
+		{"rollback without original", `{"recovery_apply_id":"rollback"}`, "distinct operation from apply_id"},
+		{"effective version is not source identity", `{"restored_source_version":"ev1:runtime"}`, "canonical source fingerprint"},
+		{"affected route as its own control", `{"control_route_id":"api"}`, "distinct stable route"},
+		{"control request without current request", `{"control_route_id":"other","control_request_id":"control"}`, "requires a distinct control route and an affected route request"},
+		{"historical request without publication", `{"prior_request_id":"before","route_request_id":"after"}`, "exact original publication"},
+		{"same request as affected and control", `{"route_request_id":"after","control_route_id":"other","control_request_id":"after"}`, "distinct valid request IDs"},
+		{"file restore without boot", `{"prior_activation":2,"restored_activation":3,"restored_source_version":"0000000000000001"}`, "their boot_id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDiagnoseFixture()
+			s := newTestServer(t, config.AdminConfig{}, f.deps())
+			status, _, raw := diagnoseRequest(t, s, scope+tc.refs+"}", t.Context())
+			if status != http.StatusBadRequest || !strings.Contains(raw, tc.problem) || f.logReads.Load() != 0 {
+				t.Fatalf("unbound recovery references read traffic or returned the wrong refusal: HTTP %d %s", status, raw)
+			}
+		})
+	}
+}
