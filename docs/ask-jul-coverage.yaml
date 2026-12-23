@@ -139,8 +139,10 @@ families:
     level: qualified
     note: The native cache question covers bypass, store then reuse, uncached
       locations, permission refusal and disabled sampling. The file-owned Lean
-      lab and the Console-tagged CLI/API/Console fixtures in both authorities distinguish
-      a refused stale copy from a replacement response that was not stored.
+      lab distinguishes a refused stale copy from a replacement response that was
+      not stored. Console-tagged CLI/API/Console fixtures in both authorities also
+      verify a standalone reuse refusal when an authenticated range waiter cannot
+      reuse a concurrent anonymous fill and receives a fresh origin 206.
     evidence: ../examples/ask-jul-baseline/diagnose/README.md
   propose:
     level: partial

@@ -70,6 +70,12 @@ unaffected URL, allow the target to become stale, then send an authenticated
 request. The cache refuses to reuse the stale copy; the origin's replacement
 is independently refused storage with `no-store`.
 
+The browser fixture also holds a cold anonymous fill until a concurrent
+authenticated range request joins it. Once the fill publishes, the range
+request cannot reuse the shared response and instead receives the origin's
+206. CLI, API and Console agree on `cache.reuse_refused_observed`; this
+request is separate from the `cache.not_stored_observed` case.
+
 | Evidence and grant | Handoff |
 | --- | --- |
 | Current request, matching access record, stable route, exact queryless URL, inspect/read grants and `cache:purge` | Native exact-URL preview only |
