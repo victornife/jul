@@ -841,6 +841,12 @@ published form, never with a resolved secret, and a secret-sourced backend
 address reads `***`. Upstream attribution is `observed` only when the record
 lists every attempt; see [Diagnose a request](ask-jul.md#diagnose-a-request).
 
+To investigate a route without a request ID, choose **Why is this route
+rejecting authentication?** and enter its stable route ID. With `status:read`
+and `observability:read`, you can see the installed checks, recent results and
+the guarding egress generation, then open **Security** for its read-only
+posture view. See [Route authentication](auth.md#diagnose-route-authentication).
+
 For the bounded S1 finding `route.unexpected_selection`, the panel also offers
 **Review route correction**. It posts the selected finding to
 `POST /api/v1/diagnose/proposal`; review shows Jul's full native diff,

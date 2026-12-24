@@ -238,7 +238,8 @@ func TestStatusAPI(t *testing.T) {
 		t.Errorf("upload pacing status detail = %q", got)
 	}
 	if got := statusRows["Configuration diagnosis"].Detail; !strings.Contains(got, "configured-source comparison") ||
-		!strings.Contains(got, "diagnose:disk") || !strings.Contains(got, "diagnose:tls-check") {
+		!strings.Contains(got, "diagnose:disk") || !strings.Contains(got, "diagnose:tls-check") ||
+		!strings.Contains(got, "route auth uses a stable route ID and observability:read") {
 		t.Errorf("configuration diagnosis status detail = %q", got)
 	}
 	wantInactive := []string{"FastCGI / uWSGI", "gRPC passthrough", "L4 stream proxy", "WASM plugins", "Secret references", "Web application firewall (WAF)"}

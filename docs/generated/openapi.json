@@ -3050,7 +3050,7 @@
     "/api/v1/diagnose": {
       "post": {
         "operationId": "diagnoseRequest",
-        "summary": "Explain native evidence without changing configuration. Request evidence and sampled triage impact need observability:read. Only an explicit tls_check can open a local TLS connection, and requires diagnose:tls-check.",
+        "summary": "Explain native evidence without changing configuration. Request evidence, route auth and sampled triage impact need observability:read. Only an explicit tls_check can open a local TLS connection, and requires diagnose:tls-check.",
         "tags": [
           "status"
         ],
@@ -8716,6 +8716,91 @@
         "properties": {
           "attribution": {
             "type": "string"
+          },
+          "auth": {
+            "type": "object",
+            "properties": {
+              "activation_id": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "outcomes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "count": {
+                            "type": "integer",
+                            "format": "int64"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "count",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "stage": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcomes",
+                    "stage",
+                    "state"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "egress_generation": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "egress_policy": {
+                "type": "string"
+              },
+              "listener": {
+                "type": "string"
+              },
+              "owner": {
+                "type": "string"
+              },
+              "retention_seconds": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "state": {
+                "type": "string"
+              },
+              "window_end": {
+                "type": "string"
+              },
+              "window_start": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activation_id",
+              "checks",
+              "owner",
+              "retention_seconds",
+              "state",
+              "window_end",
+              "window_start"
+            ],
+            "additionalProperties": false
           },
           "backend_tls": {
             "type": "object",

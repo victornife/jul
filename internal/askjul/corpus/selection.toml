@@ -697,6 +697,7 @@ exclude = ["Configuration reference", "GA status"]
 [[documents]]
 source = "docs/remote-cli.md"
 prefix = "remote"
+exclude = ["Diagnose route authentication"]
 
 [documents.section_capabilities]
 "WAF outcome events (`jul waf events`)" = ["waf"]
@@ -806,7 +807,7 @@ exclude = ["Benchmarks", "GA status"]
 [[documents]]
 source = "docs/auth.md"
 prefix = "auth"
-exclude = ["Benchmarks", "See also", "GA status", "Reload & resource lifecycle"]
+exclude = ["Benchmarks", "See also", "GA status", "Reload & resource lifecycle", "Diagnose route authentication"]
 
 [[documents]]
 source = "docs/tls-acme.md"

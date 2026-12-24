@@ -72,6 +72,10 @@ const (
 	DiagnosisBackendTLSObserved    = "backend_tls.observed"
 	DiagnosisTriageObserved        = "triage.population_observed"
 	DiagnosisLifecycleObserved     = "lifecycle.exchange_observed"
+	DiagnosisAuthObserved          = "auth.decisions_observed"
+	DiagnosisAuthQuiet             = "auth.quiet_window"
+	DiagnosisAuthExpired           = "auth.window_expired"
+	DiagnosisAuthNotInstalled      = "auth.not_installed"
 )
 
 // Diagnosis questions. The empty question is the route question.
@@ -89,6 +93,7 @@ const (
 	DiagnosisQuestionTriage     = "triage"
 	DiagnosisQuestionLifecycle  = "lifecycle"
 	DiagnosisQuestionChange     = "change"
+	DiagnosisQuestionAuth       = "auth"
 )
 
 // AllowsDiagnosisHandoff is the explicit allowlist for Ask Jul projections.
@@ -217,6 +222,7 @@ type Diagnosis struct {
 	Triage      *DiagnosisTriage           `json:"triage,omitempty"`
 	Change      *DiagnosisChange           `json:"change,omitempty"`
 	Lifecycle   *DiagnosisLifecycle        `json:"lifecycle,omitempty"`
+	Auth        *DiagnosisAuth             `json:"auth,omitempty"`
 }
 
 // DiagnosisLifecycle describes the retained exchange, not the simulated route.

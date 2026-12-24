@@ -45,6 +45,8 @@ type Options struct {
 	// Principal enables publication of a verified principal for quota
 	// classification. It does not authorize any traffic class.
 	Principal *PrincipalOptions
+	// Observe retains bounded decision counts for a published stable route.
+	Observe bool
 }
 
 // Authenticator enforces a location's access-control policy: a CIDR allow/deny
@@ -60,6 +62,7 @@ type Authenticator struct {
 	logger     *slog.Logger
 	onDecision func(method, result string)
 	principal  *PrincipalOptions
+	evidence   *DecisionEvidence
 
 	// ownedClient is non-nil only for the default JWT/forward-auth client this
 	// Authenticator created. It is generation-owned and its idle H1/H2 pools are
@@ -110,8 +113,13 @@ func New(ctx context.Context, cfg config.AuthConfig, opts Options) (*Authenticat
 		}
 		a.forward = newForwardAuth(cfg.ForwardAuth.URL, cfg.ForwardAuth.AuthResponseHeaders, client, opts.ForwardPool)
 	}
+	if opts.Observe {
+		a.evidence = newDecisionEvidence(a)
+	}
 	return a, nil
 }
+
+func (a *Authenticator) Evidence() *DecisionEvidence { return a.evidence }
 
 // Close retires idle connections owned by this authenticator's generation.
 // Active exchanges are not cancelled: GenerationResources calls Close only
@@ -144,28 +152,36 @@ func (a *Authenticator) Wrap(next http.Handler) http.Handler {
 		if _, ok := PrincipalFromContext(r.Context()); ok {
 			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, Principal{}))
 		}
-		if !a.cidr.empty() && !cidrAllows(a.cidr, r) {
-			a.decide("cidr", "deny")
-			http.Error(w, "403 Forbidden", http.StatusForbidden)
-			return
+		var cidr reason
+		if !a.cidr.empty() {
+			if !cidrAllows(a.cidr, r) {
+				a.evidence.record(cidrDenied, noDecision, noDecision)
+				a.decide("cidr", "deny")
+				http.Error(w, "403 Forbidden", http.StatusForbidden)
+				return
+			}
+			cidr = cidrAllowed
 		}
 
 		switch {
 		case a.basic != nil:
 			account, ok := a.basic.check(r)
 			if !ok {
+				a.evidence.record(cidr, credentialFailure(r), noDecision)
 				a.decide("basic", "deny")
 				a.basic.challenge(w)
 				return
 			}
+			a.evidence.record(cidr, credentialAllowed, noDecision)
 			a.decide("basic", "allow")
 			r = a.withPrincipal(r, "basic", "", account)
 
 		case a.jwt != nil:
-			claims, err := a.jwt.validate(r)
+			claims, decision, refresh, err := a.jwt.validateObserved(r)
+			a.evidence.record(cidr, decision, refresh)
 			if err != nil {
 				a.decide("jwt", "deny")
-				a.logError("jwt validation failed", err)
+				a.logFailure("jwt validation failed", decision)
 				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 				http.Error(w, "401 Unauthorized", http.StatusUnauthorized)
 				return
@@ -178,16 +194,20 @@ func (a *Authenticator) Wrap(next http.Handler) http.Handler {
 		case a.forward != nil:
 			res, err := a.forward.decide(r.Context(), r)
 			if err != nil {
+				decision := dependencyFailure(err)
+				a.evidence.record(cidr, decision, noDecision)
 				a.decide("forward", "deny")
-				a.logError("forward-auth request failed", err)
+				a.logFailure("forward-auth request failed", decision)
 				http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)
 				return
 			}
 			if !res.ok {
+				a.evidence.record(cidr, res.reason, noDecision)
 				a.decide("forward", "deny")
 				writeForwardDenied(w, res)
 				return
 			}
+			a.evidence.record(cidr, credentialAllowed, noDecision)
 			a.decide("forward", "allow")
 			if a.principal != nil {
 				values := res.header.Values(a.principal.ForwardResponseHeader)
@@ -208,7 +228,8 @@ func (a *Authenticator) Wrap(next http.Handler) http.Handler {
 		default:
 			// CIDR-only policy (or no rules at all): the gate above already
 			// authorized the request.
-			if !a.cidr.empty() {
+			if cidr == cidrAllowed {
+				a.evidence.record(cidr, noDecision, noDecision)
 				a.decide("cidr", "allow")
 			}
 		}
@@ -223,9 +244,9 @@ func (a *Authenticator) decide(method, result string) {
 	}
 }
 
-func (a *Authenticator) logError(msg string, err error) {
+func (a *Authenticator) logFailure(msg string, decision reason) {
 	if a.logger != nil {
-		a.logger.Warn(msg, "error", err)
+		a.logger.Warn(msg, "reason", reasonCodes[decision])
 	}
 }
 

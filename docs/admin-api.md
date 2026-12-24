@@ -682,6 +682,12 @@ separate `diagnose:disk` permission and does not need `config:write`.
   and accepts 5–60 in five-second increments. Only an optional expected
   `target` is accepted in addition to these fields. Triage requires neither
   access records nor a request ID and has no handoff or proposal.
+  For `question: "auth"`, supply a stable `route_id` and optionally an expected
+  `target`. This request accepts no HTTP simulation fields, request ID, pool
+  or user-selected window. The optional `auth` object is a bounded window of
+  installed CIDR, Basic, JWT/JWKS and forward-auth outcomes, including guarded
+  auth egress and retained forward-auth throttling when observed. See
+  [route auth Diagnose](auth.md#diagnose-route-authentication).
 - **Permissions:** `status:read` runs the simulation. Without
   `observability:read` the finding is `evidence.permission_denied` and still
   shows the simulation for a route finding. For traffic and WAF, a denied
@@ -692,6 +698,8 @@ separate `diagnose:disk` permission and does not need `config:write`.
   but neither `observability:read` nor `config:write`. `ask:use` grants nothing
   here. Triage requires `status:read` for scope and current pool pressure
   and `observability:read` to include traffic deltas or any ranking.
+  Route auth requires both grants before resolving the route. It reads no
+  access records and does not expose a handoff or proposal.
 - **Binding:** `target` must equal the live `serving_version`/`boot_id` (and
   `generation`, when given), or
   the finding is `target.mismatch` and no evidence is read. If `sent_under`

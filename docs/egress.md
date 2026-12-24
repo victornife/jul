@@ -150,6 +150,13 @@ Work already admitted under the previous generation may finish under the resourc
 it captured. Retiring a generation closes idle transports/workers exactly once;
 active exchanges are not destructively cancelled merely to apply a policy change.
 
+For a route with a stable ID, [route auth Diagnose](auth.md#diagnose-route-authentication)
+can identify a terminal guarded forward-auth refusal or an observed guarded
+JWKS refresh refusal as `egress_policy_denied` under the installed policy
+generation. It reports no dependency address or policy rules, and does not
+consult process-wide egress denial events to attribute the route. An allowed
+but unreachable dependency or an error response is separate evidence.
+
 ### Disabled-mode compatibility
 
 Disabling `[egress]` preserves the pre-hardening behavior instead of installing a

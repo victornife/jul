@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	"jul/internal/auth"
 	"jul/internal/backendtls"
 	"jul/internal/config"
 	"jul/internal/middleware"
@@ -41,6 +42,7 @@ type LoadedAccessFiles struct {
 	pluginDigestByName map[string]string
 	staticRoots        map[string][]os.FileInfo
 	handlerInputs      []LoadedHandlerInput
+	authEvidence       map[string]RouteAuthEvidence
 	poolsUnchanged     bool
 	egressChanged      bool
 	servingInputsKnown bool
@@ -240,8 +242,17 @@ func (h *loadedAccessHandler) AccessSinks() *middleware.AccessSinkSet {
 type LoadedServingInputs struct {
 	StaticRoots            map[string][]os.FileInfo
 	HandlerInputs          []LoadedHandlerInput
+	AuthEvidence           map[string]RouteAuthEvidence
 	UpstreamPoolsUnchanged bool
 	EgressChanged          bool
+}
+
+// RouteAuthEvidence references the installed route's decision owner and the
+// egress generation captured by its dependency clients.
+type RouteAuthEvidence struct {
+	Decisions        *auth.DecisionEvidence
+	EgressGeneration uint64
+	EgressEnforced   bool
 }
 
 // LoadedHandlerInput identifies a handler's resolved inputs, including the
@@ -304,6 +315,7 @@ func captureLoadedAccessFilesFromHandlers(effCfg *config.Config, handlers map[st
 				if lah.servingInputs != nil {
 					files.staticRoots = lah.servingInputs.StaticRoots
 					files.handlerInputs = lah.servingInputs.HandlerInputs
+					files.authEvidence = lah.servingInputs.AuthEvidence
 					files.poolsUnchanged = lah.servingInputs.UpstreamPoolsUnchanged
 					files.egressChanged = lah.servingInputs.EgressChanged
 					files.servingInputsKnown = true
@@ -329,6 +341,7 @@ func (f *LoadedAccessFiles) samePacingInputs(next *LoadedAccessFiles, cfg *confi
 	before.poolsUnchanged, after.poolsUnchanged = false, false
 	before.egressChanged, after.egressChanged = false, false
 	before.handlerInputs, after.handlerInputs = nil, nil
+	before.authEvidence, after.authEvidence = nil, nil
 	if !reflect.DeepEqual(before, after) || len(f.staticRoots) != len(next.staticRoots) ||
 		len(f.handlerInputs) != len(next.handlerInputs) {
 		return false

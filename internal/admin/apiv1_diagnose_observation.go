@@ -40,7 +40,8 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		}
 		return d, 0, nil
 	}
-	if diagnose.TargetMismatch(req.Target, d.Target) {
+	authScope := scope.Question == adminapi.DiagnosisQuestionAuth
+	if !authScope && diagnose.TargetMismatch(req.Target, d.Target) {
 		return unknown(adminapi.DiagnosisTargetMismatch, "The supplied target is not serving. No evidence was read.")
 	}
 	auth := s.requestAdminSnapshot(r)
@@ -52,6 +53,9 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		scope.Question != adminapi.DiagnosisQuestionTriage && scope.Question != adminapi.DiagnosisQuestionChange &&
 		!callerHas(r, rbac.ObservabilityRead) {
 		return unknown(adminapi.DiagnosisPermissionDenied, "Request evidence requires current status:read and observability:read permissions.")
+	}
+	if authScope && diagnose.TargetMismatch(req.Target, d.Target) {
+		return unknown(adminapi.DiagnosisTargetMismatch, "The supplied target is not serving. No evidence was read.")
 	}
 	if diagnose.TargetMismatch(req.SentUnder, d.Target) {
 		return unknown(adminapi.DiagnosisStaleGeneration, "The supplied reference belongs to a superseded serving target.")
@@ -83,7 +87,17 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	if !authorized() {
 		return unknown(adminapi.DiagnosisPermissionDenied, "Authorization changed during the read. No evidence is disclosed.")
 	}
+	if authScope && s.deps.TryPinServingPublication != nil {
+		release := s.deps.TryPinServingPublication()
+		if release == nil {
+			return unknown(adminapi.DiagnosisStaleGeneration, "A serving publication is in progress. Refresh the diagnosis.")
+		}
+		defer release()
+	}
 	end := s.liveSnapshot()
+	if authScope && !authorized() {
+		return unknown(adminapi.DiagnosisPermissionDenied, "Authorization changed during the read. No evidence is disclosed.")
+	}
 	if s.diagnosisTarget(end) != d.Target || end.ActivationID != live.ActivationID {
 		return unknown(adminapi.DiagnosisStaleGeneration, "The serving target changed while evidence was read.")
 	}

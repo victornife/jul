@@ -53,6 +53,45 @@ Within the middleware chain, auth runs **before rate limiting**, so a
 `key = "jwt:<claim>"` rate limit can key on a validated token claim (e.g.
 `jwt:sub` for per-user limits).
 
+## Diagnose route authentication
+
+Use a route's configured stable `route_id`, not its path or position:
+
+```bash
+jul diagnose --endpoint http://127.0.0.1:9090 --token-file ./reader.token \
+  --question auth --route-id catalog --json
+```
+
+Or choose **Why is this route rejecting authentication?** under
+**Operations → Diagnose**. The same finding is available from
+`POST /api/v1/diagnose` with `{"question":"auth","route_id":"catalog"}`.
+Use `status:read` and `observability:read`. This native question works in Lean
+and with access logs, route labels, tracing and the model provider off.
+Stable route IDs are required in both configuration authorities.
+
+The installed authenticator reports ordered CIDR and credential checks and,
+for JWT, an independent JWKS refresh stage. Check `credential_missing` or
+`credential_invalid` for a local credential decision, `dependency_refused`
+for a retained forward-auth 401/403 or login redirect, `dependency_throttled`
+for a retained forward-auth 429, and `dependency_response_error` for other
+unexpected dependency responses. The 429 describes throttling reported by
+the auth service, not a Jul rate limit. Diagnose does not expose `Retry-After`
+or count discarded retry responses.
+Transport, timeout, pool admission and guarded egress policy failures have
+separate reasons. No-eligible-backend evidence does not identify a circuit
+state. A failed JWKS refresh can coexist with `allowed_cached_key`; neither
+proves what happened to any specific exchange.
+
+The `auth` object reports the serving activation, actual window bounds, and
+up to 60 seconds of aggregate counts (six 10-second buckets). A quiet or
+expired window is distinct from an unavailable owner; a later check that
+was not reached is `not_observed`. A replacement authenticator starts a new
+window, even for the same route ID. Preflight, mTLS, admin OIDC, secret
+lifecycle, other outbound clients and routes without a stable ID are not
+covered. The finding never reads credentials, sends a dependency request,
+replays traffic, or authorizes a policy change. Use the read-only Security
+view and the auth service's own authorized tools to confirm next checks.
+
 ## Configuration reference
 
 ### `[servers.locations.auth]`

@@ -965,6 +965,18 @@ versioned response and the real embedded Console. Repeat with labels
 disabled and with a route without a stable ID. Exercise denied and
 superseded reads without creating application requests or apply records.
 
+## Route authentication and guarded egress
+
+`question: "auth"` resolves a unique, bound stable route ID under `status:read`
+and `observability:read`. Its process and activation fence is the verified
+serving target; its decision owner is the particular installed authenticator.
+An in-progress publication or superseded target returns no route evidence.
+`auth.decisions_observed`, `auth.quiet_window`, `auth.window_expired` and
+`auth.not_installed` distinguish the outcomes of that read. Missing owners use
+`evidence.observation_unavailable`; permission refusals resolve no route.
+The route-local window does not join requests or consult a shared egress tail.
+See [the operator contract](../auth.md#diagnose-route-authentication).
+
 ## Decision request for #62 / #113
 
 Select #792 for implementation with this exact scope. This supersedes the

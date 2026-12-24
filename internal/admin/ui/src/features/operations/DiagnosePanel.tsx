@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   ApiError,
   FORBIDDEN_EVENT,
@@ -252,6 +252,7 @@ function EvidenceLine({
 }
 
 function Finding({ d }: { readonly d: Diagnosis }) {
+  const { has } = usePermission();
   const cacheQuestion = d.scope.question === "cache";
   const poolQuestion = d.scope.question === "upstream";
   const reloadQuestion = d.scope.question === "reload";
@@ -297,6 +298,7 @@ function Finding({ d }: { readonly d: Diagnosis }) {
       {d.triage ? <TriageFinding d={d.triage} /> : null}
       {d.change ? <ChangeFinding d={d.change} /> : null}
       {d.lifecycle ? <LifecycleFinding d={d.lifecycle} /> : null}
+      {d.auth ? <AuthFinding route={d.scope.route_id ?? ""} d={d.auth} /> : null}
       {d.tls ? (
         <p>
           Listener {d.scope.listen}, SNI {d.scope.sni}: intent {d.tls.intent}; handshake{" "}
@@ -575,6 +577,9 @@ function Finding({ d }: { readonly d: Diagnosis }) {
             <li key={c.api}>
               {c.cli ? <code>{c.cli}</code> : null} <code>{c.api}</code> [{c.permission}]:{" "}
               {c.purpose}
+              {d.scope.question === "auth" && c.api === "GET /api/security" && has("status:read") ? (
+                <> <Link className="underline" to="/security">Open Security</Link></>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -586,6 +591,33 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         {d.provenance.provider}
       </p>
     </article>
+  );
+}
+
+function AuthFinding({ route, d }: { readonly route: string; readonly d: NonNullable<Diagnosis["auth"]> }) {
+  return (
+    <section aria-label="Route authentication evidence" className="space-y-2">
+      <p>
+        Route <code>{route}</code>{d.listener ? <> on <code>{d.listener}</code></> : null}; owner{" "}
+        <code>{d.owner}</code>; activation {d.activation_id}: {d.state}.
+      </p>
+      <p>
+        Window {d.window_start} to {d.window_end} (up to {d.retention_seconds}s retained).
+      </p>
+      {d.egress_policy ? (
+        <p>Egress policy: {d.egress_policy}{d.egress_generation ? ` (generation ${String(d.egress_generation)})` : ""}</p>
+      ) : null}
+      {d.checks.map((check) => (
+        <div key={check.stage} aria-label={check.stage}>
+          <strong>{check.stage}</strong>: {check.state === "not_observed" ? "not observed" : check.state}
+          <ul className="list-disc pl-5">
+            {check.outcomes.map((outcome) => (
+              <li key={outcome.reason}><code>{outcome.reason}</code>: {outcome.count}</li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </section>
   );
 }
 
@@ -1479,6 +1511,7 @@ export function DiagnosePanel() {
   const [triageRoute, setTriageRoute] = useState("");
   const [triageListen, setTriageListen] = useState("");
   const [triageWindow, setTriageWindow] = useState("10");
+  const [authRoute, setAuthRoute] = useState("");
   const [eventId, setEventId] = useState("");
   const [traceId, setTraceId] = useState("");
   const [wafRequestId, setWafRequestId] = useState("");
@@ -1577,10 +1610,11 @@ export function DiagnosePanel() {
   const backendTLSQuestion = question === "backend_tls";
   const triageQuestion = question === "triage";
   const changeQuestion = question === "change";
+  const authQuestion = question === "auth";
   const selectsPool = poolQuestion || (triageQuestion && triageScope === "pool");
-  const expectedTarget = reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || changeQuestion;
+  const expectedTarget = reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || changeQuestion || authQuestion;
   const needsRoute =
-    !reloadQuestion && !wafQuestion && !tlsQuestion && !backendTLSQuestion && !triageQuestion &&
+    !reloadQuestion && !wafQuestion && !tlsQuestion && !backendTLSQuestion && !triageQuestion && !authQuestion &&
     (!poolQuestion || Boolean(requestId.trim()));
   const invalidPool =
     selectsPool &&
@@ -1593,6 +1627,7 @@ export function DiagnosePanel() {
   const invalid =
     invalidPool ||
     invalidWAF ||
+    (authQuestion && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(authRoute.trim())) ||
     (backendTLSQuestion && (backendRouteId.trim() === "") === (backendPool.trim() === "")) ||
     (reloadQuestion && (applyId.trim() === "" || applyId.trim().length > 64)) ||
     (changeQuestion &&
@@ -1630,6 +1665,7 @@ export function DiagnosePanel() {
       ...(question !== "route" ? { question } : {}),
       ...(reloadQuestion || (changeQuestion && applyId.trim()) ? { apply_id: applyId.trim() } : {}),
       ...(expectedTarget && target ? { target } : {}),
+      ...(authQuestion ? { route_id: authRoute.trim() } : {}),
       ...(changeQuestion ? {
         route_id: changeRoute.trim(),
         change: {
@@ -1930,6 +1966,7 @@ export function DiagnosePanel() {
             [
               ["route", "Which route and upstream handled it?"],
               ["triage", "Which scope is affected without a request ID?"],
+              ["auth", "Why is this route rejecting authentication?"],
               ["lifecycle", "What happened in this exact request?"],
               ["cache", "Why did the cache bypass, store or reuse it?"],
               ["upstream", "Is this upstream pool eligible to serve?"],
@@ -2086,6 +2123,14 @@ export function DiagnosePanel() {
             <p className="col-span-2 text-xs text-jul-muted">
               Recover separately through History or the file owner. File-owned verification also
               requires the original boot ID. Diagnose does not issue the verification traffic.
+            </p>
+          </>
+        ) : authQuestion ? (
+          <>
+            {field("Stable authentication route ID", "auth-route", authRoute, setAuthRoute)}
+            <p className="col-span-2 text-xs text-jul-muted">
+              Reads recent authentication and guarded dependency decisions without a request ID.
+              Requires status:read and observability:read.
             </p>
           </>
         ) : tlsQuestion ? (

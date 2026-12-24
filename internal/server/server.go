@@ -384,6 +384,7 @@ type Server struct {
 type runtimeState struct {
 	PluginModules    map[string]string
 	handlerInputs    []LoadedHandlerInput
+	authEvidence     map[string]RouteAuthEvidence
 	EffectiveVersion string
 	// EffectiveConfig is the expanded effective config currently being served.
 	// Treat as read-only.
@@ -670,6 +671,8 @@ type LiveSnapshot struct {
 	// actually installed for a stable route in this snapshot.
 	BackendTLSMatches  func(routeID, fingerprint string, roots *x509.CertPool) bool
 	BackendTLSEvidence func(routeID string) *backendtls.TransportEvidence
+	// AuthEvidence resolves the installed decision owner by stable route ID.
+	AuthEvidence func(routeID string) RouteAuthEvidence
 	// GRPCDescriptorMatches identifies the descriptors loaded for a stable route.
 	GRPCDescriptorMatches func(routeID, digest string) bool
 
@@ -742,6 +745,7 @@ func (s *Server) LiveSnapshot() LiveSnapshot {
 			PluginModules:         copyPluginModuleDigests(rs.PluginModules),
 			BackendTLSMatches:     rs.backendTLSMatches,
 			BackendTLSEvidence:    rs.backendTLSEvidence,
+			AuthEvidence:          rs.routeAuthEvidence,
 			GRPCDescriptorMatches: rs.grpcDescriptorMatches,
 			EffectiveVersion:      rs.EffectiveVersion,
 			RawConfig:             rs.RawConfig,
@@ -781,6 +785,7 @@ func (s *Server) publishRuntimeStateDirect(gen uint64) {
 	s.storeRuntimeState(&runtimeState{
 		PluginModules:    s.loadedPluginModuleDigests(),
 		handlerInputs:    s.loadedHandlerInputs(),
+		authEvidence:     s.loadedAuthEvidence(),
 		EffectiveConfig:  s.cfg,
 		EffectiveVersion: s.versions.Config(s.cfg),
 		RawConfig:        s.rawCfg,
@@ -794,6 +799,17 @@ func (s *Server) loadedHandlerInputs() []LoadedHandlerInput {
 		return nil
 	}
 	return s.loadedAccessFiles.handlerInputs
+}
+
+func (s *Server) loadedAuthEvidence() map[string]RouteAuthEvidence {
+	if s.loadedAccessFiles == nil {
+		return nil
+	}
+	return s.loadedAccessFiles.authEvidence
+}
+
+func (rs *runtimeState) routeAuthEvidence(routeID string) RouteAuthEvidence {
+	return rs.authEvidence[routeID]
 }
 
 func (rs *runtimeState) backendTLSMatches(routeID, fingerprint string, roots *x509.CertPool) bool {

@@ -22,6 +22,7 @@ server_names = ["localhost"]
   # The CIDR gate is evaluated first; only clients inside 10.0.0.0/8 (but not the
   # quarantined 10.9.0.0/16) reach the password prompt.
   [[servers.locations]]
+  route_id = "admin"
   match = { type = "prefix", path = "/admin" }
   proxy_pass = "http://127.0.0.1:3000"
 
@@ -37,6 +38,7 @@ server_names = ["localhost"]
   # algorithm allow-list defaults to the asymmetric set (RS*/ES*/PS*); "none" is
   # always rejected. A jwt-keyed rate limit reuses the validated "sub" claim.
   [[servers.locations]]
+  route_id = "catalog"
   match = { type = "prefix", path = "/api" }
   proxy_pass = "http://127.0.0.1:3000"
 
@@ -56,6 +58,7 @@ server_names = ["localhost"]
   # A 2xx authorizes the request and the listed response headers are copied onto
   # the upstream request; any other status is relayed to the client.
   [[servers.locations]]
+  route_id = "secure"
   match = { type = "prefix", path = "/secure" }
   proxy_pass = "http://127.0.0.1:3000"
 

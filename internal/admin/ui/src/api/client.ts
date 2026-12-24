@@ -4944,20 +4944,7 @@ export function inspectCache(
   });
 }
 
-export type DiagnoseQuestion =
-  | "route"
-  | "cache"
-  | "upstream"
-  | "traffic"
-  | "waf"
-  | "reload"
-  | "disk"
-  | "tls"
-  | "backend_tls"
-  | "grpc"
-  | "triage"
-  | "lifecycle"
-  | "change";
+export type DiagnoseQuestion = NonNullable<Diagnosis["scope"]["question"]>;
 
 export function allowsDiagnosisHandoff(question?: DiagnoseQuestion): boolean {
   return question === undefined || question === "route" || question === "cache";
