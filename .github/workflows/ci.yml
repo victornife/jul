@@ -1012,7 +1012,7 @@ jobs:
   console-e2e-real-server:
     name: console e2e (real server)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       CONSOLE_UI: internal/admin/ui
     steps:
