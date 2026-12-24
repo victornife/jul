@@ -102,10 +102,17 @@ func TestDiagnoseDiscoveryScopeAndEvidence(t *testing.T) {
 		t.Fatalf("replacement inherited acceptance or a partial total: %+v", p)
 	}
 	health.Dynamic = false
+	health.Total = 2
+	health.Members[0].Circuit = upstream.StateAvailable
 	_, static, _ := diagnoseRequest(t, s, query, t.Context())
 	if p := static.Discovery; static.Code != adminapi.DiagnosisDiscoveryStatic || p == nil ||
-		p.Source != "upstream.serving_pool" || p.Worker != 0 || p.Provider != "static" || p.Membership.Source != "configured" {
+		p.Source != "upstream.serving_pool" || p.Worker != 0 || p.Provider != "static" ||
+		p.Membership == nil || p.Membership.Source != "configured" {
 		t.Fatalf("static pool claimed a worker: %+v", p)
+	}
+	if m := static.Discovery.Membership; m.Eligible == nil || *m.Eligible != 1 ||
+		m.OrdinaryEligible == nil || *m.OrdinaryEligible != 1 || m.ProbeEligible == nil || *m.ProbeEligible != 0 {
+		t.Fatalf("ordinary traffic eligibility was not reported separately: %+v", m)
 	}
 	scheme = "https"
 	_, secure, raw := diagnoseRequest(t, s, `{"question":"discovery","pool":"catalog","pool_scheme":"https"}`, t.Context())
@@ -117,5 +124,66 @@ func TestDiagnoseDiscoveryScopeAndEvidence(t *testing.T) {
 	_, d, raw := diagnoseRequest(t, s, query, t.Context())
 	if d.Code != adminapi.DiagnosisStaleGeneration || d.Discovery != nil || strings.Contains(raw, "/upstreams/catalog") {
 		t.Fatalf("superseded lookup leaked evidence or pool-specific handoff: %s", raw)
+	}
+}
+
+func TestDiagnoseDiscoveryUnavailableEvidence(t *testing.T) {
+	const query = `{"question":"discovery","pool":"catalog","pool_scheme":"https"}`
+	for _, tc := range []struct {
+		name   string
+		found  bool
+		health upstream.PoolHealth
+		code   string
+	}{
+		{name: "missing scheme", code: adminapi.DiagnosisObservationUnavailable},
+		{
+			name: "superseded membership", found: true,
+			health: upstream.PoolHealth{Superseded: true},
+			code:   adminapi.DiagnosisStaleGeneration,
+		},
+		{
+			name: "inconsistent total", found: true,
+			health: upstream.PoolHealth{Members: []upstream.MemberHealth{{Active: "healthy", Eligible: true}}},
+			code:   adminapi.DiagnosisLimitReached,
+		},
+		{
+			name: "dynamic pool without a worker", found: true,
+			health: upstream.PoolHealth{Dynamic: true, Total: 1, Members: []upstream.MemberHealth{{Active: "healthy", Eligible: true}}},
+			code:   adminapi.DiagnosisObservationUnavailable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := newDiagnoseFixture().deps()
+			live := deps.LiveSnapshot()
+			live.ActivationID = 4
+			deps.LiveSnapshot = func() server.LiveSnapshot { return live }
+			deps.DiscoveryHealth = func(_ uint64, key upstream.PoolSnapshotKey, _ int) (upstream.PoolHealth, bool, func() bool) {
+				if key != (upstream.PoolSnapshotKey{Name: "catalog", Scheme: "https"}) {
+					t.Fatalf("unexpected lookup: %+v", key)
+				}
+				return tc.health, tc.found, func() bool { return true }
+			}
+			s := newTestServer(t, config.AdminConfig{}, deps)
+			status, d, raw := diagnoseRequest(t, s, query, t.Context())
+			if status != http.StatusOK || d.Code != tc.code || d.Conclusion == adminapi.ConclusionObserved {
+				t.Fatalf("unexpected finding: HTTP %d %s", status, raw)
+			}
+			switch {
+			case !tc.found:
+				if d.Discovery == nil || d.Discovery.Membership != nil || strings.Contains(raw, "/upstreams/catalog") {
+					t.Fatalf("an unmatched scheme reported member evidence or a handoff: %s", raw)
+				}
+			case tc.health.Dynamic:
+				p := d.Discovery
+				if p == nil || p.Source != "upstream.serving_pool" || p.Worker != 0 || p.LatestOutcome != "" ||
+					p.Membership == nil || p.Membership.Source != "none" || p.Membership.Eligible == nil || *p.Membership.Eligible != 1 {
+					t.Fatalf("missing worker hid live membership or claimed a refresh: %s", raw)
+				}
+			default:
+				if d.Discovery != nil || strings.Contains(raw, "/upstreams/catalog") {
+					t.Fatalf("unusable sample disclosed membership or a handoff: %s", raw)
+				}
+			}
+		})
 	}
 }

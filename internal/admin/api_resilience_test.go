@@ -42,6 +42,19 @@ func TestResilienceUnknownPoolIs404(t *testing.T) {
 	}
 }
 
+func TestResilienceDoesNotFallBackToAnotherScheme(t *testing.T) {
+	s := resilienceServer(t, &config.Config{}, []PoolResilience{
+		{Name: "api", Scheme: "http", Backends: []BackendResilience{{Address: "127.0.0.1:80", State: "available"}}},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/upstreams/api/resilience?scheme=https", nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("a live HTTP pool must not satisfy an HTTPS query: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestResilienceReportsVerdictAndBackends(t *testing.T) {
 	pools := []PoolResilience{{
 		Name: "api",

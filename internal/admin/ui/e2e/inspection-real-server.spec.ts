@@ -400,20 +400,32 @@ history_dir = ${JSON.stringify(resolve(dir, "history"))}
     await globalCard.getByRole("button", { name: "Edit" }).press("Enter");
     const editor = page.getByRole("dialog", { name: "Edit global settings" });
     await editor.getByLabel(/Guest capacity budget/).fill("96m");
-    const previewRequest = page.waitForRequest((req) =>
-      req.url().includes("/api/config/patch/preview") && req.method() === "POST",
+    const previewResponse = page.waitForResponse((response) =>
+      response.url().includes("/api/config/patch/preview") && response.request().method() === "POST",
     );
     await editor.getByRole("button", { name: "Review changes" }).press("Enter");
-    const previewBody = (await previewRequest).postDataJSON() as { ops: unknown };
+    const reviewedPreview = await previewResponse;
+    expect(reviewedPreview.status(), await reviewedPreview.text()).toBe(200);
+    const previewBody = reviewedPreview.request().postDataJSON() as { ops: unknown };
     expect(previewBody.ops).toEqual([
       { op: "global_set", global: { inspection: { max_guest_capacity_bytes: "96m" } } },
     ]);
     await expect(page).toHaveURL(/\/config$/);
-    await page.getByRole("button", { name: "Apply live", exact: true }).press("Enter");
+    const applyButton = page.getByRole("button", { name: "Apply live", exact: true });
+    await expect(applyButton).toBeEnabled();
+    await applyButton.press("Enter");
     const applyDialog = page.getByRole("dialog", { name: "Apply live?" });
+    await expect(applyDialog).toBeVisible();
     const acknowledgment = applyDialog.getByRole("checkbox");
     if (await acknowledgment.count() > 0 && !(await acknowledgment.isChecked())) await acknowledgment.press("Space");
-    await applyDialog.getByRole("button", { name: "Apply live", exact: true }).press("Enter");
+    const confirm = applyDialog.getByRole("button", { name: "Apply live", exact: true });
+    await expect(confirm).toBeEnabled();
+    const applyResponse = page.waitForResponse((response) =>
+      response.url().includes("/api/config/patch/apply") && response.request().method() === "POST",
+    );
+    await confirm.press("Enter");
+    const applied = await applyResponse;
+    expect(applied.ok(), await applied.text()).toBe(true);
     await expect(applyDialog).not.toBeVisible();
     await expect.poll(async () => (await snapshot()).plugin_guest_capacity_limit_bytes).toBe(96 * 1024 * 1024);
     const updated = await snapshot();
