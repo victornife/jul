@@ -1082,6 +1082,7 @@ jobs:
           export JUL_SELECTIVE_LEAN_BIN="$RUNNER_TEMP/selective-lean"
           export JUL_GRPC_CONSOLE_BIN="$RUNNER_TEMP/selective-grpc-console"
           export JUL_MTLS_CONSOLE_BIN="$RUNNER_TEMP/selective-mtls-console"
+          export JUL_H3_CONSOLE_BIN="$JUL_MTLS_CONSOLE_BIN"
           export JUL_WAF_CONTEXT_CONSOLE_BIN="$RUNNER_TEMP/selective-waf-console"
           export JUL_WASM_CONSOLE_BIN="$RUNNER_TEMP/selective-wasm-console"
           export JUL_INSPECTION_CONSOLE_BIN="$RUNNER_TEMP/selective-inspection-console"

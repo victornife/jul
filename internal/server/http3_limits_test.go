@@ -9,9 +9,11 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -212,6 +214,41 @@ func TestHTTP3HonoursMaxConns(t *testing.T) {
 	bound.quicDegraded.Store(true)
 	if _, ok := bound.QUICAdmission(); ok || !bound.QUICAdmissionDegraded() {
 		t.Fatal("live QUIC degradation did not invalidate the listener sample")
+	}
+}
+
+func TestHTTP3AdmissionOperatorClient(t *testing.T) {
+	listen := os.Getenv("JUL_H3_ADMISSION_LISTEN")
+	if listen == "" {
+		t.Skip("used by the packaged listener admission fixture")
+	}
+	addr, err := netip.ParseAddrPort(listen)
+	if err != nil || !addr.Addr().IsLoopback() || addr.Port() == 0 {
+		t.Fatal("expected the fixture's loopback listener")
+	}
+	transport := &http3.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: certificatePool(t, os.Getenv("JUL_H3_ADMISSION_CERT")),
+	}}
+	defer func() { _ = transport.Close() }()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+addr.String()+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{
+		Transport: transport, Timeout: 25 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.ProtoMajor != 3 || res.StatusCode != http.StatusNoContent {
+		t.Fatalf("unexpected serving response: %s %d", res.Proto, res.StatusCode)
+	}
+	fmt.Println("fixture served HTTP/3 204")
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		t.Fatal(err)
 	}
 }
 

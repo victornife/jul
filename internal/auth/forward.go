@@ -165,6 +165,8 @@ func (f *forwardAuth) decide(ctx context.Context, r *http.Request) (forwardResul
 				} else if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
 					forwardLoginRedirect(resp.StatusCode, resp.Header.Get("Location")) {
 					cur.reason = forwardRefused
+				} else if resp.StatusCode == http.StatusTooManyRequests {
+					cur.reason = forwardThrottled
 				}
 				res = cur
 				return outClass, fb, nil

@@ -118,6 +118,8 @@ for (const authority of ["file_owned", "managed"] as const) {
           };
         } else if (path === "/response-error") {
           res.writeHead(500, { "X-Responder": "auth-service" }).end("auth error");
+        } else if (path === "/throttled") {
+          res.writeHead(429, { "X-Responder": "auth-service", "Retry-After": "17" }).end(fixtureMarker);
         } else if (req.headers.authorization !== `Bearer ${fixtureMarker}-allow`) {
           res.writeHead(403, { "X-Responder": "auth-service" }).end("auth refused");
         } else {
@@ -171,6 +173,7 @@ for (const authority of ["file_owned", "managed"] as const) {
         ["forward", forwardConf(authAddr)],
         ["neighbor", forwardConf(authAddr)],
         ["response-error", forwardConf(authAddr)],
+        ["throttled", forwardConf(authAddr)],
         ["offline", forwardConf(offline)],
         ["timeout", forwardConf(authAddr, "250ms")],
         ["admission", forwardConf("auth-admission-fixture")],
@@ -333,13 +336,14 @@ ${auth}`).join("\n")}
         return native;
       };
       const send = (id: string, authorization?: string, localAddress = "127.0.0.1") =>
-        new Promise<{ code: number | undefined; responder?: string | string[]; route?: string | string[] }>((ok, fail) => {
+        new Promise<{ code: number | undefined; responder?: string | string[]; route?: string | string[]; retryAfter?: string }>((ok, fail) => {
           const req = sendHTTP(`http://${listen}/${id}`, {
             localAddress, headers: authorization ? { Authorization: authorization } : {},
           }, (res) => {
             res.once("error", fail);
             res.resume().once("end", () => ok({
               code: res.statusCode, responder: res.headers["x-responder"], route: res.headers["x-fixture-route"],
+              retryAfter: res.headers["retry-after"],
             }));
           });
           req.once("error", fail).setTimeout(6000, () => req.destroy(new Error("route fixture timed out")));
@@ -361,6 +365,7 @@ ${auth}`).join("\n")}
       expect(await send("forward", allowed)).toMatchObject({ code: 200, route: "forward" });
       expect(await send("forward")).toMatchObject({ code: 403, responder: "auth-service" });
       expect(await send("response-error")).toMatchObject({ code: 500, responder: "auth-service" });
+      expect(await send("throttled")).toMatchObject({ code: 429, responder: "auth-service", retryAfter: "17" });
       expect(await send("offline")).toMatchObject({ code: 503, route: "offline" });
       expect(await send("timeout", allowed)).toMatchObject({ code: 503, route: "timeout" });
       const occupying = send("admission", allowed);
@@ -392,7 +397,8 @@ ${auth}`).join("\n")}
       expect(codes(multi, "basic")).toEqual({ credential_missing: 1 });
       expect((await parity("short-circuit")).auth?.checks[1]?.state).toBe("not_observed");
       expect(codes(await parity("forward"), "forward_auth")).toEqual({ allowed: 1, dependency_refused: 1 });
-      expect(codes(await read("response-error"), "forward_auth")).toEqual({ dependency_response_error: 1 });
+      expect(codes(await parity("response-error"), "forward_auth")).toEqual({ dependency_response_error: 1 });
+      expect(codes(await parity("throttled"), "forward_auth")).toEqual({ dependency_throttled: 1 });
       expect(codes(await parity("offline"), "forward_auth")).toEqual({ dependency_transport_failure: 1 });
       expect(codes(await read("timeout"), "forward_auth")).toEqual({ dependency_timeout: 1 });
       expect(codes(await read("admission"), "forward_auth")).toEqual({ allowed: 1, dependency_admission_refused: 1 });

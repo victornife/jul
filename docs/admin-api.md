@@ -686,7 +686,8 @@ separate `diagnose:disk` permission and does not need `config:write`.
   `target`. This request accepts no HTTP simulation fields, request ID, pool
   or user-selected window. The optional `auth` object is a bounded window of
   installed CIDR, Basic, JWT/JWKS and forward-auth outcomes, including guarded
-  auth egress when observed. See [route auth Diagnose](auth.md#diagnose-route-authentication).
+  auth egress and retained forward-auth throttling when observed. See
+  [route auth Diagnose](auth.md#diagnose-route-authentication).
   `question: "pressure"` accepts only an optional `target`; `question:
   "admission"` also requires the configured `listen` address. These questions
   require both `status:read` and `observability:read` before reading owners.

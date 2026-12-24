@@ -94,12 +94,13 @@ func TestForwardAuthDenialsNeverRetryOrTripBreakerUnderAllApplicationPolicies(t 
 }
 
 func TestForwardAuthApplicationFailureRetryCircuitAndFailClosed(t *testing.T) {
-	t.Run("503 fails over to healthy replica and trips failing replica", func(t *testing.T) {
+	failover := func(t *testing.T, status int, outcome string) {
+		t.Helper()
 		var badCalls, goodCalls, protectedCalls atomic.Int64
 		badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			badCalls.Add(1)
 			w.Header().Set("Retry-After", "0")
-			w.WriteHeader(http.StatusServiceUnavailable)
+			w.WriteHeader(status)
 		}))
 		defer badSrv.Close()
 
@@ -120,8 +121,8 @@ func TestForwardAuthApplicationFailureRetryCircuitAndFailClosed(t *testing.T) {
 			Resilience: &config.ResilienceConfig{
 				MaxFails:    1,
 				FailTimeout: config.Duration(time.Hour),
-				RetryOn:     []string{"http_503"},
-				CircuitOn:   []string{"http_503"},
+				RetryOn:     []string{outcome},
+				CircuitOn:   []string{outcome},
 			},
 		}, "http")
 		if err != nil {
@@ -134,7 +135,7 @@ func TestForwardAuthApplicationFailureRetryCircuitAndFailClosed(t *testing.T) {
 				URL:                 "http://authpool/verify",
 				AuthResponseHeaders: []string{"X-Auth-User"},
 			},
-		}, Options{ForwardPool: pool})
+		}, Options{ForwardPool: pool, Observe: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -155,7 +156,10 @@ func TestForwardAuthApplicationFailureRetryCircuitAndFailClosed(t *testing.T) {
 			t.Fatalf("replica calls = (%d, %d), want (1, 1)", badCalls.Load(), goodCalls.Load())
 		}
 		if pool.Backends()[0].Available() {
-			t.Fatal("bad auth replica did not trip after 503 with circuit_on=[http_503]")
+			t.Fatalf("bad auth replica did not trip with circuit_on=[%s]", outcome)
+		}
+		if got := a.Evidence().Read().Checks[0].Outcomes; len(got) != 1 || got[0] != (DecisionCount{Reason: "allowed", Count: 1}) {
+			t.Fatalf("discarded attempt entered the route window: %+v", got)
 		}
 
 		// Second request routes directly to the healthy replica without touching badSrv.
@@ -164,6 +168,12 @@ func TestForwardAuthApplicationFailureRetryCircuitAndFailClosed(t *testing.T) {
 		if rec2.Code != http.StatusOK || badCalls.Load() != 1 || goodCalls.Load() != 2 {
 			t.Fatalf("post-trip calls = (%d, %d) code=%d", badCalls.Load(), goodCalls.Load(), rec2.Code)
 		}
+	}
+	t.Run("503 fails over to healthy replica and trips failing replica", func(t *testing.T) {
+		failover(t, http.StatusServiceUnavailable, "http_503")
+	})
+	t.Run("429 fails over without recording throttling", func(t *testing.T) {
+		failover(t, http.StatusTooManyRequests, "http_429")
 	})
 
 	t.Run("exhausted 503 and abandoned-then-transport-failure both fail closed", func(t *testing.T) {

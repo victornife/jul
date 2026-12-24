@@ -72,8 +72,11 @@ Stable route IDs are required in both configuration authorities.
 The installed authenticator reports ordered CIDR and credential checks and,
 for JWT, an independent JWKS refresh stage. Check `credential_missing` or
 `credential_invalid` for a local credential decision, `dependency_refused`
-for a retained forward-auth 401/403 or login redirect, and
-`dependency_response_error` for an unexpected dependency response.
+for a retained forward-auth 401/403 or login redirect, `dependency_throttled`
+for a retained forward-auth 429, and `dependency_response_error` for other
+unexpected dependency responses. The 429 describes throttling reported by
+the auth service, not a Jul rate limit. Diagnose does not expose `Retry-After`
+or count discarded retry responses.
 Transport, timeout, pool admission and guarded egress policy failures have
 separate reasons. No-eligible-backend evidence does not identify a circuit
 state. A failed JWKS refresh can coexist with `allowed_cached_key`; neither

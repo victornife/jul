@@ -47,6 +47,7 @@ const (
 	dependencyFailed
 	jwksAccepted
 	jwksKeyUnavailable
+	forwardThrottled
 	reasonCount
 )
 
@@ -61,6 +62,7 @@ var reasonCodes = [reasonCount]string{
 	dependencyNoEligible: "dependency_no_eligible_backend", dependencyPolicy: "dependency_client_policy",
 	dependencyCancelled: "dependency_cancelled", dependencyFailed: "dependency_failure",
 	jwksAccepted: "refresh_accepted", jwksKeyUnavailable: "jwks_key_unavailable",
+	forwardThrottled: "dependency_throttled",
 }
 
 func dependencyFailure(err error) reason {
