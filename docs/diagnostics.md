@@ -7,6 +7,39 @@ Jul provides two local, operator-triggered diagnostic commands:
 
 Neither command mutates Jul configuration or live runtime state. `jul doctor` is read-only; `jul support-bundle` writes only the explicitly requested local archive. They do not upload data, create an installation identifier, start a server, rewrite configuration, change deployment permissions, repair files, or execute arbitrary commands.
 
+## Diagnose resource pressure
+
+Use a remote profile or endpoint to read the running Jul process:
+
+```bash
+jul diagnose --profile prod --question pressure --json
+jul diagnose --profile prod --question admission --listen 127.0.0.1:8080 --json
+```
+
+Both questions require `status:read` and `observability:read`. They need no
+request ID, access log, tracing, or model provider. In **Operations → Diagnose**
+choose the process headroom or listener admission question. **Open Overview**
+goes to the native read-only capacity screen.
+
+To try both questions locally, set an ephemeral `JUL_DIAGNOSE_PRESSURE_TOKEN`
+and start `jul serve -config testdata/diagnose-pressure.toml` from a Jul
+checkout. Use endpoint `http://127.0.0.1:9291` and the same token as `JUL_TOKEN`
+for the CLI. The example binds the serving listener on `127.0.0.1:8080`.
+
+Pressure reports process RSS in bytes where measured, with no RSS limit or
+host/container headroom claim. On Linux and macOS the process collector can
+provide open file descriptors and the process soft limit; at 80% or higher the
+sample reads `near_limit`. Windows may provide open handles but not a usable
+process limit. Missing counts and limits are independent; omitted is not zero.
+An installed inspection governor reports current logical bytes, evaluation
+slots and waits against its effective limits, and separate lifetime enforcement
+and observe-mode would-refuse counts. Current high occupancy does not prove
+that Jul refused a request or that a route caused the pressure.
+
+See [listener admission](ratelimit.md#diagnose-listener-admission) for the
+transport boundary. Run `jul doctor` locally to check deployment prerequisites;
+it is not an alternative source for the running process's capacity.
+
 ## `jul doctor`
 
 Run the default local and network-free checks:

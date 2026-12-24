@@ -657,6 +657,9 @@ type BoundListenerInfo struct {
 	tlsCheckAddr      netip.AddrPort
 	clientAuth        *clientAuthBundle
 	clientAuthHistory *clientAuthHistory
+	connLimiter       *dynamicConnLimiter
+	quic              h3Listener
+	quicDegraded      *atomic.Bool
 }
 
 // LiveSnapshot is a point-in-time, read-only view of the running server's
@@ -901,6 +904,9 @@ func copyListenerMapFromEntries(src map[string]*listenerEntry) map[string]BoundL
 			TLSEnabled:        e.provider != nil,
 			H3:                e.h3 != nil,
 			H3Degraded:        e.h3Degraded.Load(),
+			connLimiter:       e.connLimiter,
+			quic:              e.h3,
+			quicDegraded:      &e.h3Degraded,
 			AltSvcMode:        altSvcModeString(mode),
 			certProvider:      certificate,
 			tlsCheckAddr:      e.tlsCheckAddr,

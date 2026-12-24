@@ -223,6 +223,8 @@ type Diagnosis struct {
 	Change      *DiagnosisChange           `json:"change,omitempty"`
 	Lifecycle   *DiagnosisLifecycle        `json:"lifecycle,omitempty"`
 	Auth        *DiagnosisAuth             `json:"auth,omitempty"`
+	Pressure    *DiagnosisPressure         `json:"pressure,omitempty"`
+	Admission   *DiagnosisAdmission        `json:"admission,omitempty"`
 }
 
 // DiagnosisLifecycle describes the retained exchange, not the simulated route.

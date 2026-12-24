@@ -367,8 +367,9 @@ type Deps struct {
 	// Stats returns a point-in-time snapshot of runtime metrics for the console
 	// dashboard, polled by the /api/stats endpoint. Nil yields an
 	// "unavailable" snapshot so the console can render an empty state.
-	Stats      func() observability.StatsSnapshot
-	HTTPTriage func(uint64, time.Duration) observability.HTTPTriageWindow
+	Stats           func() observability.StatsSnapshot
+	ProcessCapacity func() observability.ProcessCapacity
+	HTTPTriage      func(uint64, time.Duration) observability.HTTPTriageWindow
 	// DownloadPacingSnapshot reports bounded process-wide pacing activity.
 	DownloadPacingSnapshot func() observability.DownloadPacingMetricsSnapshot
 	// UploadPacingSnapshot reports bounded process-wide upload pacing activity.

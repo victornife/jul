@@ -82,6 +82,14 @@ For route authentication without a request ID, use
 `jul diagnose --question auth --route-id ID --json` with your remote profile or
 endpoint and reader credential. See [Route authentication](auth.md#diagnose-route-authentication).
 
+## Diagnose process pressure and listener admission
+
+Run `jul diagnose --question pressure` for process measurements and inspection
+capacity or `jul diagnose --question admission --listen ADDRESS` for observed
+pre-HTTP connection waits. Both accept `--json` and an optional expected
+serving target; neither accepts a request ID or `--ask`. See
+[Diagnose resource pressure](diagnostics.md#diagnose-resource-pressure).
+
 ## Endpoint and profile resolution
 
 Precedence is:

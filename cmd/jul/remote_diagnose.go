@@ -44,7 +44,7 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, or auth")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, auth, pressure, or admission")
 	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream, backend_tls, or triage")
 	fs.StringVar(&f.routeID, "route-id", "", "stable route identifier for the tls, backend_tls, triage, change, and auth questions")
 	fs.IntVar(&f.windowSeconds, "window-seconds", 0, "triage sample window (5 to 60 seconds; default 10)")
@@ -97,6 +97,8 @@ func cmdRemoteDiagnose(args []string) int {
 	triageQuestion := question == adminapi.DiagnosisQuestionTriage
 	changeQuestion := question == adminapi.DiagnosisQuestionChange
 	authQuestion := question == adminapi.DiagnosisQuestionAuth
+	pressureQuestion := question == adminapi.DiagnosisQuestionPressure
+	admissionQuestion := question == adminapi.DiagnosisQuestionAdmission
 	if (changeQuestion || authQuestion) && strings.TrimSpace(f.routeID) == "" {
 		return renderUsageError(common.json, "diagnose", "--route-id is required for the "+question+" question")
 	}
@@ -114,6 +116,9 @@ func cmdRemoteDiagnose(args []string) int {
 	}
 	if tlsQuestion && strings.TrimSpace(f.listen) == "" {
 		return renderUsageError(common.json, "diagnose", "--listen is required for the tls question")
+	}
+	if admissionQuestion && strings.TrimSpace(f.listen) == "" {
+		return renderUsageError(common.json, "diagnose", "--listen is required for the admission question")
 	}
 	if f.tlsCheck && strings.TrimSpace(f.sni) == "" {
 		return renderUsageError(common.json, "diagnose", "--sni is required for --tls-check")
@@ -148,7 +153,8 @@ func cmdRemoteDiagnose(args []string) int {
 	if upstreamQuestion && strings.TrimSpace(f.pool) == "" {
 		return renderUsageError(common.json, "diagnose", "--pool is required for the upstream question")
 	}
-	standalone := reloadQuestion || wafQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || authQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
+	standalone := reloadQuestion || wafQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || authQuestion ||
+		pressureQuestion || admissionQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
 	if !standalone && (strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "") {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
@@ -209,7 +215,8 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
 	}
 	switch question {
-	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionBackendTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionLifecycle, adminapi.DiagnosisQuestionChange, adminapi.DiagnosisQuestionAuth:
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionBackendTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionLifecycle, adminapi.DiagnosisQuestionChange, adminapi.DiagnosisQuestionAuth,
+		adminapi.DiagnosisQuestionPressure, adminapi.DiagnosisQuestionAdmission:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -307,6 +314,7 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	if d.Triage != nil {
 		renderTriage(w, d.Triage)
 	}
+	renderPressureAdmission(w, d)
 	if a := d.Auth; a != nil {
 		fmt.Fprintf(w, "Auth route %s; listener %s; owner %s; activation %d: %s\n",
 			d.Scope.RouteID, emptyDash(a.Listener), a.Owner, a.ActivationID, a.State)
@@ -549,6 +557,8 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 		d.Scope.Question != adminapi.DiagnosisQuestionReload &&
 		d.Scope.Question != adminapi.DiagnosisQuestionTriage &&
 		d.Scope.Question != adminapi.DiagnosisQuestionAuth &&
+		d.Scope.Question != adminapi.DiagnosisQuestionPressure &&
+		d.Scope.Question != adminapi.DiagnosisQuestionAdmission &&
 		d.Scope.Question != adminapi.DiagnosisQuestionLifecycle &&
 		d.Scope.Question != adminapi.DiagnosisQuestionDisk {
 		fmt.Fprintf(w, "Upstream attribution:  %s\n", d.Attribution)

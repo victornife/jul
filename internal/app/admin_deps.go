@@ -39,13 +39,14 @@ type Subsystems struct {
 // the caller because they depend on local channels and closures.
 func BuildAdminDeps(productName, version string, src config.Source, subsystems Subsystems) admin.Deps {
 	deps := admin.Deps{
-		Product:    productName,
-		Version:    version,
-		ConfigPath: src.Name(),
-		Metrics:    subsystems.Metrics.Handler(),
-		Stats:      subsystems.Metrics.Snapshot,
-		HTTPTriage: subsystems.Metrics.HTTPTriage,
-		Cache:      AdminCache(subsystems.ResponseCache),
+		Product:         productName,
+		Version:         version,
+		ConfigPath:      src.Name(),
+		Metrics:         subsystems.Metrics.Handler(),
+		Stats:           subsystems.Metrics.Snapshot,
+		ProcessCapacity: subsystems.Metrics.ProcessCapacity,
+		HTTPTriage:      subsystems.Metrics.HTTPTriage,
+		Cache:           AdminCache(subsystems.ResponseCache),
 	}
 	if subsystems.Inspection != nil {
 		deps.InspectionSnapshot = subsystems.Inspection.Snapshot

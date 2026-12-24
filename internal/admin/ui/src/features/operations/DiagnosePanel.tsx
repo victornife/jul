@@ -26,6 +26,7 @@ import type {
   RouteCorrectionProposalInput,
 } from "@/api/routeCorrectionProposal.ts";
 import { usePermission } from "@/auth/usePermission.ts";
+import { AdmissionFinding, PressureFinding } from "./PressureFinding.tsx";
 import { useDiagnosisHandoff } from "@/features/operations/diagnosisHandoff.ts";
 import { setPendingDraft } from "@/lib/configDraftHandoff.ts";
 import { restoreRouteSelection } from "@/lib/routePatch.ts";
@@ -299,6 +300,8 @@ function Finding({ d }: { readonly d: Diagnosis }) {
       {d.change ? <ChangeFinding d={d.change} /> : null}
       {d.lifecycle ? <LifecycleFinding d={d.lifecycle} /> : null}
       {d.auth ? <AuthFinding route={d.scope.route_id ?? ""} d={d.auth} /> : null}
+      {d.pressure ? <PressureFinding d={d.pressure} /> : null}
+      {d.admission ? <AdmissionFinding listen={d.scope.listen ?? ""} d={d.admission} /> : null}
       {d.tls ? (
         <p>
           Listener {d.scope.listen}, SNI {d.scope.sni}: intent {d.tls.intent}; handshake{" "}
@@ -579,6 +582,9 @@ function Finding({ d }: { readonly d: Diagnosis }) {
               {c.purpose}
               {d.scope.question === "auth" && c.api === "GET /api/security" && has("status:read") ? (
                 <> <Link className="underline" to="/security">Open Security</Link></>
+              ) : null}
+              {c.api === "GET /api/runtime/overview" && has("status:read") ? (
+                <> <Link className="underline" to="/">Open Overview</Link></>
               ) : null}
             </li>
           ))}
@@ -1611,10 +1617,13 @@ export function DiagnosePanel() {
   const triageQuestion = question === "triage";
   const changeQuestion = question === "change";
   const authQuestion = question === "auth";
+  const admissionQuestion = question === "admission";
+  const pressureQuestion = question === "pressure";
   const selectsPool = poolQuestion || (triageQuestion && triageScope === "pool");
-  const expectedTarget = reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || changeQuestion || authQuestion;
+  const expectedTarget = reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || changeQuestion ||
+    authQuestion || admissionQuestion || pressureQuestion;
   const needsRoute =
-    !reloadQuestion && !wafQuestion && !tlsQuestion && !backendTLSQuestion && !triageQuestion && !authQuestion &&
+    !reloadQuestion && !wafQuestion && !tlsQuestion && !backendTLSQuestion && !triageQuestion && !authQuestion && !admissionQuestion && !pressureQuestion &&
     (!poolQuestion || Boolean(requestId.trim()));
   const invalidPool =
     selectsPool &&
@@ -1635,7 +1644,7 @@ export function DiagnosePanel() {
         [priorActivation, restoredActivation].some((v) => v.trim() &&
           (!/^[1-9][0-9]*$/.test(v.trim()) || !Number.isSafeInteger(Number(v)))))) ||
     (diskQuestion && !has("diagnose:disk")) ||
-    (tlsQuestion && listen.trim() === "") ||
+    ((tlsQuestion || admissionQuestion) && listen.trim() === "") ||
     (triageQuestion &&
       ((triageScope === "route" && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(triageRoute.trim())) ||
         (triageScope === "listener" && triageListen.trim() === ""))) ||
@@ -1680,6 +1689,7 @@ export function DiagnosePanel() {
         },
       } : {}),
       ...(tlsQuestion ? { listen: listen.trim(), sni: host.trim(), ...(tlsRouteId.trim() ? { route_id: tlsRouteId.trim() } : {}) } : {}),
+      ...(admissionQuestion ? { listen: listen.trim() } : {}),
       ...(tlsCheck ? { tls_check: true } : {}),
       ...(selectsPool ? { pool: pool.trim(), pool_scheme: poolScheme } : {}),
       ...(backendTLSQuestion
@@ -1967,6 +1977,8 @@ export function DiagnosePanel() {
               ["route", "Which route and upstream handled it?"],
               ["triage", "Which scope is affected without a request ID?"],
               ["auth", "Why is this route rejecting authentication?"],
+              ["pressure", "Is this Jul process running out of headroom?"],
+              ["admission", "Did the listener queue a connection before HTTP?"],
               ["lifecycle", "What happened in this exact request?"],
               ["cache", "Why did the cache bypass, store or reuse it?"],
               ["upstream", "Is this upstream pool eligible to serve?"],
@@ -2131,6 +2143,13 @@ export function DiagnosePanel() {
             <p className="col-span-2 text-xs text-jul-muted">
               Reads recent authentication and guarded dependency decisions without a request ID.
               Requires status:read and observability:read.
+            </p>
+          </>
+        ) : pressureQuestion || admissionQuestion ? (
+          <>
+            {admissionQuestion ? field("Configured listener address", "admission-listen", listen, setListen) : null}
+            <p className="col-span-2 text-xs text-jul-muted">
+              No HTTP request ID is needed. Requires status:read and observability:read.
             </p>
           </>
         ) : tlsQuestion ? (

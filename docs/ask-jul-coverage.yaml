@@ -471,8 +471,13 @@ families:
     level: qualified
     note: 'Native traffic-control owners via the completed-request tail; Lean
       CLI/API and Console: T1–T9 cover rate, quota, early admission and terminal
-      POST response/upload admission refusals. No pre-ID connection refusal,
-      successful pacing wait or later body-phase attribution.'
+      POST response/upload admission refusals. Separately, the listener
+      admission question proves TCP waits and recovery on HTTP/1.1 and HTTP/2
+      and QUIC waits and recovery with the http3 tag. The [CLI/API/Console
+      fixture](../internal/admin/ui/e2e/diagnose-admission-real-server.spec.ts)
+      exercises TCP and QUIC in both authorities. Neither cap reports pre-HTTP
+      refusals. No pre-ID refusal, successful pacing wait
+      or later body-phase attribution.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
     level: qualified
@@ -518,9 +523,12 @@ families:
       with access logging off. It distinguishes an empty window from missing
       telemetry and falls back when route labels are disabled. Exact request
       lifecycle needs retained observations of that exchange; missing evidence
-      does not prove a stage was skipped. This does not qualify trace, resource
-      pressure or general log analysis; use jul doctor and jul support-bundle
-      for local diagnostics.
+      does not prove a stage was skipped. The native pressure question samples
+      Linux RSS and soft descriptor headroom and separates live inspection
+      occupancy from enforce and observe-mode decisions in the [live
+      fixture](../internal/admin/ui/e2e/inspection-real-server.spec.ts).
+      Missing measurements and limits are explicit. No OOM, host/container
+      headroom, trace or general log analysis.
     evidence: reviews/2026-12-13-797-release1-ledger.md
   propose: {level: unavailable, note: Edit observability with jul plan and jul apply.}
   apply_verify: {level: unavailable, note: Use jul status after a native apply.}

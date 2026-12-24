@@ -685,6 +685,7 @@ exclude = ["Startup", "Soak & load-test interpretation"]
 [[documents]]
 source = "docs/diagnostics.md"
 prefix = "diagnostics"
+exclude = ["Diagnose resource pressure"]
 
 [documents.section_capabilities]
 "Console diagnostics guidance (#445)" = ["console"]
@@ -697,7 +698,7 @@ exclude = ["Configuration reference", "GA status"]
 [[documents]]
 source = "docs/remote-cli.md"
 prefix = "remote"
-exclude = ["Diagnose route authentication"]
+exclude = ["Diagnose route authentication", "Diagnose process pressure and listener admission"]
 
 [documents.section_capabilities]
 "WAF outcome events (`jul waf events`)" = ["waf"]

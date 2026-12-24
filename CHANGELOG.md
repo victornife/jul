@@ -15,6 +15,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Diagnose process and inspection resource pressure and pre-HTTP listener
+  connection waits [without a request ID](docs/diagnostics.md#diagnose-resource-pressure).
+
 - Diagnose recent route authentication decisions, JWKS refreshes and guarded
   auth egress denials without access logs or a request ID through
   [CLI, API and Console](docs/auth.md#diagnose-route-authentication).

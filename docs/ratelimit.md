@@ -286,6 +286,27 @@ Use cases:
 - Protect upstream capacity from being swamped by long-lived connections
 - Complement the rate limiter (which only counts requests, not open sockets)
 
+## Diagnose listener admission
+
+`jul diagnose --question admission --listen ADDRESS` reads the installed
+listener's native connection gates. It requires `status:read` and
+`observability:read`, not a request ID. TCP (including HTTP/1.1 and HTTP/2)
+waits before handing the socket to Jul's HTTP or TLS server. On a tagged and
+enabled HTTP/3 listener, an accepted QUIC connection can wait before HTTP/3
+serving. The gates report separate cap, active and waiting gauges and a
+saturating count of waits that began since the current cap was installed.
+Changing the cap starts a new count, not a new connection; an existing waiter
+may span a cap change. A listener replacement or process restart discards old
+gate evidence.
+
+These are **waits, not refusals**. Kernel backlog drops, accept and handshake
+failures, HTTP quotas and backend admission do not come from these gates. The
+question reports unavailable or uninstalled transport owners explicitly and
+does not name a route. Open Overview to compare the live listener gauges.
+TCP and QUIC queueing and recovery are qualified through the CLI, API and
+embedded Console. Neither native cap provides a pre-HTTP refusal event; an
+HTTP-layer 429 is not evidence that the transport cap refused a connection.
+
 ## Config reference
 
 ```toml

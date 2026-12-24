@@ -847,6 +847,12 @@ and `observability:read`, you can see the installed checks, recent results and
 the guarding egress generation, then open **Security** for its read-only
 posture view. See [Route authentication](auth.md#diagnose-route-authentication).
 
+With the same grants, choose **Is this Jul process running out of headroom?**
+for process and inspection measurements, or **Did the listener queue a
+connection before HTTP?** for separate TCP and QUIC gate evidence. Neither
+question takes a request ID. **Open Overview** links to the read-only capacity
+screen. See [resource pressure](diagnostics.md#diagnose-resource-pressure).
+
 For the bounded S1 finding `route.unexpected_selection`, the panel also offers
 **Review route correction**. It posts the selected finding to
 `POST /api/v1/diagnose/proposal`; review shows Jul's full native diff,

@@ -11,14 +11,31 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { test, expect, request } from "@playwright/test";
 import { OverviewSchema, RawConfigSchema } from "../src/api/client.ts";
+import { DiagnosisSchema, type Diagnosis } from "../src/api/diagnosis.ts";
 
 test.use({ extraHTTPHeaders: {} });
 
+function stablePressure(d: Diagnosis) {
+  const p = d.pressure?.process;
+  const i = d.pressure?.inspection;
+  return {
+    ...d,
+    freshness: { ...d.freshness, observed_at: "" },
+    provenance: { ...d.provenance, duration_ms: 0 },
+    pressure: {
+      process: p && { ...p, sampled_at: "", rss_bytes: undefined, open_descriptors: undefined, descriptor_headroom: undefined },
+      inspection: i && { ...i, sampled_at: "" },
+    },
+  };
+}
+
 test("packaged inspection and guest capacity agree across API, CLI and Overview", async ({ page }) => {
   test.setTimeout(180_000);
+  page.setDefaultTimeout(12_000);
   const root = resolve(import.meta.dirname, "../../../..");
   const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-inspection-e2e-"));
-  const binary = resolve(dir, "jul");
+  const packagedBinary = process.env.JUL_INSPECTION_CONSOLE_BIN;
+  const binary = packagedBinary ?? resolve(dir, "jul");
   const token = `jul-inspection-e2e-${randomUUID()}`;
   const env = { ...process.env, JUL_EFFECTIVE_VERSION_KEY_FILE: resolve(dir, "version.key") };
   const held: ServerResponse[] = [];
@@ -59,9 +76,11 @@ test("packaged inspection and guest capacity agree across API, CLI and Overview"
     ));
   };
   try {
-    execFileSync("go", ["build", "-tags", "console waf wasmplugins", "-o", binary, "./cmd/jul"], {
-      cwd: root, env, timeout: 120_000, stdio: "pipe",
-    });
+    if (!packagedBinary) {
+      execFileSync("go", ["build", "-tags", "console waf wasmplugins", "-o", binary, "./cmd/jul"], {
+        cwd: root, env, timeout: 120_000, stdio: "pipe",
+      });
+    }
     execFileSync(binary, ["version-key", "init"], { cwd: root, env, stdio: "pipe" });
     const configPath = resolve(dir, "jul.toml");
     await writeFile(configPath, `
@@ -94,6 +113,12 @@ max_header_bytes = "8k"
 match = { type = "prefix", path = "/" }
 proxy_pass = "http://127.0.0.1:${originAddress.port}"
 plugins = ["p"]
+[observability.access_log]
+enabled = false
+[observability.metrics]
+route_label = false
+[observability.tracing]
+enabled = false
 [admin]
 enabled = true
 listen = "127.0.0.1:${adminPort}"
@@ -211,7 +236,7 @@ history_dir = ${JSON.stringify(resolve(dir, "history"))}
     await page.goto(`${adminURL}/?inspection=1`);
     const tokenDialog = page.getByRole("dialog", { name: "Admin token required" });
     await tokenDialog.getByLabel("Token").fill(token);
-    await tokenDialog.getByRole("button", { name: "Save & retry" }).click();
+    await tokenDialog.getByRole("button", { name: "Save & retry" }).press("Enter");
     const card = page.getByRole("region", { name: "Inspection resources" });
     await expect(card.getByText(/Mode: enforce\..*Draining\./)).toBeVisible();
     await expect(card.getByText("16.0 MiB / 64.0 MiB")).toBeVisible();
@@ -224,6 +249,46 @@ history_dir = ${JSON.stringify(resolve(dir, "history"))}
     expect(refused.headers()["retry-after"]).toBe("1");
     expect((await refused.text()).trim()).toBe("inspection_overloaded");
     expect(originCalls).toBe(callsBefore);
+
+    const pressure = async (expectedMode: "enforce" | "observe") => {
+      const path = "/api/v1/diagnose";
+      const nativeResponse = await api.post(path, { data: { question: "pressure" } });
+      expect(nativeResponse.status(), await nativeResponse.text()).toBe(200);
+      const native = DiagnosisSchema.parse(await nativeResponse.json());
+      expect(native).toMatchObject({ code: "pressure.sampled", scope: { question: "pressure" }, provenance: { provider: "not_used" } });
+      expect(native.scope.request_id).toBeUndefined();
+      expect(native.pressure?.inspection?.mode).toBe(expectedMode);
+      if (process.platform === "linux") {
+        expect(native.pressure?.process?.rss_bytes).toBeGreaterThan(0);
+        expect(native.pressure?.process?.open_descriptors).toBeGreaterThan(0);
+        expect(native.pressure?.process?.descriptor_limit).toBeGreaterThan(0);
+        expect(native.pressure?.process?.descriptor_limit_source).toBe("process_soft_limit");
+        expect(native.pressure?.process?.descriptor_headroom).toBe(
+          (native.pressure?.process?.descriptor_limit ?? 0) - (native.pressure?.process?.open_descriptors ?? 0),
+        );
+      }
+      const cli = JSON.parse(execFileSync(binary, ["diagnose", "--question", "pressure", "--endpoint", adminURL, "--json"], {
+        cwd: root, env: { ...env, JUL_TOKEN: token }, timeout: 15_000, encoding: "utf8",
+      })) as { diagnosis: unknown };
+      expect(stablePressure(DiagnosisSchema.parse(cli.diagnosis))).toEqual(stablePressure(native));
+      await page.goto(`${adminURL}/operations/diagnose`);
+      await page.getByRole("radio", { name: "Is this Jul process running out of headroom?" }).press("Space");
+      const [result] = await Promise.all([
+        page.waitForResponse((res) => res.url().endsWith(path)),
+        page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter"),
+      ]);
+      expect(stablePressure(DiagnosisSchema.parse(await result.json()))).toEqual(stablePressure(native));
+      const finding = page.getByRole("article", { name: "Diagnosis finding" });
+      await expect(finding).toContainText("pressure.sampled");
+      await expect(finding.getByLabel("Next check")).toContainText(native.next_check.confirm);
+      await expect(finding.getByLabel("Inspection governor")).toContainText("bytes since boot: 1 refused");
+      await expect(finding.getByRole("link", { name: "Open Overview" })).toHaveAttribute("href", "/");
+      await page.goto(`${adminURL}/?inspection=1`);
+      return native.pressure?.inspection;
+    };
+    const saturated = await pressure("enforce");
+    expect(saturated?.used_accounted_bytes).toBe(used);
+    expect(saturated?.decisions_since_boot.find((event) => event.reason === "bytes")).toMatchObject({ refused: 1, would_refuse: 0 });
 
     const currentResponse = await api.get("/api/config");
     const current = RawConfigSchema.parse(await currentResponse.json());
@@ -293,7 +358,7 @@ history_dir = ${JSON.stringify(resolve(dir, "history"))}
     await expect(card.getByText(/Mode: observe\./)).toBeVisible();
 
     const summary = page.locator("summary").filter({ hasText: "Show inspection resources" });
-    await summary.click();
+    await summary.press("Enter");
     let missingResponses = 0;
     const omitInspection = async (route: import("@playwright/test").Route) => {
       const response = await route.fetch();
@@ -308,44 +373,47 @@ history_dir = ${JSON.stringify(resolve(dir, "history"))}
     try {
       await expect.poll(() => missingResponses).toBeGreaterThan(0);
       await expect(summary.getByText("Inspection status unavailable")).toBeVisible();
-      await summary.click();
+      await summary.press("Enter");
       await expect(card.getByText("Inspection status unavailable.")).toBeVisible();
       await expect(card.getByText(/Mode: observe\./)).toHaveCount(0);
     } finally {
       await page.unroute(overviewURL, omitInspection);
     }
+    const recovered = await pressure("observe");
+    expect(recovered?.used_accounted_bytes).toBe(0);
+    expect(recovered?.decisions_since_boot.find((event) => event.reason === "bytes")).toMatchObject({ refused: 1, would_refuse: 1 });
     await expect(card.getByText(/Mode: observe\./)).toBeVisible();
     await expect(summary.getByText("Inspection status unavailable")).toHaveCount(0);
 
     await page.route("**/TrafficControlsPanel-*.js", (route) => route.abort());
-    await card.getByRole("link", { name: "Configure inspection in Global settings" }).click();
+    await card.getByRole("link", { name: "Configure inspection in Global settings" }).press("Enter");
     await expect(page.getByRole("alert")).toContainText("This page could not be loaded");
     await expect(page.getByRole("button", { name: "Reload Console" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Overview", exact: true })).toBeVisible();
-    await page.getByRole("link", { name: "History", exact: true }).click();
+    await page.getByRole("link", { name: "History", exact: true }).press("Enter");
     await expect(page.getByRole("heading", { name: "Config History" })).toBeVisible();
 
     await page.unroute("**/TrafficControlsPanel-*.js");
     await page.goto(`${adminURL}/?inspection=1`);
-    await card.getByRole("link", { name: "Configure inspection in Global settings" }).click();
+    await card.getByRole("link", { name: "Configure inspection in Global settings" }).press("Enter");
     const globalCard = page.locator(".rounded-lg").filter({ hasText: "Global settings" }).first();
-    await globalCard.getByRole("button", { name: "Edit" }).click();
+    await globalCard.getByRole("button", { name: "Edit" }).press("Enter");
     const editor = page.getByRole("dialog", { name: "Edit global settings" });
     await editor.getByLabel(/Guest capacity budget/).fill("96m");
     const previewRequest = page.waitForRequest((req) =>
       req.url().includes("/api/config/patch/preview") && req.method() === "POST",
     );
-    await editor.getByRole("button", { name: "Review changes" }).click();
+    await editor.getByRole("button", { name: "Review changes" }).press("Enter");
     const previewBody = (await previewRequest).postDataJSON() as { ops: unknown };
     expect(previewBody.ops).toEqual([
       { op: "global_set", global: { inspection: { max_guest_capacity_bytes: "96m" } } },
     ]);
     await expect(page).toHaveURL(/\/config$/);
-    await page.getByRole("button", { name: "Apply live", exact: true }).click();
+    await page.getByRole("button", { name: "Apply live", exact: true }).press("Enter");
     const applyDialog = page.getByRole("dialog", { name: "Apply live?" });
     const acknowledgment = applyDialog.getByRole("checkbox");
-    if (await acknowledgment.count() > 0) await acknowledgment.check();
-    await applyDialog.getByRole("button", { name: "Apply live", exact: true }).click();
+    if (await acknowledgment.count() > 0 && !(await acknowledgment.isChecked())) await acknowledgment.press("Space");
+    await applyDialog.getByRole("button", { name: "Apply live", exact: true }).press("Enter");
     await expect(applyDialog).not.toBeVisible();
     await expect.poll(async () => (await snapshot()).plugin_guest_capacity_limit_bytes).toBe(96 * 1024 * 1024);
     const updated = await snapshot();

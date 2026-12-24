@@ -98,6 +98,11 @@ func TestServerConnectionCap(t *testing.T) {
 	if !waitForCount(&entered, 1) {
 		t.Fatal("handler for conn1 never started")
 	}
+	bound := waitForInitialGeneration(t, srv).Listeners[addr]
+	initial, ok := bound.TCPAdmission()
+	if !ok || initial.Active != 1 || initial.Limit != 1 || initial.Queued != 0 {
+		t.Fatalf("initial TCP gate: %+v, available=%t", initial, ok)
+	}
 
 	// Connection 2 connects (kernel backlog) but must not be served while the
 	// only slot is held, so a read blocks until our deadline.
@@ -115,6 +120,10 @@ func TestServerConnectionCap(t *testing.T) {
 	} else if ne, ok := err.(net.Error); !ok || !ne.Timeout() {
 		t.Fatalf("conn2 read error = %v, want timeout", err)
 	}
+	queued, ok := bound.TCPAdmission()
+	if !ok || queued.Waiting != 1 || queued.Queued != 1 || queued.Since != initial.Since {
+		t.Fatalf("queued TCP gate: %+v, available=%t", queued, ok)
+	}
 
 	// Free the slot: release conn1's handler and close conn1 so the limiter
 	// returns its token.
@@ -130,6 +139,20 @@ func TestServerConnectionCap(t *testing.T) {
 	}
 	if !strings.Contains(string(resp[:n]), "200") {
 		t.Fatalf("conn2 response did not indicate success: %q", string(resp[:n]))
+	}
+	recovered, ok := bound.TCPAdmission()
+	if !ok || recovered.Active != 1 || recovered.Waiting != 0 || recovered.Queued != 1 {
+		t.Fatalf("recovered TCP gate: %+v, available=%t", recovered, ok)
+	}
+	bound.connLimiter.SetLimit(1)
+	same, _ := bound.TCPAdmission()
+	if same.Queued != 1 || same.Since != queued.Since {
+		t.Fatalf("same cap reset history: %+v", same)
+	}
+	bound.connLimiter.SetLimit(0)
+	reset, ok := bound.TCPAdmission()
+	if !ok || reset.Limit != 0 || reset.Queued != 0 || !reset.Since.After(queued.Since) || reset.Active != 1 {
+		t.Fatalf("changed cap projection: %+v, available=%t", reset, ok)
 	}
 }
 

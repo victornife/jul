@@ -1,5 +1,8 @@
 # Observability
 
+For a read-only sample of process and inspection pressure without enabling
+traces or access logs, see [Diagnose resource pressure](diagnostics.md#diagnose-resource-pressure).
+
 Jul.IA exposes three layers of observability: **metrics** (Prometheus at
 `/metrics`), **tracing** (OpenTelemetry), and **logging** (structured text/JSON
 with pluggable access-log sinks). All three are served from the admin listener
