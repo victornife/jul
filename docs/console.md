@@ -853,6 +853,12 @@ connection before HTTP?** for separate TCP and QUIC gate evidence. Neither
 question takes a request ID. **Open Overview** links to the read-only capacity
 screen. See [resource pressure](diagnostics.md#diagnose-resource-pressure).
 
+Choose **Why is this upstream pool not refreshing?** and enter its configured
+pool name and scheme to see accepted membership, current eligibility and
+worker outcomes separately. Both read grants are required. There is no
+request ID or write action. **Open Overview** opens the separately authorized
+runtime status screen. See [Diagnose discovery](service-discovery.md#diagnose-discovery).
+
 For the bounded S1 finding `route.unexpected_selection`, the panel also offers
 **Review route correction**. It posts the selected finding to
 `POST /api/v1/diagnose/proposal`; review shows Jul's full native diff,

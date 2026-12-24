@@ -994,6 +994,18 @@ its own sampling time and cap period. These outcomes are not refusals or
 route/request attribution. Both questions require `status:read` and
 `observability:read` and revalidate the publication before disclosure.
 
+## Discovery worker and serving pool
+
+`question: "discovery"` requires `status:read` and `observability:read` before
+resolving the serving pool and validates the serving publication before return.
+The native worker owns its latest bounded result. Successful acceptance and
+membership publication share the worker epoch lock; the health read invalidates
+its sample if worker progress, membership or policy changes. A successful
+reader returns the coherent sample at that fence, not a promise that the worker
+will remain idle. Runtime member eligibility is independently sampled without
+reserving a slot or claiming evidence for a past request.
+See [the operator contract](../service-discovery.md#diagnose-discovery).
+
 ## Decision request for #62 / #113
 
 Select #792 for implementation with this exact scope. This supersedes the

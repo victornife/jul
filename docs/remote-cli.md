@@ -90,6 +90,13 @@ pre-HTTP connection waits. Both accept `--json` and an optional expected
 serving target; neither accepts a request ID or `--ask`. See
 [Diagnose resource pressure](diagnostics.md#diagnose-resource-pressure).
 
+## Diagnose a discovery pool
+
+Use `jul diagnose --question discovery --pool NAME --json` with
+`status:read` and `observability:read`. Add `--pool-scheme https` for the
+TLS pool of that name. No request selector or `--ask` is accepted.
+See [Service discovery](service-discovery.md#diagnose-discovery).
+
 ## Endpoint and profile resolution
 
 Precedence is:

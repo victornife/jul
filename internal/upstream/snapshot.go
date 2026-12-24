@@ -50,15 +50,32 @@ type PoolHealth struct {
 	ActiveRequests, MaxActiveRequests   int64
 	PendingRequests, MaxPendingRequests int64
 	TLSEvidence                         *backendtls.TransportEvidence
+	Discovery                           DiscoveryProgress
 }
 
 // ReadHealth reads only this published pool's membership, without reserving
 // capacity or half-open probe slots. The returned fence checks membership
 // again in constant time without retaining a lock across the read.
 func (s *PoolSnapshot) ReadHealth(limit int) (PoolHealth, func() bool) {
+	return s.readHealth(limit, false)
+}
+
+func (s *PoolSnapshot) ReadDiscoveryHealth(limit int) (PoolHealth, func() bool) {
+	return s.readHealth(limit, s.dynamic)
+}
+
+func (s *PoolSnapshot) readHealth(limit int, discovery bool) (PoolHealth, func() bool) {
 	p := s.pool
-	epoch := p.backends.Load()
 	members := s.backends
+	var progress DiscoveryProgress
+	var epoch *[]*Backend
+	if discovery {
+		p.discoveryMu.Lock()
+		epoch, progress = p.backends.Load(), p.discoveryProgress
+		p.discoveryMu.Unlock()
+	} else {
+		epoch = p.backends.Load()
+	}
 	if s.dynamic {
 		members = *epoch
 	}
@@ -69,6 +86,13 @@ func (s *PoolSnapshot) ReadHealth(limit int) (PoolHealth, func() bool) {
 		case <-p.Done():
 			return false
 		default:
+			if discovery {
+				p.discoveryMu.Lock()
+				defer p.discoveryMu.Unlock()
+				if p.discoveryProgress != progress {
+					return false
+				}
+			}
 			return p.backends.Load() == epoch && p.Policy() == policy && p.probeTLS.Load() == probeTLS
 		}
 	}
@@ -80,6 +104,7 @@ func (s *PoolSnapshot) ReadHealth(limit int) (PoolHealth, func() bool) {
 	out := PoolHealth{
 		Members: make([]MemberHealth, 0, min(len(members), max(0, limit))),
 		Total:   len(members), Dynamic: s.dynamic, Interval: time.Duration(p.probeInterval.Load()),
+		Discovery:      progress,
 		TLSEvidence:    probeTLS,
 		ActiveRequests: p.admission.Active(), MaxActiveRequests: policy.MaxActiveRequests(),
 		PendingRequests: p.admission.Pending(), MaxPendingRequests: int64(policy.MaxPendingRequests()),

@@ -11,6 +11,7 @@
 // with a file write instead of a restart:
 //
 //	ok 127.0.0.2,127.0.0.3   answer with these A records (TTL -ttl)
+//	empty                     answer NOERROR with no records
 //	servfail                  answer SERVFAIL
 //	nxdomain                  answer NXDOMAIN
 //	drop                      read the query and never answer (resolver timeout)
@@ -22,14 +23,17 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
 	"net"
 	"net/netip"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -41,27 +45,45 @@ func main() {
 	state := flag.String("state", "", "mode file (see package doc)")
 	queryLog := flag.String("log", "", "query log file")
 	ttl := flag.Uint("ttl", 5, "TTL of answers, seconds")
+	srvPort := flag.Uint("srv-port", 0, "also answer _jul._tcp.<name> SRV queries at this port")
 	flag.Parse()
+	if *srvPort > 65535 {
+		log.Fatal("invalid SRV port")
+	}
 
 	fqdn, err := dnsmessage.NewName(strings.TrimSuffix(*name, ".") + ".")
 	if err != nil {
+		log.Fatal(err)
+	}
+	srvName, err := dnsmessage.NewName("_jul._tcp." + fqdn.String())
+	if err != nil && *srvPort != 0 {
 		log.Fatal(err)
 	}
 	pc, err := net.ListenPacket("udp", *addr)
 	if err != nil {
 		log.Fatal(err)
 	}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer cancel()
+	go func() {
+		<-ctx.Done()
+		_ = pc.Close()
+	}()
 	var lf *os.File
 	if *queryLog != "" {
 		if lf, err = os.OpenFile(*queryLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
 			log.Fatal(err)
 		}
 	}
+	fmt.Println(pc.LocalAddr())
 	var mu sync.Mutex
 	buf := make([]byte, 1500)
 	for {
 		n, peer, err := pc.ReadFrom(buf)
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			log.Fatal(err)
 		}
 		var p dnsmessage.Parser
@@ -73,7 +95,16 @@ func main() {
 		if err != nil {
 			continue
 		}
+		name := strings.ToLower(q.Name.String())
+		base := strings.ToLower(fqdn.String())
+		isBase := name == base
+		isSRV := *srvPort > 0 && strings.EqualFold(name, srvName.String())
+		node, nodeErr := netip.ParseAddr(strings.ReplaceAll(strings.TrimSuffix(name, "."+base), "-", "."))
+		isNode := *srvPort > 0 && strings.HasSuffix(name, "."+base) && nodeErr == nil && node.Is4() && node.IsLoopback()
 		mode, ips := readState(*state)
+		if isNode {
+			mode = "node"
+		}
 		if lf != nil {
 			mu.Lock()
 			fmt.Fprintf(lf, "%d %s %s\n", time.Now().UnixMilli(), q.Type, mode)
@@ -86,18 +117,31 @@ func main() {
 			Header:    dnsmessage.Header{ID: hdr.ID, Response: true, Authoritative: true, RecursionDesired: hdr.RecursionDesired},
 			Questions: []dnsmessage.Question{q},
 		}
+		answer := func(typ dnsmessage.Type, body dnsmessage.ResourceBody) {
+			resp.Answers = append(resp.Answers, dnsmessage.Resource{
+				Header: dnsmessage.ResourceHeader{Name: q.Name, Type: typ, Class: dnsmessage.ClassINET, TTL: uint32(*ttl)},
+				Body:   body,
+			})
+		}
 		switch {
 		case mode == "servfail":
 			resp.RCode = dnsmessage.RCodeServerFailure
-		case mode == "nxdomain" || !strings.EqualFold(q.Name.String(), fqdn.String()):
+		case mode == "nxdomain" || !isBase && !isSRV && !isNode:
 			resp.RCode = dnsmessage.RCodeNameError
-		case q.Type == dnsmessage.TypeA:
+		case isBase && q.Type == dnsmessage.TypeA:
 			for _, ip := range ips {
-				resp.Answers = append(resp.Answers, dnsmessage.Resource{
-					Header: dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: uint32(*ttl)},
-					Body:   &dnsmessage.AResource{A: ip.As4()},
-				})
+				answer(dnsmessage.TypeA, &dnsmessage.AResource{A: ip.As4()})
 			}
+		case isSRV && q.Type == dnsmessage.TypeSRV:
+			for _, ip := range ips {
+				label := strings.ReplaceAll(ip.String(), ".", "-")
+				target, err := dnsmessage.NewName(label + "." + base)
+				if err == nil {
+					answer(dnsmessage.TypeSRV, &dnsmessage.SRVResource{Target: target, Port: uint16(*srvPort), Weight: 1})
+				}
+			}
+		case isNode && q.Type == dnsmessage.TypeA:
+			answer(dnsmessage.TypeA, &dnsmessage.AResource{A: node.As4()})
 		}
 		// AAAA and other types for the decoy get NOERROR with no answers.
 		out, err := resp.Pack()

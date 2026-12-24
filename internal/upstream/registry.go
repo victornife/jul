@@ -399,7 +399,7 @@ func (r *Registry) For(ctx context.Context, up config.UpstreamConfig, scheme str
 		targets, resolveErr := d.Resolve(resolveCtx)
 		cancel()
 		if resolveErr == nil && len(targets) > 0 {
-			pool.UpdateTargets(targets)
+			pool.seedDiscoveryTargets(targets)
 			servers := targetsToServers(targets)
 			// CandidateSnapshot builds from pending; for discovery-only
 			// upstreams the static seed is empty, so store the resolved
@@ -490,7 +490,7 @@ func (r *Registry) Commit() {
 		if e.reused && e.replaceDiscovery {
 			e.pool.StopDiscovery()
 			if len(e.pendingTargets) > 0 {
-				e.pool.UpdateTargets(e.pendingTargets)
+				e.pool.seedDiscoveryTargets(e.pendingTargets)
 			}
 		} else if e.reused && !e.discovery {
 			e.pool.UpdateBackends(e.pending)
@@ -703,10 +703,10 @@ func (r *Registry) Activate() {
 			}
 		}
 		if e.discovery && e.discoverer != nil {
-			e.pool.StartDiscovery(e.discoverer, e.discoCfg.Refresh.Std(), DiscoveryHooks{
+			e.pool.startDiscovery(e.discoverer, e.discoCfg.Refresh.Std(), DiscoveryHooks{
 				OnBackends: r.opts.OnBackends,
 				OnError:    r.opts.OnDiscoveryError,
-			}, r.opts.Logger)
+			}, r.opts.Logger, strings.ToLower(strings.TrimSpace(e.discoCfg.Type)), e.egressGen)
 		}
 		// Clear activation state now that it has been consumed.
 		e.needsHealth = false

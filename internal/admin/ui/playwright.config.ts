@@ -98,6 +98,12 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"] },
     },
     {
+      name: "discovery-real-server",
+      testMatch: ["e2e/diagnose-discovery-real-server.spec.ts"],
+      use: { ...devices["Desktop Chrome"] },
+      workers: 1,
+    },
+    {
       name: "websocket-real-server",
       testMatch: ["e2e/websocket-real-server.spec.ts"],
       use: { ...devices["Desktop Chrome"] },

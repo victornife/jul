@@ -1,0 +1,112 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package admin
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"jul/internal/adminapi"
+	"jul/internal/config"
+	"jul/internal/rbac"
+	"jul/internal/server"
+	"jul/internal/upstream"
+)
+
+func TestDiagnoseDiscoveryScopeAndEvidence(t *testing.T) {
+	f := newDiagnoseFixture()
+	deps := f.deps()
+	live := deps.LiveSnapshot()
+	live.ActivationID = 4
+	deps.LiveSnapshot = func() server.LiveSnapshot { return live }
+	const query = `{"question":"discovery","pool":"catalog"}`
+	readCount, fenceCount := 0, 0
+	stale := false
+	now := time.Now()
+	health := upstream.PoolHealth{Dynamic: true, Total: 2, Members: []upstream.MemberHealth{
+		{Active: "healthy", Eligible: true},
+		{Active: "unhealthy"},
+	}, Discovery: upstream.DiscoveryProgress{
+		Provider: "consul", Worker: 6, EgressGeneration: 3, MemberSource: "worker",
+		AcceptedAt: now.Add(-time.Minute), FinishedAt: now, Outcome: upstream.DiscoveryFailed,
+	}}
+	deps.DiscoveryHealth = func(generation uint64, key upstream.PoolSnapshotKey, limit int) (upstream.PoolHealth, bool, func() bool) {
+		readCount++
+		if generation != live.Generation || key.Name != "catalog" || key.Scheme != "http" || limit != maxDiagnosisPoolMembers {
+			t.Errorf("wrong lookup: %d %+v %d", generation, key, limit)
+		}
+		return health, true, func() bool {
+			fenceCount++
+			return !stale || fenceCount == 1
+		}
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	for _, body := range []string{
+		`{"question":"discovery"}`,
+		`{"question":"discovery","pool":"..","pool_scheme":"http"}`,
+		`{"question":"discovery","pool":"catalog","pool_scheme":"ftp"}`,
+		`{"question":"discovery","pool":"catalog","request_id":"not-a-pool"}`,
+		`{"question":"discovery","pool":"catalog","sent_under":{"boot_id":"expired"}}`,
+	} {
+		if code, _, raw := diagnoseRequest(t, s, body, t.Context()); code != http.StatusBadRequest {
+			t.Fatalf("invalid scope returned %d: %s", code, raw)
+		}
+	}
+	statusOnly := rbac.WithIdentity(t.Context(), rbac.Identity{
+		Principal: "status", Permissions: []rbac.Permission{rbac.StatusRead},
+	})
+	_, denied, _ := diagnoseRequest(t, s, query, statusOnly)
+	_, expired, _ := diagnoseRequest(t, s, `{"question":"discovery","pool":"catalog","target":{"boot_id":"expired"}}`, t.Context())
+	if denied.Code != adminapi.DiagnosisPermissionDenied || expired.Code != adminapi.DiagnosisTargetMismatch || readCount != 0 {
+		t.Fatalf("denied or expired lookup consulted pool: %+v; %+v; reads %d", denied, expired, readCount)
+	}
+
+	for _, tc := range []struct {
+		outcome   upstream.DiscoveryOutcome
+		recovered bool
+		code      string
+	}{
+		{upstream.DiscoveryFailed, false, adminapi.DiagnosisDiscoveryFailed},
+		{upstream.DiscoveryEmpty, false, adminapi.DiagnosisDiscoveryEmpty},
+		{upstream.DiscoveryDenied, false, adminapi.DiagnosisDiscoveryDenied},
+		{upstream.DiscoveryAccepted, false, adminapi.DiagnosisDiscoveryAccepted},
+		{upstream.DiscoveryAccepted, true, adminapi.DiagnosisDiscoveryRecovered},
+	} {
+		health.Discovery.Outcome = tc.outcome
+		if tc.recovered {
+			health.Discovery.RecoveredAt = now
+		}
+		status, d, raw := diagnoseRequest(t, s, query, t.Context())
+		if status != http.StatusOK || d.Code != tc.code || d.Discovery == nil ||
+			d.Discovery.Source != "upstream.discovery_worker" || d.Discovery.AcceptedAgeMS == nil ||
+			*d.Discovery.AcceptedAgeMS < 60000 || d.Discovery.EgressGeneration != 3 {
+			t.Fatalf("wrong worker finding: %s", raw)
+		}
+		if m := d.Discovery.Membership; m == nil || m.Eligible == nil || *m.Eligible != 1 ||
+			m.Retained != (tc.outcome != upstream.DiscoveryAccepted) || len(m.Sampled) != 2 || m.Sampled[1].Active != "unhealthy" {
+			t.Fatalf("wrong independent membership result: %s", raw)
+		}
+	}
+	health.Discovery = upstream.DiscoveryProgress{Provider: "consul", Worker: 7, Refreshing: true, MemberSource: "previous_worker"}
+	health.Total = 3
+	_, pending, _ := diagnoseRequest(t, s, query, t.Context())
+	if p := pending.Discovery; pending.Code != adminapi.DiagnosisDiscoveryPending || p == nil ||
+		!p.Refreshing || p.AcceptedAgeMS != nil || p.Membership.Source != "previous_worker" ||
+		!p.Membership.Retained || !p.Membership.Truncated || p.Membership.Eligible != nil {
+		t.Fatalf("replacement inherited acceptance or a partial total: %+v", p)
+	}
+	health.Dynamic = false
+	_, static, _ := diagnoseRequest(t, s, query, t.Context())
+	if p := static.Discovery; static.Code != adminapi.DiagnosisDiscoveryStatic || p == nil ||
+		p.Source != "upstream.serving_pool" || p.Worker != 0 || p.Provider != "static" || p.Membership.Source != "configured" {
+		t.Fatalf("static pool claimed a worker: %+v", p)
+	}
+	stale, fenceCount = true, 0
+	_, d, raw := diagnoseRequest(t, s, query, t.Context())
+	if d.Code != adminapi.DiagnosisStaleGeneration || d.Discovery != nil || strings.Contains(raw, "/upstreams/catalog") {
+		t.Fatalf("superseded lookup leaked evidence or pool-specific handoff: %s", raw)
+	}
+}

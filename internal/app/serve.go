@@ -624,6 +624,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	deps.LiveSnapshot = srv.LiveSnapshot
 	deps.TryPinServingPublication = srv.TryPinServingPublication
 	deps.PoolHealth = srv.ReadPoolHealth
+	deps.DiscoveryHealth = srv.ReadDiscoveryHealth
 
 	// Re-wire the reload trigger so admin apply sends a typed ReloadRequest
 	// carrying the exact preflight candidate. The candidate is part of the

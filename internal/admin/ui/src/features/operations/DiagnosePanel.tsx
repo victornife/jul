@@ -302,6 +302,7 @@ function Finding({ d }: { readonly d: Diagnosis }) {
       {d.auth ? <AuthFinding route={d.scope.route_id ?? ""} d={d.auth} /> : null}
       {d.pressure ? <PressureFinding d={d.pressure} /> : null}
       {d.admission ? <AdmissionFinding listen={d.scope.listen ?? ""} d={d.admission} /> : null}
+      {d.discovery ? <DiscoveryFinding finding={d} /> : null}
       {d.tls ? (
         <p>
           Listener {d.scope.listen}, SNI {d.scope.sni}: intent {d.tls.intent}; handshake{" "}
@@ -597,6 +598,41 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         {d.provenance.provider}
       </p>
     </article>
+  );
+}
+
+function DiscoveryFinding({ finding }: { readonly finding: Diagnosis }) {
+  const d = finding.discovery;
+  if (!d) return null;
+  return (
+    <section aria-label="Pool discovery evidence" className="space-y-2">
+      <p>Pool <code>{finding.scope.pool}</code> ({finding.scope.pool_scheme}); provider{" "}
+        <code>{d.provider ?? "unavailable"}</code>; activation {d.activation_id}.</p>
+      <p>Source <code>{d.source}</code>; sampled {d.sampled_at}. Consul:{" "}
+        {d.consul_compiled ? "compiled" : "not compiled"}; Kubernetes:{" "}
+        {d.kubernetes_compiled ? "compiled" : "not compiled"}.</p>
+      {d.worker === undefined ? null : (
+        <p>Worker {d.worker}; last result: <code>{d.latest_outcome ?? "pending"}</code>{" "}
+          {d.latest_finished_at}; refresh {d.refreshing ? "in flight" : "not in flight"}.
+          {d.egress_generation === undefined ? null : ` Egress generation ${String(d.egress_generation)}.`}</p>
+      )}
+      {d.accepted_at ? <p>Last accepted: {d.accepted_at} ({d.accepted_age_ms} ms ago);{" "}
+        membership {d.accepted_membership_changed ? "changed" : "unchanged"}.</p> : null}
+      {d.recovered_at ? <p>Recovered at {d.recovered_at}.</p> : null}
+      {d.membership ? (
+        <>
+          <p>Members: {d.membership.total} ({d.membership.source});{" "}
+            {d.membership.retained ? "retained" : "not retained"};{" "}
+            {d.membership.eligible === undefined ? "full eligibility unavailable (sample truncated)" : `${String(d.membership.eligible)} eligible`}.</p>
+          <ol className="list-decimal pl-5">
+            {d.membership.samples.map((m, i) => (
+              <li key={i}>Active health {m.active}; circuit {m.circuit};{" "}
+                {m.at_capacity ? "at capacity" : "capacity available"}; {m.eligible ? "eligible" : "not eligible"}.</li>
+            ))}
+          </ol>
+        </>
+      ) : null}
+    </section>
   );
 }
 
@@ -1619,11 +1655,13 @@ export function DiagnosePanel() {
   const authQuestion = question === "auth";
   const admissionQuestion = question === "admission";
   const pressureQuestion = question === "pressure";
-  const selectsPool = poolQuestion || (triageQuestion && triageScope === "pool");
+  const discoveryQuestion = question === "discovery";
+  const selectsPool = poolQuestion || discoveryQuestion || (triageQuestion && triageScope === "pool");
   const expectedTarget = reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || changeQuestion ||
-    authQuestion || admissionQuestion || pressureQuestion;
+    authQuestion || admissionQuestion || pressureQuestion || discoveryQuestion;
   const needsRoute =
-    !reloadQuestion && !wafQuestion && !tlsQuestion && !backendTLSQuestion && !triageQuestion && !authQuestion && !admissionQuestion && !pressureQuestion &&
+    !reloadQuestion && !wafQuestion && !tlsQuestion && !backendTLSQuestion && !triageQuestion && !authQuestion &&
+    !admissionQuestion && !pressureQuestion && !discoveryQuestion &&
     (!poolQuestion || Boolean(requestId.trim()));
   const invalidPool =
     selectsPool &&
@@ -1979,6 +2017,7 @@ export function DiagnosePanel() {
               ["auth", "Why is this route rejecting authentication?"],
               ["pressure", "Is this Jul process running out of headroom?"],
               ["admission", "Did the listener queue a connection before HTTP?"],
+              ["discovery", "Why is this upstream pool not refreshing?"],
               ["lifecycle", "What happened in this exact request?"],
               ["cache", "Why did the cache bypass, store or reuse it?"],
               ["upstream", "Is this upstream pool eligible to serve?"],
@@ -2175,6 +2214,11 @@ export function DiagnosePanel() {
               Enter one selector. Only a Jul-issued event ID can establish the transaction outcome.
             </p>
           </>
+        ) : discoveryQuestion ? (
+          <p className="col-span-2 text-xs text-jul-muted">
+            Reads the current discovery worker and pool health without calling the provider.
+            Requires status:read and observability:read.
+          </p>
         ) : !diskQuestion && !triageQuestion ? (
           field("Request ID (X-Request-ID)", "request-id", requestId, setRequestId)
         ) : null}

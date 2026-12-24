@@ -449,6 +449,46 @@ describe("diagnose panel", () => {
     expect(evidence.getByLabelText("quic", { exact: true }).textContent).not.toContain("0 queued");
   });
 
+  it("reports discovery retention and partial eligibility without a request handoff", async () => {
+    const d: Diagnosis = {
+      ...finding(),
+      code: "discovery.refresh_empty",
+      scope: { question: "discovery", pool: "catalog", pool_scheme: "https", method: "", host: "", path: "" },
+      evidence: [],
+      discovery: {
+        source: "upstream.discovery_worker", provider: "dns_srv", worker: 3,
+        activation_id: 7, sampled_at: "2026-12-13T19:00:07Z",
+        consul_compiled: false, kubernetes_compiled: true, refreshing: true, latest_outcome: "empty",
+        accepted_at: "2026-12-13T19:00:04Z", accepted_age_ms: 3000, accepted_membership_changed: false,
+        membership: {
+          source: "worker", retained: true, total: 17, truncated: true,
+          samples: [{ active: "unhealthy", circuit: "open", at_capacity: false, eligible: false }],
+        },
+      },
+    };
+    d.next_check = { confirm: "Compare worker outcome with health.", jul: [
+      { api: "GET /api/runtime/overview", permission: "status:read", purpose: "Review native runtime health." },
+    ] };
+    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      expect(requestBody(init)).toEqual({ question: "discovery", pool: "catalog", pool_scheme: "https" });
+      return Promise.resolve(json(d));
+    });
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByRole("radio", { name: "Why is this upstream pool not refreshing?" }));
+    const run = screen.getByRole<HTMLButtonElement>("button", { name: /^Diagnose$/ });
+    expect(run.disabled).toBe(true);
+    fireEvent.change(screen.getByRole("textbox", { name: /^Upstream pool$/ }), { target: { value: "catalog" } });
+    fireEvent.change(screen.getByLabelText("Pool scheme"), { target: { value: "https" } });
+    expect(screen.queryByLabelText("Request ID (X-Request-ID)")).toBeNull();
+    fireEvent.click(run);
+    const evidence = within(await screen.findByLabelText("Pool discovery evidence"));
+    expect(evidence.getByText(/17 \(worker\); retained; full eligibility unavailable/)).toBeTruthy();
+    expect(evidence.getByText(/Active health unhealthy; circuit open;.*not eligible/)).toBeTruthy();
+    expect(evidence.getByText(/membership unchanged/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open Overview" }).getAttribute("href")).toBe("/");
+    expect(screen.queryByRole("button", { name: /Review correction|Open Ask Jul/ })).toBeNull();
+  });
+
   it("renders the native recovery conclusion and clears it when the evidence changes", async () => {
     const recovered: Diagnosis = {
       ...finding(),

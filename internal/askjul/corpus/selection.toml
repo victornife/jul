@@ -698,7 +698,7 @@ exclude = ["Configuration reference", "GA status"]
 [[documents]]
 source = "docs/remote-cli.md"
 prefix = "remote"
-exclude = ["Diagnose route authentication", "Diagnose process pressure and listener admission"]
+exclude = ["Diagnose route authentication", "Diagnose process pressure and listener admission", "Diagnose a discovery pool"]
 
 [documents.section_capabilities]
 "WAF outcome events (`jul waf events`)" = ["waf"]

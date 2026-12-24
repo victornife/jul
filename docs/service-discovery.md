@@ -81,6 +81,9 @@ Discovery lives in an `[upstreams.discovery]` table on an upstream:
 | `consul` | table | — | Consul settings (see below) |
 | `kubernetes` | table | — | Kubernetes settings (see below) |
 
+See [Diagnose discovery](#diagnose-discovery) for read-only troubleshooting of
+a serving pool.
+
 ```toml
 [[upstreams]]
 name = "api"
@@ -262,6 +265,63 @@ Discovery pools take part in the normal atomic reload:
 - A **changed** block (any field) rebuilds the pool and restarts its refresher;
   the old pool is drained and closed.
 - Switching an upstream **to or from** discovery rebuilds it as well.
+
+## Diagnose discovery
+
+```bash
+jul diagnose --profile prod --question discovery --pool api --pool-scheme http --json
+```
+
+Or open **Operations → Diagnose → Why is this upstream pool not refreshing?**
+Use the configured pool name and backend transport (`http` by default,
+`https` for a TLS pool). Both surfaces and `POST /api/v1/diagnose` require
+`status:read` and `observability:read`. There is no request ID or access-log
+requirement. Diagnose reads the installed worker and pool; it does not contact
+DNS, relist EndpointSlices, query Consul, probe members, or change configuration.
+
+The result includes the serving activation, worker and provider, whether a
+refresh is in flight, and the latest completed outcome. The last accepted
+timestamp, age and membership-change flag refer to nonempty results committed
+by this worker. Member identity and weight determine whether an installed
+backend changed. An unchanged acceptance still refreshes the timestamp. Recovery
+is the latest successful transition from failure or no targets; a later failure
+clears it. Age alone is not a stale-membership verdict.
+
+| Result | Meaning |
+| --- | --- |
+| `discovery.pending` | No refresh completed in this worker. Configured seed, preflight membership or an older worker's membership may already be serving. |
+| `discovery.accepted` / `discovery.recovered` | The worker accepted targets. This does not establish current health or eligibility. |
+| `discovery.refresh_empty` | No targets returned. For DNS and SRV, the system resolver's not-found result does not distinguish NXDOMAIN from an empty answer. |
+| `discovery.refresh_failed` | The latest provider operation failed, for example with a DNS temporary failure or HTTP provider error. |
+| `discovery.egress_denied` | A guarded Consul or Kubernetes worker's own request was refused by its installed egress policy. |
+| `discovery.static` | No discovery worker is expected for the installed pool. |
+| `evidence.observation_unavailable` | There is no matching installed view or usable worker evidence. Build flags separately identify compiled Consul and Kubernetes support. |
+
+Empty and failed refreshes preserve existing members, if any. The result
+reports their origin and whether they were retained after either a failed/empty
+result or a worker replacement. The bounded,
+address-free eligibility sample separates active probe health, circuit state and
+per-member capacity. A truncated sample has no full eligibility count. It is
+not an account of which backend served a past exchange or a pool admission
+decision. No provider token, endpoint or member identity is reproduced.
+
+If the serving generation or worker changes during the read, rerun Diagnose.
+**Open Overview** is a separately authorized read-only runtime view; use the
+named upstream API from **Next check** for pool details. A Lean binary uses
+core DNS/SRV; it cannot install Consul/Kubernetes workers. A missing tagged
+provider does not create a synthetic worker. To try DNS locally, run
+`jul serve -config testdata/diagnose-discovery.toml` with a disposable
+`JUL_DIAGNOSE_DISCOVERY_TOKEN`; start a test origin on `127.0.0.1:9081`
+for a successful proxy exchange.
+
+Contributor fixture: rebuild the embedded Console with `make console-build`,
+then run `bash scripts/diagnose-discovery-fixture.sh`. Its serving test binary
+overlays only the Go resolver dial address for the two DNS cases. The real
+DNS/SRV protocol runs on disposable loopback sockets; no host resolver setting
+is changed. The independent CLI and Lean control use an ordinary build. The
+file-owned fixture replaces a worker without changing the pool name; the
+managed fixture checks a fresh boot. The native generation-fence test also
+holds an old worker's reply beyond replacement.
 
 ## Backend identity
 

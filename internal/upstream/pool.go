@@ -122,6 +122,7 @@ type Pool struct {
 	discoveryEpoch       atomic.Uint64
 	discoveryCancel      context.CancelFunc
 	discoveryLastSuccess atomic.Int64
+	discoveryProgress    DiscoveryProgress
 
 	// admission bounds the pool's in-flight logical work and owns the resolved
 	// resilience policy. It is created with the pool and never replaced, which is
@@ -537,12 +538,16 @@ func (p *Pool) UpdateBackends(servers []config.UpstreamServer) {
 // public server config, which has no place to put an identity and no reason to
 // grow one: a pod UID is not something an operator writes in a TOML file.
 func (p *Pool) UpdateTargets(targets []Target) {
+	p.updateTargets(targets)
+}
+
+func (p *Pool) updateTargets(targets []Target) bool {
 	cp := p.circuitParams()
 	next := make([]*Backend, 0, len(targets))
 	for _, t := range targets {
 		next = append(next, newBackendFor(t.Address, t.Weight, t.ID, p.scheme, cp))
 	}
-	p.replaceBackends(next)
+	return p.replaceBackends(next)
 }
 
 // reuseKey is what decides whether an incoming backend is the same backend as
@@ -564,11 +569,12 @@ func keyFor(b *Backend) reuseKey {
 	return reuseKey{id: b.id, network: b.Network, address: b.Address}
 }
 
-func (p *Pool) replaceBackends(next []*Backend) {
+func (p *Pool) replaceBackends(next []*Backend) bool {
 	p.updateMu.Lock()
 	defer p.updateMu.Unlock()
 
 	current := p.Backends()
+	changed := len(current) != len(next)
 	prev := make(map[reuseKey][]*Backend, len(current))
 	for _, b := range current {
 		key := keyFor(b)
@@ -579,9 +585,11 @@ func (p *Pool) replaceBackends(next []*Backend) {
 		k := keyFor(b)
 		matches := prev[k]
 		if len(matches) == 0 {
+			changed = true
 			continue
 		}
 		existing := matches[0]
+		changed = changed || existing.Weight() != b.Weight()
 		existing.setWeight(b.Weight())
 		next[i] = existing
 		prev[k] = matches[1:]
@@ -589,6 +597,7 @@ func (p *Pool) replaceBackends(next []*Backend) {
 	p.applyCircuitHook(next)
 	p.backends.Store(&next)
 	p.balancer.updateBackends(next)
+	return changed
 }
 
 // Close stops the pool's background goroutines. It is idempotent and safe to
@@ -619,10 +628,11 @@ func (p *Pool) StopDiscovery() {
 		p.discoveryCancel = nil
 	}
 	p.discoveryLastSuccess.Store(0)
+	p.resetDiscoveryProgress()
 	p.discoveryMu.Unlock()
 }
 
-func (p *Pool) beginDiscoveryGeneration() (context.Context, uint64) {
+func (p *Pool) beginDiscoveryGeneration(provider string, egressGeneration uint64) (context.Context, uint64) {
 	p.discoveryMu.Lock()
 	defer p.discoveryMu.Unlock()
 	if p.discoveryCancel != nil {
@@ -632,6 +642,13 @@ func (p *Pool) beginDiscoveryGeneration() (context.Context, uint64) {
 	p.discoveryCancel = cancel
 	epoch := p.discoveryEpoch.Add(1)
 	p.discoveryLastSuccess.Store(0)
+	p.resetDiscoveryProgress()
+	p.discoveryProgress.Worker = epoch
+	p.discoveryProgress.Provider = provider
+	p.discoveryProgress.EgressGeneration = egressGeneration
+	if p.discoveryProgress.MemberSource == "" && len(p.Backends()) != 0 {
+		p.discoveryProgress.MemberSource = "configured_seed"
+	}
 	return ctx, epoch
 }
 
@@ -654,7 +671,14 @@ func (p *Pool) applyDiscoveryTargets(epoch uint64, targets []Target, acceptedAt 
 	if p.discoveryEpoch.Load() != epoch {
 		return false
 	}
-	p.UpdateTargets(targets)
+	progress := &p.discoveryProgress
+	progress.Changed = p.updateTargets(targets)
+	if progress.Outcome != "" && progress.Outcome != DiscoveryAccepted {
+		progress.RecoveredAt = acceptedAt
+	}
+	progress.Outcome, progress.Refreshing = DiscoveryAccepted, false
+	progress.AcceptedAt, progress.FinishedAt = acceptedAt, acceptedAt
+	progress.MemberSource = "worker"
 	p.discoveryLastSuccess.Store(acceptedAt.UnixNano())
 	return true
 }

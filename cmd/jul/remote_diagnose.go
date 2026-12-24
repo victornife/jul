@@ -44,8 +44,8 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, auth, pressure, or admission")
-	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream, backend_tls, or triage")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, auth, pressure, admission, or discovery")
+	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream, backend_tls, triage, or discovery")
 	fs.StringVar(&f.routeID, "route-id", "", "stable route identifier for the tls, backend_tls, triage, change, and auth questions")
 	fs.IntVar(&f.windowSeconds, "window-seconds", 0, "triage sample window (5 to 60 seconds; default 10)")
 	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
@@ -99,6 +99,7 @@ func cmdRemoteDiagnose(args []string) int {
 	authQuestion := question == adminapi.DiagnosisQuestionAuth
 	pressureQuestion := question == adminapi.DiagnosisQuestionPressure
 	admissionQuestion := question == adminapi.DiagnosisQuestionAdmission
+	discoveryQuestion := question == adminapi.DiagnosisQuestionDiscovery
 	if (changeQuestion || authQuestion) && strings.TrimSpace(f.routeID) == "" {
 		return renderUsageError(common.json, "diagnose", "--route-id is required for the "+question+" question")
 	}
@@ -150,11 +151,11 @@ func cmdRemoteDiagnose(args []string) int {
 		strings.TrimSpace(f.eventID) != "" || strings.TrimSpace(f.traceID) != "") {
 		return renderUsageError(common.json, "diagnose", "the disk question accepts only a route request and an optional target")
 	}
-	if upstreamQuestion && strings.TrimSpace(f.pool) == "" {
-		return renderUsageError(common.json, "diagnose", "--pool is required for the upstream question")
+	if (upstreamQuestion || discoveryQuestion) && strings.TrimSpace(f.pool) == "" {
+		return renderUsageError(common.json, "diagnose", "--pool is required for the "+question+" question")
 	}
 	standalone := reloadQuestion || wafQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || authQuestion ||
-		pressureQuestion || admissionQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
+		pressureQuestion || admissionQuestion || discoveryQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
 	if !standalone && (strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "") {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
@@ -216,7 +217,7 @@ func cmdRemoteDiagnose(args []string) int {
 	}
 	switch question {
 	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionBackendTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionLifecycle, adminapi.DiagnosisQuestionChange, adminapi.DiagnosisQuestionAuth,
-		adminapi.DiagnosisQuestionPressure, adminapi.DiagnosisQuestionAdmission:
+		adminapi.DiagnosisQuestionPressure, adminapi.DiagnosisQuestionAdmission, adminapi.DiagnosisQuestionDiscovery:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -279,6 +280,7 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	if d.Scope.Question == adminapi.DiagnosisQuestionUpstream {
 		fmt.Fprintf(w, "Serving pool: %s (%s)\n", d.Scope.Pool, d.Scope.PoolScheme)
 	}
+	renderDiscoveryFinding(w, d)
 	if d.TLS != nil {
 		fmt.Fprintf(w, "Listener %s, SNI %s: intent %s; handshake %s\n", d.Scope.Listen, d.Scope.SNI, d.TLS.Intent, d.TLS.Handshake)
 		if d.TLS.Fingerprint != "" {
