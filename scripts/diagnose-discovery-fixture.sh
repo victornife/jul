@@ -8,7 +8,7 @@ dir="$(mktemp -d)"
 trap 'rm -f -- "$dir/jul" "$dir/jul-dns" "$dir/jul-lean" "$dir/dns" "$dir/overlay.json"; rmdir -- "$dir"' EXIT
 python3 -c 'import json, pathlib; print(json.dumps({"Replace": {
     str(pathlib.Path("cmd/jul/fixture_discovery_resolver.go").resolve()):
-    str(pathlib.Path("testdata/discovery-fixture/resolver_test.go").resolve())}}))' > "$dir/overlay.json"
+    str(pathlib.Path("testdata/discovery-fixture/resolver.go.in").resolve())}}))' > "$dir/overlay.json"
 coverage=()
 dns_coverage=()
 if [[ -n "${GOCOVERDIR:-}" ]]; then
