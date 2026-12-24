@@ -4,6 +4,11 @@
 package admin
 
 import (
+	"bufio"
+	"context"
+	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -11,10 +16,114 @@ import (
 	"jul/internal/adminapi"
 	"jul/internal/config"
 	"jul/internal/inspection"
+	"jul/internal/lifecycle"
 	"jul/internal/observability"
 	"jul/internal/rbac"
+	"jul/internal/redact"
 	"jul/internal/server"
+	"jul/internal/upstream"
 )
+
+func TestDiagnoseAdmissionReadsBoundTCPQueue(t *testing.T) {
+	addr := adminFreeAddr(t)
+	cfg := &config.Config{
+		Global:    config.GlobalConfig{ShutdownTimeout: config.Duration(time.Second)},
+		RateLimit: config.RateLimitConfig{Enabled: true, Key: "ip", Rate: 1000, Burst: 1000, MaxConns: 1},
+		Servers:   []config.ServerConfig{{Listen: addr}},
+	}
+	serving := server.New(cfg, cfg, lifecycle.ComputeFingerprint(cfg), slog.New(slog.DiscardHandler),
+		func(context.Context, *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
+			return map[string]http.Handler{addr: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})}, 1, func() (upstream.SnapshotMap, func()) { return nil, nil }, nil, nil
+		}, nil, nil)
+	ready := make(chan struct{})
+	serving.OnInitialGenerationReady = func() { close(ready) }
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- serving.Run(ctx, nil, redact.State{}) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("TCP listener did not publish")
+	}
+	deps := newDiagnoseFixture().deps()
+	deps.LiveSnapshot = serving.LiveSnapshot
+	deps.HTTP3Compiled = true
+	admin := newTestServer(t, config.AdminConfig{}, deps)
+	read := func() (adminapi.Diagnosis, adminapi.DiagnosisConnectionQueue) {
+		t.Helper()
+		status, d, raw := diagnoseRequest(t, admin, `{"question":"admission","listen":"`+addr+`"}`, t.Context())
+		if status != http.StatusOK || d.Admission == nil || len(d.Admission.Transports) != 2 ||
+			d.Scope.RouteID != "" || d.Scope.RequestID != "" || d.Provenance.EvidenceReads != 1 {
+			t.Fatalf("missing bound listener evidence: %s", raw)
+		}
+		tcp, quic := d.Admission.Transports[0], d.Admission.Transports[1]
+		if tcp.Queue == nil || tcp.State != "capped" || tcp.Queue.Limit != 1 ||
+			quic.State != "not_installed" || quic.Queue != nil {
+			t.Fatalf("wrong transport boundaries: %s", raw)
+		}
+		return d, *tcp.Queue
+	}
+	quiet, initial := read()
+	if quiet.Code != adminapi.DiagnosisAdmissionQuiet || initial.Queued != 0 || initial.WindowStart == "" {
+		t.Fatalf("the new cap did not start with a measured zero: %+v", quiet)
+	}
+	dial := func() net.Conn {
+		t.Helper()
+		conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	}
+	held := dial()
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, q := read(); q.Active == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("held connection did not occupy the cap")
+		}
+	}
+	waiting := dial()
+	if err := waiting.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(waiting, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+		d, q := read()
+		if d.Code == adminapi.DiagnosisAdmissionQueued {
+			if q.Waiting != 1 || q.Active != 1 || q.Queued != 1 || q.WindowStart != initial.WindowStart {
+				t.Fatalf("wrong queued observation: %+v", q)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("second socket never appeared in the pre-HTTP queue")
+		}
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(waiting), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("queued connection did not recover: %s", resp.Status)
+	}
+}
 
 func TestDiagnosePressureScopeAndPublication(t *testing.T) {
 	f := newDiagnoseFixture()
