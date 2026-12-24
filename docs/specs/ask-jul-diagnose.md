@@ -1,9 +1,10 @@
 # Ask Jul read-only route/upstream diagnosis (#792): design and acceptance
 
-**Status: Tranche 1 lab pilot and Tranche 2 upstream attribution implemented,
-pending review; exact reload Diagnose PR 1 has real CLI/API/Console evidence
-for live, no-change and superseded outcomes, with the broader lifecycle matrix
-still pending.** The
+**Status:** #792 is closed at the provider-off lab-pilot scope. The
+[coverage matrix](../ask-jul-coverage.md) and
+[source qualification ledger](../reviews/2026-12-13-797-release1-ledger.md#merged-source-qualification)
+record the later native Diagnose scenarios and their limits. This spec
+preserves the original pilot design and acceptance evidence. The
 [#62 GO](https://github.com/victornife/jul/issues/62#issuecomment-7679298203)
 selected the read-only, provider-off, disposable-fixture pilot in the
 [decision request](#decision-request-for-62--113) below, under the #113 slot.
@@ -13,7 +14,7 @@ the runtime evidence contract. Its scope was approved separately
 ([#62](https://github.com/victornife/jul/issues/62#issuecomment-7681445492),
 [#113](https://github.com/victornife/jul/issues/113#issuecomment-7681448397)),
 and [Upstream attribution](#upstream-attribution-tranche-2) records it.
-Deployment evidence remains gated by #797.
+Published-package qualification and release promotion remain gated by #797.
 
 Related: [Release 1 decision](ask-jul-release1.md),
 [Release 1 ledger](../reviews/2026-12-13-797-release1-ledger.md),

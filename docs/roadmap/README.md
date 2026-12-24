@@ -86,12 +86,15 @@ operator evidence; that evidence remains pending. The
 release-aware documentation help shared by CLI and Console, with no deployment
 context export, diagnosis, Watch or execution in this tranche.
 
-#788/#789 have an approved, bounded implementation slot recorded in #62 and
-#113. One combined draft implementation is underway; this does not authorize
-merge, provider promotion or independent-operator claims. Ordinary help,
-routing and direct configuration workflows remain provider-independent. The
-experiment does not redefine core completeness or activate the separate AI
-Gateway #162.
+The opt-in CLI and Console implementation and bounded native Diagnose
+scenarios have merged. The [coverage matrix](../ask-jul-coverage.md)
+records the exact scenarios; the
+[qualification ledger](../reviews/2026-12-13-797-release1-ledger.md)
+separates source evidence from published packages, real-provider answer
+quality, and independent operator benefit. Release 1 is not yet qualified.
+Watch and the managed-apply pilot retain their separate #62/#113 gates.
+Ordinary help, routing and direct configuration workflows remain
+provider-independent; this does not activate the separate AI Gateway #162.
 
 ## External administrator identity
 

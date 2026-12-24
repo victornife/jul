@@ -29,7 +29,7 @@
 # evaluation.toml records provider_answer_quality separately.
 
 version: 1
-updated: '2026-12-15'
+updated: '2026-12-24'
 owner: '@victornife'
 families:
 - id: routes
@@ -67,7 +67,7 @@ families:
       compares CLI, API and Console on one node with route labels on and off;
       covers five native HTTP failure owners, a healthy control and recovery,
       bounded scope fallback, denied traffic evidence and publication replacement.
-    evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
+    evidence: reviews/2026-12-13-797-release1-ledger.md
   propose:
     level: qualified
     note: S1 exact removal and SP3-R stable route target to a current eligible
@@ -109,7 +109,7 @@ families:
       or scheduled HTTPS probe evidence, without consulting access records.
       Explicit peer certificate-required and bad-certificate alerts remain
       distinct from generic alerts and do not reveal the peer trust policy.'
-    evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
+    evidence: reviews/2026-12-13-797-release1-ledger.md
   propose:
     level: qualified
     note: SP3-H covers an owner-confirmed HTTP readiness path for a bound
@@ -167,16 +167,19 @@ families:
     note: Both authorities exercise a correlated reuse refusal handing off one
       queryless URL to the native preview under independent inspect and purge grants.
       Missing evidence, duplicate request correlation and a route policy change
-      retaining its stable ID offer no handoff. An exact token cannot authorize a
-      broader host selector. Preview neither executes nor grants route ownership isolation.
-    evidence: ../examples/ask-jul-baseline/diagnose/README.md
+      retaining its stable ID cannot authorize the handoff or preview. An exact token
+      cannot authorize a broader host selector. This is a native preview handoff,
+      not a configuration proposal or route-ownership guarantee.
+    evidence: https://github.com/victornife/jul/pull/840
   apply_verify:
     level: partial
     note: Both authorities exercise independent native approval in Console,
       terminal purge, refill and an unaffected URL on the same node. The file-owned
-      lab also exercises native CLI preview and API execution. Invalidation is not a
-      config change or a reversible operation.
-    evidence: ../examples/ask-jul-baseline/diagnose/README.md
+      lab also exercises native CLI preview and API execution. A serving change
+      after preview invalidates the approval; a disk-backed regression verifies
+      a stale rejection leaves the response cached after restart. Invalidation is
+      not a configuration change or a reversible operation.
+    evidence: https://github.com/victornife/jul/pull/840
 
 - id: waf
   name: Web application firewall
@@ -209,7 +212,7 @@ families:
       superseded evidence, and verifies the native local evaluator reports the
       false positive and passes a separate control. The handoff is context only;
       the policy owner authors and promotes any change separately.
-    evidence: ../internal/admin/ui/e2e/diagnose-real-server.spec.ts
+    evidence: https://github.com/victornife/jul/pull/842
   apply_verify:
     level: deferred
     note: Native WAF promotion and asset verification remain the owners.
@@ -233,7 +236,7 @@ families:
       proxy-without-waf-with-wasm-lean, with-wasm-then-unused-plugins-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
-    level: partial
+    level: qualified
     note: >-
       Provider-off console/wasmplugins fixtures in managed and file-owned authority correlate a real
       guest exit to the installed digest, ABI and stable route in CLI, API and Console. The same clients
@@ -244,21 +247,20 @@ families:
       Tagged lifecycle tests separately verify rejected pin, compilation and activation candidates.
     evidence: https://github.com/victornife/jul/pull/843
   propose:
-    level: partial
+    level: qualified
     note: >-
       Managed History and native upload bind one prior pinned module to one route.
       The provider-off CLI and embedded Console review/export the same path-and-pin plan in both
       authorities when that History is retained. Without qualifying History, review is refused.
     evidence: https://github.com/victornife/jul/pull/843
   apply_verify:
-    level: partial
+    level: qualified
     note: >-
       The managed fixture separately acknowledges and publishes the native patch, reads its terminal
       receipt and installed digest, proves recovery of the target with an unchanged control,
       and separately restores the original pinned revision. The file-owned fixture refuses the admin
       write, then validates and publishes the exact reviewed candidate through the file owner,
       observes the installed digest and both routes, and restores the original source.
-      Hosted final-head coverage is not yet qualified.
     evidence: https://github.com/victornife/jul/pull/843
 
 - id: grpc
@@ -277,23 +279,24 @@ families:
     cases: [grpc-rest-lean, grpc-transcoding-limits-full, grpc-follow-up-full, grpc-switch-full, grpc-switch-lean]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
-    level: partial
+    level: qualified
     note: The provider-off grpc+console fixture compares CLI, API and Console for a
       completed unary exchange and exercises transcoder rejection, transport loss
-      and application status. A file-owned transport failure is the last observed
-      lifecycle stage with dispatch observed and no application status. The same
-      fixture checks Lean CLI/API absence and compares retained native passthrough
-      application status across CLI, API and Console under both authorities. Native
-      requests cannot propose a mapping.
+      and genuine backend application status. A unary wire OK without a response
+      message does not attribute grpc-go's local error to the backend or offer a
+      mapping review. A file-owned transport failure is the last observed lifecycle
+      stage with dispatch observed and no application status. The fixture checks
+      Lean CLI/API capability absence and retained native passthrough application
+      status under both authorities. Native requests cannot propose a mapping.
     evidence: ../internal/admin/ui/e2e/diagnose-grpc-real-server.spec.ts
   propose:
-    level: partial
+    level: qualified
     note: The provider-off grpc+console fixture compares CLI and Console review and
       export in both authorities and refuses a changed descriptor. Only one
       descriptor-pinned literal unary binding, with no existing override, is eligible.
     evidence: ../internal/admin/ui/e2e/diagnose-grpc-real-server.spec.ts
   apply_verify:
-    level: partial
+    level: qualified
     note: The disposable fixture verifies managed publication and History rollback,
       owner publication and restoration in file-owned mode, the actual resulting
       RPC and response, unchanged GET controls, and refusal of unrelated descriptor
@@ -324,7 +327,7 @@ families:
       admin-mtls-token-restart-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
-    level: partial
+    level: qualified
     note: >-
       The provider-off Lean CLI, native API and embedded Console fixture verifies
       absent ACME capability, static SNI selection, a missing listener, leaf
@@ -484,9 +487,9 @@ families:
   topics: ['otel-*', 'diagnostics-*', 'observability-*', config-observabilityaccess-log, config-observabilitymetrics,
     config-observabilitytracing, config-inspection-governor, deployment-resource-limits]
   surfaces:
-    cli: [jul doctor, jul support-bundle, jul diagnostics]
-    api: []
-    console: [Operations]
+    cli: [jul doctor, jul support-bundle, jul diagnostics, jul diagnose]
+    api: [/api/v1/diagnose]
+    console: [Operations, Operations → Diagnose]
   explain:
     level: qualified
     cases: [observability-route-metrics-lean, observability-route-metrics-full,
@@ -501,7 +504,16 @@ families:
       deployment-memory-fd-limits-lean, deployment-memory-fd-limits-full,
       deployment-resource-switch-lean]
     evidence: https://github.com/victornife/jul/issues/804
-  diagnose: {level: unavailable, note: Use jul doctor and jul support-bundle.}
+  diagnose:
+    level: partial
+    note: Native route triage uses bounded completed-traffic counters even
+      with access logging off. It distinguishes an empty window from missing
+      telemetry and falls back when route labels are disabled. Exact request
+      lifecycle needs retained observations of that exchange; missing evidence
+      does not prove a stage was skipped. This does not qualify trace, resource
+      pressure or general log analysis; use jul doctor and jul support-bundle
+      for local diagnostics.
+    evidence: reviews/2026-12-13-797-release1-ledger.md
   propose: {level: unavailable, note: Edit observability with jul plan and jul apply.}
   apply_verify: {level: unavailable, note: Use jul status after a native apply.}
 
@@ -524,25 +536,32 @@ families:
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: qualified
-    note: Exact managed-apply reload and configured-source-versus-serving diagnosis. Real CLI/API/Console checks cover delayed publication, no-change, rejection, degradation, competing receipts, restart staging and stale boots, read-grant loss, target switches, route and virtual-host identity, a managed diagnosis-bound History rollback through its exact terminal receipt and fresh serving observation, and file-owned divergence before owner publication plus recovery after publication without a managed rollback handoff. CLI tests bind the reviewed base and diagnosis target to preview and submission. The runnable walkthrough is examples/ask-jul-baseline/diagnose/README.md; implementation evidence is internal/admin/ui/e2e/diagnose-real-server.spec.ts.
-    evidence: ../examples/ask-jul-baseline/diagnose/README.md
+    note: >
+      Exact reload tracks one managed receipt or file-owner source, including
+      delayed publication, no-change, rejection, degradation, restart staging,
+      stale boots and competing receipts. Managed History rollback binds the
+      diagnosis target and reviewed base to native preview and submission.
+      File-owned divergence does not offer managed rollback. The separate change
+      question compares the actual preceding and current serving publications,
+      bounded to the same route or listener and authorized evidence. A source
+      write or unrelated traffic does not prove a serving change caused a failure.
+      Real CLI, API and Console fixtures cover both authorities.
+    evidence: reviews/2026-12-13-797-release1-ledger.md
   propose: {level: unavailable, note: Use jul plan.}
   apply_verify:
-    level: partial
+    level: qualified
     note: >
       Native rollback preview is exercised by the S1 fixture. The change question
-      separately verifies exact managed rollback and file-owner restore on the
-      intended activation, scoped traffic completed in the sampled window and
-      a distinct healthy control,
-      through the real CLI, API and embedded Console. A rejected candidate that
+      verifies exact managed rollback and file-owner restore on the intended
+      activation with fresh, upstream-attributed responses from the affected route
+      and a distinct healthy control, both completed in the sampled window.
+      The real CLI, API and embedded Console agree. A rejected candidate that
       restored the prior source is not a source-only deployment. A source-only
       restore, actual restart, incomplete postcondition or superseded receipt does
-      not verify recovery. A cache hit during an origin outage does not verify
-      upstream recovery. A listener staging rejection can skip an allocated
-      generation without replacing the prior serving publication. Both
-      authorities match the original repeated-slash path for preceding and
-      current traffic, including CLI/API/Console recovery verification. An unrelated
-      failure is not attributed to publication.
+      not verify recovery. A cache hit during an origin outage is insufficient.
+      A listener staging rejection can skip an allocated generation without
+      replacing the prior serving publication. Both authorities match the
+      original repeated-slash path for preceding and current traffic.
     evidence: ../examples/ask-jul-baseline/diagnose/verify-recover.md
 
 - id: admin-automation

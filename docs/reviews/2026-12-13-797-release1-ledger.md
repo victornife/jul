@@ -85,6 +85,92 @@ package evidence covers every criterion it can. The open gates are:
 None of them can close without a recorded authorization, a new packaged check
 or an owner decision accepting a narrower scope.
 
+## Merged source qualification
+
+**Updated 2026-12-24.** These results supersede the draft-state
+[#797 update](https://github.com/victornife/jul/issues/797#issuecomment-7979165348).
+They are source/CI evidence on disposable loopback fixtures, not signed release
+packages, deployment trials, real-provider answer scores, or a promotion
+decision. The earlier package records apply only to their listed revisions.
+Evidence owner: @victornife. Revalidate the affected scenario when its native
+evidence, authorization, build profile or handoff contract changes.
+
+The [coverage matrix](../ask-jul-coverage.md) credits Explain grounding for
+all 19 families after [#831](https://github.com/victornife/jul/pull/831), and
+lists the tested scope of each deeper stage separately. [#820](https://github.com/victornife/jul/pull/820)
+closed [#816](https://github.com/victornife/jul/issues/816#issuecomment-7780019351)
+for the native CLI/Console finding handoff and bounded follow-ups, not for
+real-provider answer quality.
+
+| PR and tested scope | Reviewed head | Merge on `main` | Measured Codecov patch |
+| --- | --- | --- | ---: |
+| [#836](https://github.com/victornife/jul/pull/836) exact reload receipt | `75f4f01c` | `09cd9445` | [91.30%](https://app.codecov.io/gh/victornife/jul/pull/836) |
+| [#837](https://github.com/victornife/jul/pull/837) reload rollback and file-owner evidence | `a90bea85` | `5e895973` | [92.12%](https://app.codecov.io/gh/victornife/jul/pull/837) |
+| [#838](https://github.com/victornife/jul/pull/838) upstream TLS | `10b20119` | `88451f80` | [100.00%](https://app.codecov.io/gh/victornife/jul/pull/838) |
+| [#839](https://github.com/victornife/jul/pull/839) client-facing TLS | `c85ce5cc` | `341ed8fa` | [93.70%](https://app.codecov.io/gh/victornife/jul/pull/839) |
+| [#840](https://github.com/victornife/jul/pull/840) native exact-URL purge | `a633954e` | `be58efaa` | [94.44%](https://app.codecov.io/gh/victornife/jul/pull/840) |
+| [#841](https://github.com/victornife/jul/pull/841) one unary gRPC mapping | `7d49a280` | `0bbac596` | [92.72%](https://app.codecov.io/gh/victornife/jul/pull/841) |
+| [#842](https://github.com/victornife/jul/pull/842) WAF evaluation context | `3b1e8624` | `41a463b8` | [94.82%](https://app.codecov.io/gh/victornife/jul/pull/842) |
+| [#843](https://github.com/victornife/jul/pull/843) pinned WASM revision and candidate rejection | `02449160` | `62dc9187` | [96.20%](https://app.codecov.io/gh/victornife/jul/pull/843) |
+| [#844](https://github.com/victornife/jul/pull/844) logs-off route triage | `d804e9e5` | `8feca0e8` | [97.65%](https://app.codecov.io/gh/victornife/jul/pull/844) |
+| [#845](https://github.com/victornife/jul/pull/845) inbound and upstream mTLS | `0ba97ebb` | `b06d8f7a` | [92.07%](https://app.codecov.io/gh/victornife/jul/pull/845) |
+| [#846](https://github.com/victornife/jul/pull/846) exact request lifecycle | `e2dec246` | `2ab85e63` | [95.56%](https://app.codecov.io/gh/victornife/jul/pull/846) |
+| [#847](https://github.com/victornife/jul/pull/847) change investigation and recovery | `01aee899` | `432966cd` | [93.41%](https://app.codecov.io/gh/victornife/jul/pull/847) |
+
+See [#786's #836–#843 CI dispositions](https://github.com/victornife/jul/issues/786#issuecomment-7979179400).
+For #838, the exact-head numeric status is **100.00%**; the older “coverage
+not affected” check is not the evidence. For the four later PRs:
+
+- [#844 CI](https://github.com/victornife/jul/actions/runs/51433348339):
+  all applicable jobs passed, including the
+  [packaged macOS retry](https://github.com/victornife/jul/actions/runs/51433348339/job/159017792090).
+- [#845 CI](https://github.com/victornife/jul/actions/runs/51460228960):
+  macOS Lean passed. [Full](https://github.com/victornife/jul/actions/runs/51460228960/job/159023436564),
+  [packaged Ask Jul](https://github.com/victornife/jul/actions/runs/51460228960/job/159023436098)
+  and [Unix HTTP](https://github.com/victornife/jul/actions/runs/51460229087/job/159052684491)
+  did not acquire runners.
+- [#846 CI](https://github.com/victornife/jul/actions/runs/51464068109):
+  macOS Full passed; [Lean](https://github.com/victornife/jul/actions/runs/51464068109/job/159036635105)
+  and [packaged Ask Jul](https://github.com/victornife/jul/actions/runs/51464068109/job/159036635140)
+  did not acquire runners.
+- [#847 CI](https://github.com/victornife/jul/actions/runs/51464306317):
+  the [Linux real-server retry](https://github.com/victornife/jul/actions/runs/51464306317/job/159064152801)
+  and [dependent coverage](https://github.com/victornife/jul/actions/runs/51464306317/job/159072240644)
+  passed on the same SHA after the first job reached its time limit.
+  macOS packaged Ask Jul passed; [Lean](https://github.com/victornife/jul/actions/runs/51464306317/job/159037330972),
+  [Full](https://github.com/victornife/jul/actions/runs/51464306317/job/159037330662),
+  [semantic no-op](https://github.com/victornife/jul/actions/runs/51464292453/job/159037215881)
+  and [Unix HTTP](https://github.com/victornife/jul/actions/runs/51464292609/job/159037216425)
+  did not acquire runners.
+
+The macOS exceptions above are verified cancellations before runner
+assignment, not test passes. #848 changed only the Linux job budget from 15
+to 20 minutes. At `7ea7931e`, the [main real-server job](https://github.com/victornife/jul/actions/runs/51491677811/job/159128800837)
+passed in 15m45s and the [coverage gate](https://github.com/victornife/jul/actions/runs/51491677811/job/159137803776)
+passed with native coverage and Codecov upload. The tests and thresholds did
+not change.
+
+### Integrated operator walkthrough
+
+On Linux arm64 at `d4e6ba23`, 13 real CLI/API/Console fixture cases passed in
+5.1 minutes with instrumented Lean plus Console, gRPC, HTTP/3, WASM and WAF
+profiles. The final recovery head added tests without changing this serving
+or browser source. See the [reproducible fixture](../../examples/ask-jul-baseline/diagnose/README.md),
+[guide commands](../ask-jul.md#diagnose-a-request), and
+[verification and recovery runbook](../../examples/ask-jul-baseline/diagnose/verify-recover.md).
+
+| Entry point | Exercised result and limit |
+| --- | --- |
+| `jul diagnose --question triage` | Logs off, route labels on and off: distinguishes local refusal, no eligible backend, dial failure, timeout and relayed backend 5xx; includes a healthy control and recovery window. If route evidence is unavailable, falls back to an authorized scope instead of guessing. |
+| `jul diagnose --question tls` / `--question backend_tls` | Disposable test CAs, both authorities: the inbound 403 on a reused connection reflects the current SAN policy, not the prior handshake. Explicit outbound certificate alerts remain distinct from generic peer alerts; Jul cannot report the peer's private trust decision. |
+| `jul diagnose --question lifecycle` | Joins retained cache decisions after the ring wraps, keeps failed dispatch visible when stale cache serves the response, and reports typed WASM and gRPC outcomes without inventing a responder. The blank native cache shortcut copies no query and issues no preview or purge; the guided exact-URL path remains separate. |
+| `jul diagnose --question change` | In both authorities the original repeated-slash path matches prior and current observations, even when a rejected candidate skipped a generation number. The exact rollback or file-owner restore needs fresh upstream responses from both the affected route and a distinct control in the sampled window. A cached 200, an unrelated failure, a later activation or a receipt alone is insufficient. |
+
+The source tranche does not select or qualify a signed package, approve
+production data, release conversational Ask Jul, or activate Watch (#795)
+or the managed-apply pilot (#796). [#797](https://github.com/victornife/jul/issues/797)
+stays open for the release evidence and decisions above.
+
 ## Prepared provider run
 
 Do not run this until a maintainer comment on #789 or #62 names the endpoint
