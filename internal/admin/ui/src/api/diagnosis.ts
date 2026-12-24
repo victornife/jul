@@ -347,6 +347,49 @@ const DiagnosisAuthSchema = z.object({
   })),
 });
 
+const DiagnosisPressureSchema = z.object({
+  process: z.object({
+    source: z.string(),
+    sampled_at: z.string(),
+    rss_bytes: z.number().optional(),
+    descriptor_kind: z.string(),
+    open_descriptors: z.number().optional(),
+    descriptor_limit: z.number().optional(),
+    descriptor_headroom: z.number().optional(),
+    descriptor_state: z.string(),
+    descriptor_limit_source: z.string(),
+  }).optional(),
+  inspection: z.object({
+    source: z.string(),
+    sampled_at: z.string(),
+    limits_version: z.number(),
+    mode: z.string(),
+    max_accounted_bytes: z.number(),
+    used_accounted_bytes: z.number(),
+    max_evaluations: z.number(),
+    active_evaluations: z.number(),
+    queued_evaluations: z.number(),
+    decisions_since_boot: z.array(z.object({ reason: z.string(), refused: z.number(), would_refuse: z.number() })),
+  }).optional(),
+});
+
+const DiagnosisAdmissionSchema = z.object({
+  activation_id: z.number(),
+  transports: z.array(z.object({
+    transport: z.enum(["tcp", "quic"]),
+    source: z.string(),
+    state: z.string(),
+    queue: z.object({
+      limit: z.number(),
+      active: z.number(),
+      waiting: z.number(),
+      queued: z.number(),
+      window_start: z.string(),
+      sampled_at: z.string(),
+    }).optional(),
+  })),
+});
+
 export const DiagnosisSchema = z.object({
   schema: z.literal("jul.diagnosis.v1"),
   code: z.string(),
@@ -361,7 +404,7 @@ export const DiagnosisSchema = z.object({
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
     question: z
-      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle", "change", "auth"])
+      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle", "change", "auth", "pressure", "admission"])
       .optional(),
     sni: z.string().optional(),
     tls_check: z.boolean().optional(),
@@ -382,6 +425,8 @@ export const DiagnosisSchema = z.object({
   triage: DiagnosisTriageSchema.optional(),
   change: DiagnosisChangeSchema.optional(),
   auth: DiagnosisAuthSchema.optional(),
+  pressure: DiagnosisPressureSchema.optional(),
+  admission: DiagnosisAdmissionSchema.optional(),
   lifecycle: z
     .object({
       route_id: z.string().optional(),

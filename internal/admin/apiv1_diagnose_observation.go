@@ -40,8 +40,9 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		}
 		return d, 0, nil
 	}
-	authScope := scope.Question == adminapi.DiagnosisQuestionAuth
-	if !authScope && diagnose.TargetMismatch(req.Target, d.Target) {
+	snapshotScope := scope.Question == adminapi.DiagnosisQuestionAuth || scope.Question == adminapi.DiagnosisQuestionPressure ||
+		scope.Question == adminapi.DiagnosisQuestionAdmission
+	if !snapshotScope && diagnose.TargetMismatch(req.Target, d.Target) {
 		return unknown(adminapi.DiagnosisTargetMismatch, "The supplied target is not serving. No evidence was read.")
 	}
 	auth := s.requestAdminSnapshot(r)
@@ -52,9 +53,9 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	if scope.Question != adminapi.DiagnosisQuestionTLS && scope.Question != adminapi.DiagnosisQuestionBackendTLS &&
 		scope.Question != adminapi.DiagnosisQuestionTriage && scope.Question != adminapi.DiagnosisQuestionChange &&
 		!callerHas(r, rbac.ObservabilityRead) {
-		return unknown(adminapi.DiagnosisPermissionDenied, "Request evidence requires current status:read and observability:read permissions.")
+		return unknown(adminapi.DiagnosisPermissionDenied, "This evidence requires current status:read and observability:read permissions.")
 	}
-	if authScope && diagnose.TargetMismatch(req.Target, d.Target) {
+	if snapshotScope && diagnose.TargetMismatch(req.Target, d.Target) {
 		return unknown(adminapi.DiagnosisTargetMismatch, "The supplied target is not serving. No evidence was read.")
 	}
 	if diagnose.TargetMismatch(req.SentUnder, d.Target) {
@@ -87,7 +88,7 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	if !authorized() {
 		return unknown(adminapi.DiagnosisPermissionDenied, "Authorization changed during the read. No evidence is disclosed.")
 	}
-	if authScope && s.deps.TryPinServingPublication != nil {
+	if snapshotScope && s.deps.TryPinServingPublication != nil {
 		release := s.deps.TryPinServingPublication()
 		if release == nil {
 			return unknown(adminapi.DiagnosisStaleGeneration, "A serving publication is in progress. Refresh the diagnosis.")
@@ -95,7 +96,7 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		defer release()
 	}
 	end := s.liveSnapshot()
-	if authScope && !authorized() {
+	if snapshotScope && !authorized() {
 		return unknown(adminapi.DiagnosisPermissionDenied, "Authorization changed during the read. No evidence is disclosed.")
 	}
 	if s.diagnosisTarget(end) != d.Target || end.ActivationID != live.ActivationID {
@@ -107,7 +108,7 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 func (s *Server) readTrafficDiagnosis(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
 	d.Code, d.Summary = adminapi.DiagnosisTrafficUnknown, "No authoritative local control decision was recorded for this request."
 	d.Limitations = []string{
-		"A connection limit can refuse a connection before any HTTP request ID exists. Check listener connection-limit counters; they cannot identify this request.",
+		"A socket can wait at the listener connection cap before an HTTP request ID exists. Use the admission question for the listener; it does not identify this request.",
 		"Successful pacing waits and pacing failures outside the recorded admission phase are not classified here.",
 	}
 	d.NextCheck = adminapi.DiagnosisNextCheck{

@@ -153,6 +153,8 @@ func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 	})
 	for _, args := range [][]string{
 		{"--question", "upstream"},
+		{"--question", "admission"},
+		{"--question", "pressure", "--ask"},
 		{"--question", "upstream", "--pool", "api", "--ask"},
 		{"--question", "traffic", "--host", "test", "--path", "/"},
 		{"--question", "waf", "--trace-id", "test", "--request-id", "test"},
@@ -163,6 +165,53 @@ func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 				t.Fatalf("invalid arguments %v succeeded: %s %s", args, out, errOut)
 			}
 		})
+	}
+}
+
+func TestRenderDiagnosisDistinguishesPressureAndConnectionAdmission(t *testing.T) {
+	process := adminapi.Diagnosis{
+		Pressure: &adminapi.DiagnosisPressure{
+			Process: &adminapi.DiagnosisProcessCapacity{
+				DescriptorKind: "handles", OpenDescriptors: new(uint64(0)), DescriptorLimitSource: "unavailable", DescriptorState: "limit_unavailable",
+			},
+			Inspection: &adminapi.DiagnosisInspectionPressure{
+				Mode: "observe", LimitsVersion: 3, MaxBytes: 256, UsedBytes: 128,
+				Decisions: []adminapi.DiagnosisInspectionDecision{{Reason: "byte_saturated", WouldRefuse: 2}},
+			},
+		},
+	}
+	var out bytes.Buffer
+	renderDiagnosis(&out, process)
+	for _, want := range []string{
+		"RSS unavailable bytes; no RSS denominator",
+		"handles: open 0, limit unavailable (unavailable), headroom unavailable",
+		"128/256 accounted bytes",
+		"byte_saturated since boot: 0 refused, 2 would refuse",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("want %q in process finding:\n%s", want, out.String())
+		}
+	}
+	out.Reset()
+	process.Pressure = &adminapi.DiagnosisPressure{}
+	renderDiagnosis(&out, process)
+	if !strings.Contains(out.String(), "Process capacity unavailable") || !strings.Contains(out.String(), "Inspection evidence unavailable") {
+		t.Fatalf("missing sources presented as zero: %s", out.String())
+	}
+	out.Reset()
+	renderDiagnosis(&out, adminapi.Diagnosis{
+		Scope: adminapi.DiagnosisScope{Listen: "127.0.0.1:8080"},
+		Admission: &adminapi.DiagnosisAdmission{ActivationID: 2, Transports: []adminapi.DiagnosisTransportGate{
+			{Transport: "tcp", Source: "listener.tcp_cap", State: "capped", Queue: &adminapi.DiagnosisConnectionQueue{
+				Active: 1, Waiting: 1, Limit: 1, Queued: 0,
+			}},
+			{Transport: "quic", Source: "listener.quic_cap", State: "capability_unavailable"},
+		}},
+	})
+	for _, want := range []string{"127.0.0.1:8080 (activation 2)", "1 active, 1 waiting, cap 1", "0 queued since", "(not refusals)", "quic (listener.quic_cap): capability_unavailable"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("want %q in transport finding:\n%s", want, out.String())
+		}
 	}
 }
 

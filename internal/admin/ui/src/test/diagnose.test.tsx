@@ -379,6 +379,76 @@ describe("diagnose panel", () => {
     expect(screen.queryByRole("button", { name: /Review correction|Open Ask Jul/ })).toBeNull();
   });
 
+  it("shows missing process denominators separately from inspection enforcement", async () => {
+    const d: Diagnosis = {
+      ...finding(),
+      code: "pressure.sampled",
+      scope: { question: "pressure", method: "", host: "", path: "" },
+      evidence: [],
+      pressure: {
+        process: {
+          source: "process.collector", sampled_at: "2026-12-13T19:00:00Z", rss_bytes: 1024,
+          descriptor_kind: "handles", open_descriptors: 0, descriptor_state: "limit_unavailable",
+          descriptor_limit_source: "unavailable",
+        },
+        inspection: {
+          source: "inspection.governor", sampled_at: "2026-12-13T19:00:00Z", mode: "enforce",
+          limits_version: 4, used_accounted_bytes: 0, max_accounted_bytes: 4096,
+          active_evaluations: 0, max_evaluations: 1, queued_evaluations: 0,
+          decisions_since_boot: [{ reason: "bytes", refused: 2, would_refuse: 0 }],
+        },
+      },
+    };
+    d.next_check.jul = [{ api: "GET /api/runtime/overview", permission: "status:read", purpose: "Review Overview." }];
+    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      expect(requestBody(init)).toEqual({ question: "pressure" });
+      return Promise.resolve(json(d));
+    });
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("Is this Jul process running out of headroom?"));
+    expect(screen.queryByLabelText("Request ID (X-Request-ID)")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Diagnose$/ }));
+    const evidence = within(await screen.findByLabelText("Resource pressure evidence"));
+    expect(evidence.getByLabelText("Process").textContent).toContain("handles: 0 open");
+    expect(evidence.getByLabelText("Process").textContent).toContain("headroom unavailable");
+    expect(evidence.getByLabelText("Inspection governor").textContent).toContain("bytes since boot: 2 refused, 0 would refuse");
+    expect(screen.getByRole("link", { name: "Open Overview" }).getAttribute("href")).toBe("/");
+  });
+
+  it("keeps an observed TCP wait distinct from an unavailable QUIC owner", async () => {
+    const listen = "127.0.0.1:18081";
+    const d: Diagnosis = {
+      ...finding(),
+      code: "admission.queue_observed",
+      scope: { question: "admission", listen, method: "", host: "", path: "" },
+      evidence: [],
+      admission: {
+        activation_id: 4,
+        transports: [
+          { transport: "tcp", source: "listener.tcp_cap", state: "capped", queue: {
+            active: 1, limit: 1, waiting: 0, queued: 2,
+            window_start: "2026-12-13T19:00:00Z", sampled_at: "2026-12-13T19:00:01Z",
+          } },
+          { transport: "quic", source: "listener.quic_cap", state: "capability_unavailable" },
+        ],
+      },
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      expect(requestBody(init)).toEqual({ question: "admission", listen });
+      return Promise.resolve(json(d));
+    });
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("Did the listener queue a connection before HTTP?"));
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: /^Diagnose$/ });
+    expect(button.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Configured listener address"), { target: { value: listen } });
+    fireEvent.click(button);
+    const evidence = within(await screen.findByLabelText("Listener admission evidence"));
+    expect(evidence.getByLabelText("tcp", { exact: true }).textContent).toContain("These are waits, not refusals.");
+    expect(evidence.getByLabelText("quic", { exact: true }).textContent).toContain("capability_unavailable");
+    expect(evidence.getByLabelText("quic", { exact: true }).textContent).not.toContain("0 queued");
+  });
+
   it("renders the native recovery conclusion and clears it when the evidence changes", async () => {
     const recovered: Diagnosis = {
       ...finding(),

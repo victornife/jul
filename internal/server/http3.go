@@ -58,6 +58,8 @@ func (c *h3Conn) SetOnExit(f func(error)) { c.onExit = f }
 // SetConnLimit publishes the max_conns cap for QUIC connections.
 func (c *h3Conn) SetConnLimit(limit int) { c.gate.setLimit(limit) }
 
+func (c *h3Conn) admission() (ConnectionAdmission, bool) { return c.gate.admission() }
+
 // Close gracefully drains in-flight HTTP/3 requests (bounded by ctx, which the
 // server lifecycle derives from the configured shutdown_timeout), stops
 // accepting new QUIC connections, and releases the UDP socket.

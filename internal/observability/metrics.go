@@ -27,6 +27,7 @@ import (
 // admin /metrics endpoint exposes only this server's metrics.
 type Metrics struct {
 	registry          *prometheus.Registry
+	processRegistry   *prometheus.Registry
 	aggregateRegistry *prometheus.Registry
 	aggregateRequests *prometheus.CounterVec
 	aggregateDuration *prometheus.HistogramVec
@@ -416,7 +417,8 @@ func (m *Metrics) SetHostLabel(on bool) { m.hostLabelEnabled.Store(on) }
 func NewMetrics(opts ...MetricsOption) *Metrics {
 	reg := prometheus.NewRegistry()
 	m := &Metrics{
-		registry: reg,
+		registry:        reg,
+		processRegistry: prometheus.NewRegistry(),
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "jul_http_requests_total",
 			Help: "Total HTTP requests handled, labeled by method, host, and status code.",
@@ -784,6 +786,8 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		m.routeResponseBytes = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "jul_http_response_bytes_total", Help: "HTTP response-body bytes written after compression, labeled by method, configured host and route ID."}, []string{"method", "host", "route"})
 		bytesCollector = m.routeResponseBytes
 	}
+	process := collectors.NewProcessCollector(collectors.ProcessCollectorOpts{})
+	m.processRegistry.MustRegister(process)
 	reg.MustRegister(
 		m.admissionRejected,
 		m.retryAttempts,
@@ -876,7 +880,7 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		m.downloadPacing,
 		m.uploadPacing,
 		collectors.NewGoCollector(),
-		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		process,
 	)
 	return m
 }

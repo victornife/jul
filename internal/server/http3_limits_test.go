@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,6 +181,11 @@ func TestHTTP3HonoursMaxConns(t *testing.T) {
 		_ = resp.Body.Close()
 		t.Fatal("a second QUIC connection must wait while max_conns=1 is in use")
 	}
+	bound := BoundListenerInfo{H3: true, quic: f.h3}
+	queued, ok := bound.QUICAdmission()
+	if !ok || queued.Limit != 1 || queued.Active != 1 || queued.Waiting != 1 || queued.Queued != 1 {
+		t.Fatalf("queued QUIC owner: %+v, available=%t", queued, ok)
+	}
 
 	// Freeing the only slot admits the connection that was waiting for it.
 	_ = firstTr.Close()
@@ -189,10 +195,23 @@ func TestHTTP3HonoursMaxConns(t *testing.T) {
 		t.Fatalf("after the slot frees, the waiting connection must be served: %v", err)
 	}
 	_ = resp.Body.Close()
+	recovered, ok := bound.QUICAdmission()
+	if !ok || recovered.Active != 1 || recovered.Waiting != 0 || recovered.Queued != 1 {
+		t.Fatalf("recovered QUIC owner: %+v, available=%t", recovered, ok)
+	}
 
 	f.h3.SetConnLimit(0)
 	if limit, _ := f.h3.gate.snapshot(); limit != 0 {
 		t.Fatalf("SetConnLimit(0) must make the gate unlimited, got %d", limit)
+	}
+	reset, ok := bound.QUICAdmission()
+	if !ok || reset.Limit != 0 || reset.Queued != 0 || !reset.Since.After(queued.Since) {
+		t.Fatalf("reset QUIC owner: %+v, available=%t", reset, ok)
+	}
+	bound.quicDegraded = &atomic.Bool{}
+	bound.quicDegraded.Store(true)
+	if _, ok := bound.QUICAdmission(); ok || !bound.QUICAdmissionDegraded() {
+		t.Fatal("live QUIC degradation did not invalidate the listener sample")
 	}
 }
 

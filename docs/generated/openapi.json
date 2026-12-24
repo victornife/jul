@@ -8714,6 +8714,79 @@
       "Diagnosis": {
         "type": "object",
         "properties": {
+          "admission": {
+            "type": "object",
+            "properties": {
+              "activation_id": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "transports": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "queue": {
+                      "type": "object",
+                      "properties": {
+                        "active": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "limit": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "queued": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "sampled_at": {
+                          "type": "string"
+                        },
+                        "waiting": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "window_start": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "active",
+                        "limit",
+                        "queued",
+                        "sampled_at",
+                        "waiting",
+                        "window_start"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "transport": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "state",
+                    "transport"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "activation_id",
+              "transports"
+            ],
+            "additionalProperties": false
+          },
           "attribution": {
             "type": "string"
           },
@@ -9942,6 +10015,132 @@
           },
           "next_check": {
             "$ref": "#/components/schemas/DiagnosisNextCheck"
+          },
+          "pressure": {
+            "type": "object",
+            "properties": {
+              "inspection": {
+                "type": "object",
+                "properties": {
+                  "active_evaluations": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "decisions_since_boot": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "reason": {
+                          "type": "string"
+                        },
+                        "refused": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "would_refuse": {
+                          "type": "integer",
+                          "format": "int64"
+                        }
+                      },
+                      "required": [
+                        "reason",
+                        "refused",
+                        "would_refuse"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "limits_version": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "max_accounted_bytes": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "max_evaluations": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "queued_evaluations": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "sampled_at": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "used_accounted_bytes": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "active_evaluations",
+                  "decisions_since_boot",
+                  "limits_version",
+                  "max_accounted_bytes",
+                  "max_evaluations",
+                  "mode",
+                  "queued_evaluations",
+                  "sampled_at",
+                  "source",
+                  "used_accounted_bytes"
+                ],
+                "additionalProperties": false
+              },
+              "process": {
+                "type": "object",
+                "properties": {
+                  "descriptor_headroom": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "descriptor_kind": {
+                    "type": "string"
+                  },
+                  "descriptor_limit": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "descriptor_limit_source": {
+                    "type": "string"
+                  },
+                  "descriptor_state": {
+                    "type": "string"
+                  },
+                  "open_descriptors": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "rss_bytes": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "sampled_at": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "descriptor_kind",
+                  "descriptor_limit_source",
+                  "descriptor_state",
+                  "sampled_at",
+                  "source"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
           },
           "provenance": {
             "$ref": "#/components/schemas/DiagnosisProvenance"

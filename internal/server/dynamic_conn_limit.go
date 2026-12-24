@@ -23,11 +23,12 @@ import (
 type dynamicConnLimiter struct {
 	net.Listener
 
-	mu     sync.Mutex
-	cond   *sync.Cond
-	limit  int
-	active int
-	closed bool
+	mu      sync.Mutex
+	cond    *sync.Cond
+	limit   int
+	active  int
+	closed  bool
+	history admissionHistory
 
 	closeOnce sync.Once
 	closeErr  error
@@ -39,6 +40,7 @@ func newDynamicConnLimiter(ln net.Listener, limit int) *dynamicConnLimiter {
 	}
 	l := &dynamicConnLimiter{Listener: ln, limit: limit}
 	l.cond = sync.NewCond(&l.mu)
+	l.history.reset()
 	return l
 }
 
@@ -53,6 +55,9 @@ func (l *dynamicConnLimiter) SetLimit(limit int) {
 		limit = 0
 	}
 	l.mu.Lock()
+	if l.limit != limit {
+		l.history.reset()
+	}
 	l.limit = limit
 	l.cond.Broadcast()
 	l.mu.Unlock()
@@ -76,6 +81,15 @@ func (l *dynamicConnLimiter) Active() int {
 	return l.active
 }
 
+func (l *dynamicConnLimiter) admission() (ConnectionAdmission, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return ConnectionAdmission{}, false
+	}
+	return l.history.snapshot(l.limit, l.active), true
+}
+
 func (l *dynamicConnLimiter) Accept() (net.Conn, error) {
 	conn, err := l.Listener.Accept()
 	if err != nil {
@@ -83,8 +97,12 @@ func (l *dynamicConnLimiter) Accept() (net.Conn, error) {
 	}
 
 	l.mu.Lock()
-	for !l.closed && l.limit > 0 && l.active >= l.limit {
-		l.cond.Wait()
+	if !l.closed && l.limit > 0 && l.active >= l.limit {
+		l.history.wait()
+		for !l.closed && l.limit > 0 && l.active >= l.limit {
+			l.cond.Wait()
+		}
+		l.history.waiting--
 	}
 	if l.closed {
 		l.mu.Unlock()

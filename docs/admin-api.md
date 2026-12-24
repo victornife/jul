@@ -687,6 +687,12 @@ separate `diagnose:disk` permission and does not need `config:write`.
   or user-selected window. The optional `auth` object is a bounded window of
   installed CIDR, Basic, JWT/JWKS and forward-auth outcomes, including guarded
   auth egress when observed. See [route auth Diagnose](auth.md#diagnose-route-authentication).
+  `question: "pressure"` accepts only an optional `target`; `question:
+  "admission"` also requires the configured `listen` address. These questions
+  require both `status:read` and `observability:read` before reading owners.
+  Their additive `pressure` and `admission` objects keep unavailable evidence
+  distinct from a measured zero. See [pressure](diagnostics.md#diagnose-resource-pressure)
+  and [listener admission](ratelimit.md#diagnose-listener-admission).
 - **Permissions:** `status:read` runs the simulation. Without
   `observability:read` the finding is `evidence.permission_denied` and still
   shows the simulation for a route finding. For traffic and WAF, a denied

@@ -19,12 +19,13 @@ const h3ErrorNoError = quic.ApplicationErrorCode(0x100)
 // h3ConnGate is the QUIC counterpart of dynamicConnLimiter: acquire blocks the
 // accept loop while limit connections are being served; 0 is unlimited.
 type h3ConnGate struct {
-	mu     sync.Mutex
-	cond   *sync.Cond
-	limit  int
-	active int
-	closed bool
-	idle   chan struct{}
+	mu      sync.Mutex
+	cond    *sync.Cond
+	limit   int
+	active  int
+	closed  bool
+	idle    chan struct{}
+	history admissionHistory
 }
 
 func newH3ConnGate(limit int) *h3ConnGate {
@@ -32,6 +33,7 @@ func newH3ConnGate(limit int) *h3ConnGate {
 	close(idle)
 	g := &h3ConnGate{idle: idle}
 	g.cond = sync.NewCond(&g.mu)
+	g.history.reset()
 	g.setLimit(limit)
 	return g
 }
@@ -41,6 +43,9 @@ func (g *h3ConnGate) setLimit(limit int) {
 		limit = 0
 	}
 	g.mu.Lock()
+	if g.limit != limit {
+		g.history.reset()
+	}
 	g.limit = limit
 	g.cond.Broadcast()
 	g.mu.Unlock()
@@ -50,8 +55,12 @@ func (g *h3ConnGate) setLimit(limit int) {
 func (g *h3ConnGate) acquire() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for !g.closed && g.limit > 0 && g.active >= g.limit {
-		g.cond.Wait()
+	if !g.closed && g.limit > 0 && g.active >= g.limit {
+		g.history.wait()
+		for !g.closed && g.limit > 0 && g.active >= g.limit {
+			g.cond.Wait()
+		}
+		g.history.waiting--
 	}
 	if g.closed {
 		return false
@@ -103,4 +112,13 @@ func (g *h3ConnGate) snapshot() (limit, active int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.limit, g.active
+}
+
+func (g *h3ConnGate) admission() (ConnectionAdmission, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return ConnectionAdmission{}, false
+	}
+	return g.history.snapshot(g.limit, g.active), true
 }

@@ -977,6 +977,23 @@ An in-progress publication or superseded target returns no route evidence.
 The route-local window does not join requests or consult a shared egress tail.
 See [the operator contract](../auth.md#diagnose-route-authentication).
 
+## Process pressure and listener admission
+
+`question: "pressure"` samples the existing process collector and the process
+inspection governor. A sample is `pressure.sampled` when at least one usable
+measurement or denominator is present. Missing measurements remain absent;
+RSS has no denominator. Refused and would-refuse counts are distinct and
+accumulate across governor limit versions for the process lifetime.
+
+`question: "admission"` requires the configured `listen` address. Its
+`admission.queue_observed`, `admission.quiet` and `admission.cap_disabled`
+codes summarize measured transports only. A missing or degraded transport
+reports no count; `evidence.observation_unavailable` means neither gate yielded
+a sample, or the address did not identify a bound listener. Each gate reports
+its own sampling time and cap period. These outcomes are not refusals or
+route/request attribution. Both questions require `status:read` and
+`observability:read` and revalidate the publication before disclosure.
+
 ## Decision request for #62 / #113
 
 Select #792 for implementation with this exact scope. This supersedes the

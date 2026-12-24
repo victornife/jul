@@ -158,6 +158,9 @@ func TestDynamicConnLimiterCloseReleasesExactlyOnceAndUnblocksWaiter(t *testing.
 		t.Fatal("listener close did not wake blocked admission")
 	}
 	_ = server2.Close()
+	if sample, ok := (BoundListenerInfo{connLimiter: l}).TCPAdmission(); ok || sample != (ConnectionAdmission{}) {
+		t.Fatalf("closed gate leaked evidence: %+v, available=%t", sample, ok)
+	}
 }
 
 func TestEffectiveConnectionCapMasterSwitch(t *testing.T) {
