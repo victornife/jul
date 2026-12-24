@@ -655,18 +655,23 @@ usage, oversized input or locally refused input; `130` Ctrl+C at the prompt.
 
 ## Diagnose a request
 
-> **Maturity:** lab pilot ([#792](https://github.com/victornife/jul/issues/792)),
-> qualified only on the [diagnosis fixture](../examples/ask-jul-baseline/diagnose/README.md).
-> It is not yet qualified on deployment data.
+> **Maturity:** provider-off source qualification for the scenarios and build
+> profiles in the [coverage matrix](ask-jul-coverage.md). The
+> [qualification ledger](reviews/2026-12-13-797-release1-ledger.md#merged-source-qualification)
+> separates these disposable fixtures from published-package and operator-trial
+> evidence.
 
-`jul diagnose` and **Operations → Diagnose** in the Console answer one
-question about one request: *why did it go to the wrong upstream, or fail on
-the intended route?* Both return the same `jul.diagnosis.v1` finding from
-`POST /api/v1/diagnose`. The diagnosis is in every build and does not need the
-`askjul` tag, a provider or `ask:use`. It reads evidence only: it sends no
-traffic and changes nothing, and serving and reload do not wait for it.
+`jul diagnose` and **Operations → Diagnose** in the Console show the same
+`jul.diagnosis.v1` finding from `POST /api/v1/diagnose`. Start with an exact
+request, [triage a route without a request ID](#triage-without-a-request-id),
+inspect [listener or backend TLS](reviews/2026-12-13-797-release1-ledger.md#integrated-operator-walkthrough),
+or [investigate a change](#investigate-a-change-and-verify-recovery).
+The command is in every build; individual questions may require optional
+capabilities. It does not need the `askjul` tag, a provider or `ask:use`.
+Reading a finding sends no traffic and changes nothing. An explicit check
+or native action requires its own authorization.
 
-The finding keeps four facts apart:
+For the default route question, the finding keeps four facts apart:
 
 | Field | Source | Meaning |
 | --- | --- | --- |
