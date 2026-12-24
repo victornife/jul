@@ -28,7 +28,7 @@ func TestDiagnoseDiscoveryScopeAndEvidence(t *testing.T) {
 	stale := false
 	now := time.Now()
 	health := upstream.PoolHealth{Dynamic: true, Total: 2, Members: []upstream.MemberHealth{
-		{Active: "healthy", Eligible: true},
+		{Active: "healthy", Circuit: upstream.StateCircuitHalfOpen, Eligible: true},
 		{Active: "unhealthy"},
 	}, Discovery: upstream.DiscoveryProgress{
 		Provider: "consul", Worker: 6, EgressGeneration: 3, MemberSource: "worker",
@@ -87,6 +87,7 @@ func TestDiagnoseDiscoveryScopeAndEvidence(t *testing.T) {
 			t.Fatalf("wrong worker finding: %s", raw)
 		}
 		if m := d.Discovery.Membership; m == nil || m.Eligible == nil || *m.Eligible != 1 ||
+			m.OrdinaryEligible == nil || *m.OrdinaryEligible != 0 || m.ProbeEligible == nil || *m.ProbeEligible != 1 ||
 			m.Retained != (tc.outcome != upstream.DiscoveryAccepted) || len(m.Sampled) != 2 || m.Sampled[1].Active != "unhealthy" {
 			t.Fatalf("wrong independent membership result: %s", raw)
 		}
@@ -96,7 +97,8 @@ func TestDiagnoseDiscoveryScopeAndEvidence(t *testing.T) {
 	_, pending, _ := diagnoseRequest(t, s, query, t.Context())
 	if p := pending.Discovery; pending.Code != adminapi.DiagnosisDiscoveryPending || p == nil ||
 		!p.Refreshing || p.AcceptedAgeMS != nil || p.Membership.Source != "previous_worker" ||
-		!p.Membership.Retained || !p.Membership.Truncated || p.Membership.Eligible != nil {
+		!p.Membership.Retained || !p.Membership.Truncated || p.Membership.Eligible != nil ||
+		p.Membership.OrdinaryEligible != nil || p.Membership.ProbeEligible != nil {
 		t.Fatalf("replacement inherited acceptance or a partial total: %+v", p)
 	}
 	health.Dynamic = false

@@ -73,14 +73,24 @@ for (const provider of ["dns", "dns_srv", "consul", "kubernetes", "lean"] as con
     let mode: Mode = "failed";
     let providerCalls = 0;
     let healthA = true;
+    let failOriginA = false;
+    let originACalls = 0;
+    let heldProbe: Promise<void> | undefined;
     let julChild: ChildProcess | undefined;
     let dnsChild: ChildProcess | undefined;
     let api: APIRequestContext | undefined;
     let restricted: APIRequestContext | undefined;
     let output = "";
-    const originA = createServer((req, res) => {
+    const originA = createServer(async (req, res) => {
       if (req.url === "/healthz") res.writeHead(healthA ? 200 : 503).end();
-      else res.end("origin-a");
+      else {
+        originACalls++;
+        if (failOriginA) res.writeHead(503).end("fixture circuit failure");
+        else {
+          await heldProbe;
+          res.end("origin-a");
+        }
+      }
     });
     const originB = createServer((req, res) => res.end(req.url === "/healthz" ? "" : "origin-b"));
     const providerServer = createServer((req, res) => {
@@ -176,6 +186,11 @@ proxy_pass = "http://control"
 [[upstreams]]
 name = "catalog"
 ${provider === "lean" ? `servers = ["${addresses[0]}:${String(originAPort)}"]` : ""}
+${provider === "dns" ? `[upstreams.resilience]
+max_fails = 1
+fail_timeout = "5s"
+circuit_half_open_probes = 1
+circuit_on = ["http_503"]` : ""}
 [upstreams.health_check]
 enabled = true
 type = "http"
@@ -278,6 +293,17 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
             const evidence = finding.getByLabel("Pool discovery evidence");
             await expect(evidence).toContainText(native.discovery.provider);
             await expect(evidence).toContainText(`${String(native.discovery.membership?.total)} (`);
+            const membership = native.discovery.membership;
+            if (membership?.ordinary_eligible !== undefined) {
+              await expect(evidence).toContainText(`${String(membership.ordinary_eligible)} ordinary eligible; ${String(membership.probe_eligible)} recovery probe eligible`);
+            }
+            if (membership?.probe_eligible) {
+              await expect(evidence).toContainText("eligible for a recovery probe");
+              const text = execFileSync(cli, args, {
+                cwd: root, env: { ...env, JUL_TOKEN: token }, timeout: 5000, encoding: "utf8",
+              });
+              expect(text).toContain("Eligible: 0 ordinary, 1 recovery probe");
+            }
             await expect(finding.getByRole("link", { name: "Open Overview" })).toHaveAttribute("href", "/");
             await expect(finding.getByLabel("Next check")).toContainText(`GET /api/upstreams/${pool}/resilience?scheme=http`);
           }
@@ -298,7 +324,7 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
       const state = (retained: boolean, total: number) => (d: Diagnosis) => {
         expect(d.discovery).toMatchObject({ provider, consul_compiled: true, kubernetes_compiled: true, membership: { retained, total } });
       };
-      const liveMembers = async (d: Diagnosis, address: string) => {
+      const liveMembers = async (d: Diagnosis, address: string, ordinary = 1, probes = 0, backendState = "available") => {
         const handoff = d.next_check.jul?.find((c) => c.api.startsWith("GET /api/upstreams/"));
         if (!handoff) throw new Error("missing live membership check");
         expect(handoff).toMatchObject({ api: "GET /api/upstreams/catalog/resilience?scheme=http", permission: "status:read" });
@@ -306,8 +332,9 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
         expect(result.status()).toBe(200);
         const host = provider === "dns_srv" ? `${address.replaceAll(".", "-")}.${name}` : address;
         expect(await result.json()).toEqual([expect.objectContaining({
-          name: "catalog", scheme: "http", eligible: 1,
-          backends: [expect.objectContaining({ address: `${host}:${String(originAPort)}`, state: "available" })],
+          name: "catalog", scheme: "http", eligible: ordinary, probe_eligible: probes,
+          verdict: probes > 0 ? "recovering" : ordinary > 0 ? "healthy" : "down",
+          backends: [expect.objectContaining({ address: `${host}:${String(originAPort)}`, state: backendState })],
         })]);
       };
       await parity("catalog", "discovery.refresh_failed", (d) => {
@@ -321,6 +348,43 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
         expect(d.discovery?.recovered_at).toBeTruthy();
       });
       await traffic("origin-a");
+      if (provider === "dns") {
+        failOriginA = true;
+        const tripped = await client.get(servingURL, { timeout: 3000 });
+        expect(tripped.status()).toBe(503);
+        expect(await tripped.text()).toBe("fixture circuit failure");
+        failOriginA = false;
+        const beforeProbe = originACalls;
+        const eligibility = (ordinary: number, probes: number, circuit: string) => async (d: Diagnosis) => {
+          expect(d.discovery?.membership).toMatchObject({
+            ordinary_eligible: ordinary, probe_eligible: probes, eligible: ordinary + probes,
+            samples: [{ circuit, eligible: ordinary + probes > 0 }],
+          });
+          await liveMembers(d, addresses[0], ordinary, probes, circuit);
+        };
+        await parity("catalog", "discovery.recovered", eligibility(0, 1, "circuit_half_open"));
+        expect(originACalls).toBe(beforeProbe);
+        const { promise, resolve: releaseProbe } = Promise.withResolvers<void>();
+        heldProbe = promise;
+        const probe = client.get(servingURL, { timeout: 9000 }).then(
+          (response) => ({ response }), (error: unknown) => ({ error }),
+        );
+        try {
+          await expect.poll(() => originACalls).toBe(beforeProbe + 1);
+          await parity("catalog", "discovery.recovered", eligibility(0, 0, "circuit_half_open"));
+          expect((await client.get(servingURL, { timeout: 2500 })).status()).toBe(503);
+          expect(originACalls).toBe(beforeProbe + 1);
+        } finally {
+          heldProbe = undefined;
+          releaseProbe();
+        }
+        const admitted = await probe;
+        if ("error" in admitted) throw admitted.error;
+        expect(admitted.response.status()).toBe(200);
+        expect(await admitted.response.text()).toBe("origin-a");
+        await parity("catalog", "discovery.recovered", eligibility(1, 0, "available"));
+        await traffic("origin-a");
+      }
       await parity("catalog", "discovery.recovered", async (d) => {
         expect(d.discovery?.accepted_membership_changed).toBe(false);
         expect(d.discovery?.membership?.eligible).toBe(1);

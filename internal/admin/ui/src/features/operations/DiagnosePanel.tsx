@@ -623,11 +623,14 @@ function DiscoveryFinding({ finding }: { readonly finding: Diagnosis }) {
         <>
           <p>Members: {d.membership.total} ({d.membership.source});{" "}
             {d.membership.retained ? "retained" : "not retained"};{" "}
-            {d.membership.eligible === undefined ? "full eligibility unavailable (sample truncated)" : `${String(d.membership.eligible)} eligible`}.</p>
+            {d.membership.eligible === undefined ? "full eligibility unavailable (sample truncated)" :
+              d.membership.ordinary_eligible === undefined || d.membership.probe_eligible === undefined ? `${String(d.membership.eligible)} eligible` :
+              `${String(d.membership.ordinary_eligible)} ordinary eligible; ${String(d.membership.probe_eligible)} recovery probe eligible`}.</p>
           <ol className="list-decimal pl-5">
             {d.membership.samples.map((m, i) => (
               <li key={i}>Active health {m.active}; circuit {m.circuit};{" "}
-                {m.at_capacity ? "at capacity" : "capacity available"}; {m.eligible ? "eligible" : "not eligible"}.</li>
+                {m.at_capacity ? "at capacity" : "capacity available"};{" "}
+                {m.eligible && m.circuit === "circuit_half_open" ? "eligible for a recovery probe" : m.eligible ? "eligible" : "not eligible"}.</li>
             ))}
           </ol>
         </>

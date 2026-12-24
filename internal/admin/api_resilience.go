@@ -57,6 +57,9 @@ func (s *Server) handleUpstreamResilience(w http.ResponseWriter, r *http.Request
 	}
 	for i := range pools {
 		pools[i].Verdict = poolVerdictFromStates(pools[i].Backends)
+		if pools[i].Verdict == "down" && pools[i].ProbeEligible > 0 {
+			pools[i].Verdict = "recovering"
+		}
 	}
 	if s.deps.LoadConfig != nil {
 		if cfg, err := s.deps.LoadConfig(); err == nil {
@@ -70,9 +73,8 @@ func (s *Server) handleUpstreamResilience(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, pools)
 }
 
-// poolVerdictFromStates rolls backends up the same way poolVerdict does for the
-// apps projection. Both call the same classifier so the two endpoints cannot
-// report different verdicts for the same pool.
+// poolVerdictFromStates provides the ordinary-capacity verdict shared with Apps.
+// Only the live resilience view knows whether a recovery probe can be admitted.
 func poolVerdictFromStates(backends []BackendResilience) string {
 	bp := make([]BackendProjection, 0, len(backends))
 	for _, b := range backends {

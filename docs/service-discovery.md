@@ -301,7 +301,9 @@ Empty and failed refreshes preserve existing members, if any. The result
 reports their origin and whether they were retained after either a failed/empty
 result or a worker replacement. The bounded,
 address-free eligibility sample separates active probe health, circuit state and
-per-member capacity. A truncated sample has no full eligibility count. It is
+per-member capacity. `ordinary_eligible` excludes half-open circuits;
+`probe_eligible` counts half-open members able to admit a recovery probe.
+Their sum is `eligible`. A truncated sample has no full eligibility counts. It is
 not an account of which backend served a past exchange or a pool admission
 decision. No provider token, endpoint or member identity is reproduced.
 
@@ -310,7 +312,11 @@ If the serving generation or worker changes during the read, rerun Diagnose.
 membership of the selected scheme, use
 `GET /api/upstreams/{name}/resilience?scheme=http` (or `scheme=https`) from
 **Next check** with `status:read`. This view includes discovered members
-and their health; the versioned upstream configuration resource lists
+and their health. Its `eligible` counts ordinary eligibility and `probe_eligible`
+counts recovery eligibility separately. If no member is eligible for ordinary
+traffic but a member is eligible for a recovery probe, the verdict is
+`recovering`, not `down`. These are per-member samples, not reservations or
+guarantees of admission through the pool-wide limit. The versioned upstream configuration resource lists
 configured servers instead. A Lean binary uses
 core DNS/SRV; it cannot install Consul/Kubernetes workers. A missing tagged
 provider does not create a synthetic worker. To try DNS locally, run

@@ -110,9 +110,9 @@ func TestResilienceSelectsServingScheme(t *testing.T) {
 	}
 }
 
-// The two endpoints that report pool health must never disagree: they run the
-// same classifier over the same states.
-func TestResilienceVerdictMatchesTheAppsProjection(t *testing.T) {
+// The base classifier agrees with Apps' ordinary-availability projection.
+// The live resilience endpoint additionally knows about free probe slots.
+func TestResilienceBaseVerdictMatchesTheAppsProjection(t *testing.T) {
 	states := []string{"available", "circuit_open", "circuit_half_open", "health_unhealthy", "at_capacity", ""}
 	for _, a := range states {
 		for _, b := range states {
@@ -122,6 +122,35 @@ func TestResilienceVerdictMatchesTheAppsProjection(t *testing.T) {
 				t.Errorf("states (%q,%q): /api/apps says %q, /resilience says %q", a, b, viaApps, viaResilience)
 			}
 		}
+	}
+}
+
+func TestResilienceReportsRecoveryOnlyWithAnEligibleProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		backend []BackendResilience
+		probes  int
+		verdict string
+	}{
+		{"probe ready", []BackendResilience{{State: "circuit_half_open"}}, 1, "recovering"},
+		{"probe unavailable", []BackendResilience{{State: "circuit_half_open"}}, 0, "down"},
+		{"mixed", []BackendResilience{{State: "available"}, {State: "circuit_half_open"}}, 1, "degraded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := resilienceServer(t, &config.Config{}, []PoolResilience{
+				{Name: "api", Backends: tc.backend, ProbeEligible: tc.probes},
+			})
+			rec := getResilience(t, s, "api")
+			var got []struct {
+				Verdict       string `json:"verdict"`
+				ProbeEligible *int   `json:"probe_eligible"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != http.StatusOK || err != nil ||
+				len(got) != 1 || got[0].Verdict != tc.verdict || got[0].ProbeEligible == nil || *got[0].ProbeEligible != tc.probes {
+				t.Fatalf("want verdict %q and %d probe-eligible members, got %d: %s (%v)",
+					tc.verdict, tc.probes, rec.Code, rec.Body.String(), err)
+			}
+		})
 	}
 }
 

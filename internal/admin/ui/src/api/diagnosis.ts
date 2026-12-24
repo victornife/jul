@@ -412,6 +412,8 @@ const DiagnosisDiscoverySchema = z.object({
     total: z.number(),
     truncated: z.boolean(),
     eligible: z.number().optional(),
+    ordinary_eligible: z.number().optional(),
+    probe_eligible: z.number().optional(),
     samples: z.array(z.object({
       active: z.string(),
       circuit: z.string(),

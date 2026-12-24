@@ -669,7 +669,8 @@ families:
     note: 'Native pool discovery reads DNS and SRV, plus Consul and EndpointSlice
       with the matching build tags. Logs-off, provider-off CLI/API/Console
       fixtures compare accepted and unchanged membership, empty and failed
-      refreshes retaining members, recovery, independent health and static/Lean
+      refreshes retaining members, recovery, independent health (including
+      a real DNS-backed half-open circuit recovery probe) and static/Lean
       controls. A Consul egress-policy reload proves guarded denial with retained
       membership and no provider calls. A worker change or boot resets its
       refresh history. This is a bounded current pool sample, not request

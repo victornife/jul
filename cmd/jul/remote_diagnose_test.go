@@ -194,6 +194,19 @@ func TestRenderDiscoveryFindingDoesNotPresentPartialEligibilityAsZero(t *testing
 	}
 }
 
+func TestRenderDiscoveryFindingSeparatesRecoveryProbeEligibility(t *testing.T) {
+	var out bytes.Buffer
+	renderDiscoveryFinding(&out, adminapi.Diagnosis{
+		Scope: adminapi.DiagnosisScope{Pool: "api", PoolScheme: "https"},
+		Discovery: &adminapi.DiagnosisDiscovery{Membership: &adminapi.DiagnosisDiscoveryMembers{
+			Total: 1, Eligible: new(1), OrdinaryEligible: new(0), ProbeEligible: new(1),
+		}},
+	})
+	if !strings.Contains(out.String(), "Eligible: 0 ordinary, 1 recovery probe") {
+		t.Fatalf("rendered a recovery probe as ordinary eligibility:\n%s", out.String())
+	}
+}
+
 func TestRenderDiagnosisDistinguishesPressureAndConnectionAdmission(t *testing.T) {
 	process := adminapi.Diagnosis{
 		Pressure: &adminapi.DiagnosisPressure{

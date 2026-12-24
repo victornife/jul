@@ -6,6 +6,8 @@ package upstream
 import (
 	"testing"
 	"time"
+
+	"jul/internal/config"
 )
 
 func TestCircuitStatusReportsTheOpenDeadlineAndProbeAllowance(t *testing.T) {
@@ -162,6 +164,56 @@ func TestPoolResilienceReportsLimitsCountsAndEveryBackend(t *testing.T) {
 		if b.State != StateAvailable {
 			t.Errorf("backend %s state = %q, want available", b.Address, b.State)
 		}
+	}
+}
+
+func TestPoolResilienceSeparatesOrdinaryAndRecoveryEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		limit int
+	}{
+		{"one slot", 1},
+		{"unlimited slots", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := resiliencePool(t, []string{"127.0.0.1:1", "127.0.0.1:2"},
+				&config.ResilienceConfig{MaxActivePerBackend: 1})
+			b := p.Backends()[1]
+			c, clock := testCircuit(1, time.Second, tc.limit)
+			b.circuit = c
+			if !c.failure(c.admit()) {
+				t.Fatal("circuit did not open")
+			}
+			check := func(wantState BackendState, wantProbe int) {
+				t.Helper()
+				r := p.Resilience()
+				if r.Eligible != 1 || r.ProbeEligible != wantProbe || r.Backends[1].State != wantState {
+					t.Fatalf("want 1 ordinary, %d probe and %s: %+v", wantProbe, wantState, r)
+				}
+			}
+			check(StateCircuitOpen, 0)
+			clock.advance(time.Second)
+			check(StateCircuitHalfOpen, 1)
+			b.acquire()
+			check(StateCircuitHalfOpen, 0)
+			b.Release()
+			b.setActiveHealthy(false)
+			check(StateHealthUnhealthy, 0)
+			b.setActiveHealthy(true)
+			probe := c.admit()
+			if !probe.ok() {
+				t.Fatal("read consumed the probe slot")
+			}
+			if tc.limit == 0 {
+				check(StateCircuitHalfOpen, 1)
+			} else {
+				check(StateCircuitHalfOpen, 0)
+			}
+			c.releaseProbe(probe)
+			check(StateCircuitHalfOpen, 1)
+			clock.advance(time.Second)
+			check(StateCircuitHalfOpen, 0)
+		})
 	}
 }
 

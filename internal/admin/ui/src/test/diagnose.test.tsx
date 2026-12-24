@@ -449,7 +449,21 @@ describe("diagnose panel", () => {
     expect(evidence.getByLabelText("quic", { exact: true }).textContent).not.toContain("0 queued");
   });
 
-  it("reports discovery retention and partial eligibility without a request handoff", async () => {
+  it.each([
+    {
+      eligibility: "full eligibility unavailable (sample truncated)", total: 17, truncated: true,
+      sample: { active: "unhealthy", circuit: "circuit_open", at_capacity: false, eligible: false },
+      memberText: /Active health unhealthy; circuit circuit_open;.*not eligible/,
+    },
+    {
+      eligibility: "0 ordinary eligible; 1 recovery probe eligible", total: 1, truncated: false,
+      counts: { eligible: 1, ordinary_eligible: 0, probe_eligible: 1 },
+      sample: { active: "healthy", circuit: "circuit_half_open", at_capacity: false, eligible: true },
+      memberText: /Active health healthy; circuit circuit_half_open;.*eligible for a recovery probe/,
+    },
+  ])("reports discovery retention and $eligibility without a request handoff", async ({
+    eligibility, total, truncated, counts, sample, memberText,
+  }) => {
     const d: Diagnosis = {
       ...finding(),
       code: "discovery.refresh_empty",
@@ -461,8 +475,7 @@ describe("diagnose panel", () => {
         consul_compiled: false, kubernetes_compiled: true, refreshing: true, latest_outcome: "empty",
         accepted_at: "2026-12-13T19:00:04Z", accepted_age_ms: 3000, accepted_membership_changed: false,
         membership: {
-          source: "worker", retained: true, total: 17, truncated: true,
-          samples: [{ active: "unhealthy", circuit: "open", at_capacity: false, eligible: false }],
+          source: "worker", retained: true, total, truncated, ...counts, samples: [sample],
         },
       },
     };
@@ -482,8 +495,8 @@ describe("diagnose panel", () => {
     expect(screen.queryByLabelText("Request ID (X-Request-ID)")).toBeNull();
     fireEvent.click(run);
     const evidence = within(await screen.findByLabelText("Pool discovery evidence"));
-    expect(evidence.getByText(/17 \(worker\); retained; full eligibility unavailable/)).toBeTruthy();
-    expect(evidence.getByText(/Active health unhealthy; circuit open;.*not eligible/)).toBeTruthy();
+    expect(evidence.getByText(`Members: ${String(total)} (worker); retained; ${eligibility}.`)).toBeTruthy();
+    expect(evidence.getByText(memberText)).toBeTruthy();
     expect(evidence.getByText(/membership unchanged/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Open Overview" }).getAttribute("href")).toBe("/");
     expect(screen.queryByRole("button", { name: /Review correction|Open Ask Jul/ })).toBeNull();

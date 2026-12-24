@@ -580,6 +580,16 @@ describe("GA resilience operability", () => {
     expect(screen.getAllByText("none (transport only)")).toHaveLength(2);
     expect(screen.queryByText("Live resilience unavailable")).toBeNull();
   });
+  it("shows a probe-ready pool as recovering without counting it as ordinarily eligible", async () => {
+    const recovering = {
+      ...pool, verdict: "recovering", eligible: 0, probe_eligible: 1, by_state: { circuit_half_open: 1 },
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve([recovering]) }));
+    render(<AppResilience name="api" />, { wrapper: Wrapper });
+    expect(await screen.findByText("http: recovering")).toBeInTheDocument();
+    expect(screen.getByText("Ordinary eligible backends").nextElementSibling).toHaveTextContent(/^0$/);
+    expect(screen.getByText("Recovery probe eligible backends").nextElementSibling).toHaveTextContent(/^1$/);
+  });
   it("reports a missing live pool without inventing healthy or zero state", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ok: true, json: () => Promise.resolve([])}));
     render(<AppResilience name="api" />, {wrapper: Wrapper});

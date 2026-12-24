@@ -75,8 +75,10 @@ export function AppResilience({ name }: { readonly name: string }) {
               <dd>{pool.limits.max_active_per_backend || "unlimited"}</dd>
               <dt>Pending timeout</dt>
               <dd>{pool.limits.pending_timeout ?? "request context only"}</dd>
-              <dt>Eligible backends</dt>
+              <dt>Ordinary eligible backends</dt>
               <dd>{pool.eligible}</dd>
+              <dt>Recovery probe eligible backends</dt>
+              <dd>{pool.probe_eligible ?? "unknown"}</dd>
               <dt>Total attempt limit</dt>
               <dd>{pool.limits.retry_attempts || "each distinct backend once"}</dd>
               <dt>Retry budget</dt>

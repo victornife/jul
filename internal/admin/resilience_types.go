@@ -18,10 +18,11 @@ type PoolResilience struct {
 
 	Limits ResilienceLimits `json:"limits"`
 
-	Active      int64 `json:"active"`
-	Pending     int64 `json:"pending"`
-	Connections int64 `json:"connections"`
-	Eligible    int   `json:"eligible"`
+	Active        int64 `json:"active"`
+	Pending       int64 `json:"pending"`
+	Connections   int64 `json:"connections"`
+	Eligible      int   `json:"eligible"`       // ordinary requests, excluding probes
+	ProbeEligible int   `json:"probe_eligible"` // backends with a free recovery-probe slot
 
 	// ByState always carries every state, including zeroes. A missing key reads
 	// as "no data" to a consumer rather than "none in that state".

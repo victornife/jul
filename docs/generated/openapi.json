@@ -9924,6 +9924,14 @@
                     "type": "integer",
                     "format": "int64"
                   },
+                  "ordinary_eligible": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "probe_eligible": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
                   "retained": {
                     "type": "boolean"
                   },

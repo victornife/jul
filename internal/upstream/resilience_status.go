@@ -5,16 +5,16 @@ package upstream
 
 import "time"
 
-// effectiveState is the one place capacity is folded into a backend's state.
-//
-// Backend.State cannot answer it alone: capacity is a pool-level limit and the
-// backend does not know it. Three callers need the same answer — the scrape-time
-// stats, the registry snapshot the Console renders, and the resilience API — and
-// when this logic was written out at each of them they were one edit away from
-// disagreeing about whether a full backend is "available".
 func effectiveState(b *Backend, maxActivePerBackend int64) BackendState {
 	st := b.State()
-	if st == StateAvailable && maxActivePerBackend > 0 && b.Inflight() >= maxActivePerBackend {
+	if st == StateAvailable {
+		return stateWithCapacity(st, maxActivePerBackend > 0 && b.Inflight() >= maxActivePerBackend)
+	}
+	return st
+}
+
+func stateWithCapacity(st BackendState, atCapacity bool) BackendState {
+	if st == StateAvailable && atCapacity {
 		return StateAtCapacity
 	}
 	return st
@@ -50,8 +50,7 @@ type BackendResilience struct {
 	Address  string
 	Weight   int
 	Inflight int64
-	// State folds in capacity and active health, so it can differ from
-	// Circuit.State. Circuit.State is what the breaker itself thinks.
+	// State folds in capacity. CircuitStatus already includes active health.
 	State BackendState
 	CircuitStatus
 }
@@ -62,12 +61,12 @@ type PoolResilience struct {
 	Scheme string
 	Limits ResilienceLimits
 
-	Active      int64
-	Pending     int64
-	Connections int64
-	// Eligible counts backends that could take a request right now.
-	Eligible int
-	ByState  map[BackendState]int
+	Active        int64
+	Pending       int64
+	Connections   int64
+	Eligible      int // ordinary requests, excluding half-open probes
+	ProbeEligible int // half-open backends that can admit another recovery probe
+	ByState       map[BackendState]int
 
 	Backends []BackendResilience
 	Budget   BudgetStatus
@@ -111,17 +110,23 @@ func (p *Pool) Resilience() PoolResilience {
 	}
 	perBackend := lim.MaxActivePerBackend
 	for _, b := range p.Backends() {
-		st := effectiveState(b, perBackend)
+		circuit := b.CircuitStatus()
+		inflight := b.Inflight()
+		atCapacity := perBackend > 0 && inflight >= perBackend
+		st := stateWithCapacity(circuit.State, atCapacity)
 		out.ByState[st]++
-		if st == StateAvailable {
+		switch {
+		case st == StateAvailable:
 			out.Eligible++
+		case st == StateCircuitHalfOpen && circuit.eligible && !atCapacity:
+			out.ProbeEligible++
 		}
 		out.Backends = append(out.Backends, BackendResilience{
 			Address:       b.Address,
 			Weight:        b.Weight(),
-			Inflight:      b.Inflight(),
+			Inflight:      inflight,
 			State:         st,
-			CircuitStatus: b.CircuitStatus(),
+			CircuitStatus: circuit,
 		})
 	}
 	return out

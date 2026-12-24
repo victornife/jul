@@ -141,17 +141,22 @@ func projectDiscoveryMembers(health upstream.PoolHealth) adminapi.DiagnosisDisco
 		Source: source, Total: health.Total, Truncated: health.Total > len(health.Members),
 		Sampled: make([]adminapi.DiagnosisDiscoveryMember, 0, len(health.Members)),
 	}
-	eligible := 0
+	ordinary, probes := 0, 0
 	for _, m := range health.Members {
 		out.Sampled = append(out.Sampled, adminapi.DiagnosisDiscoveryMember{
 			Active: m.Active, Circuit: string(m.Circuit), AtCapacity: m.AtCapacity, Eligible: m.Eligible,
 		})
 		if m.Eligible {
-			eligible++
+			if m.Circuit == upstream.StateCircuitHalfOpen {
+				probes++
+			} else {
+				ordinary++
+			}
 		}
 	}
 	if !out.Truncated {
-		out.Eligible = new(eligible)
+		out.Eligible = new(ordinary + probes)
+		out.OrdinaryEligible, out.ProbeEligible = new(ordinary), new(probes)
 	}
 	return out
 }

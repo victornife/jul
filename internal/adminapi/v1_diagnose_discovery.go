@@ -34,12 +34,14 @@ type DiagnosisDiscovery struct {
 }
 
 type DiagnosisDiscoveryMembers struct {
-	Source    string                     `json:"source"`
-	Retained  bool                       `json:"retained"`
-	Total     int                        `json:"total"`
-	Truncated bool                       `json:"truncated"`
-	Eligible  *int                       `json:"eligible,omitempty"`
-	Sampled   []DiagnosisDiscoveryMember `json:"samples"`
+	Source           string                     `json:"source"`
+	Retained         bool                       `json:"retained"`
+	Total            int                        `json:"total"`
+	Truncated        bool                       `json:"truncated"`
+	Eligible         *int                       `json:"eligible,omitempty"`
+	OrdinaryEligible *int                       `json:"ordinary_eligible,omitempty"`
+	ProbeEligible    *int                       `json:"probe_eligible,omitempty"`
+	Sampled          []DiagnosisDiscoveryMember `json:"samples"`
 }
 
 type DiagnosisDiscoveryMember struct {
