@@ -31,6 +31,8 @@ type AccessRecord struct {
 	Status   int
 	Bytes    int64
 	Duration time.Duration
+	// CompletedAt is the normal handler return, not acknowledgment of delivery.
+	CompletedAt time.Time
 	// Client is the canonical client address derived by internal/clientaddr:
 	// the transport peer unless the listener trusts the peer as a proxy.
 	Client string
@@ -304,6 +306,9 @@ func AccessLogSet(set *AccessSinkSet) Middleware {
 					Proto:           r.Proto,
 					TLS:             r.TLS != nil,
 					ServingListener: respwriter.ServingListener(r.Context()),
+				}
+				if completed {
+					record.CompletedAt = start.Add(record.Duration)
 				}
 				if id, ok := clientaddr.FromContext(r.Context()); ok {
 					record.ClientSource, record.ClientResult = id.Source.String(), id.Result.String()

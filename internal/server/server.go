@@ -401,6 +401,16 @@ type runtimeState struct {
 	ActivatedAt   time.Time
 	ActivationID  uint64
 	newActivation bool
+	publishedAt   time.Time
+	previous      ServingPublication
+}
+
+// ServingPublication identifies one installed activation, not a prepared
+// handler generation. A failed candidate never becomes a publication.
+type ServingPublication struct {
+	Generation   uint64
+	ActivationID uint64
+	At           time.Time
 }
 
 // storeRuntimeState publishes state, stamping when it began serving. A
@@ -417,10 +427,17 @@ func (s *Server) storeRuntimeState(state *runtimeState) {
 	}
 	if prev == nil {
 		state.ActivationID = 1
+		state.publishedAt = state.ActivatedAt
 	} else if !same || state.newActivation {
 		state.ActivationID = prev.ActivationID + 1
+		state.publishedAt = state.ActivatedAt
+		if same {
+			state.publishedAt = time.Now()
+		}
+		state.previous = ServingPublication{Generation: prev.Generation, ActivationID: prev.ActivationID, At: prev.publishedAt}
 	} else {
 		state.ActivationID = prev.ActivationID
+		state.publishedAt, state.previous = prev.publishedAt, prev.previous
 	}
 	state.newActivation = false
 	s.runtimeState.Store(state)
@@ -684,6 +701,10 @@ type LiveSnapshot struct {
 	// ActivationID distinguishes process-local publications even if an earlier
 	// effective version is later restored.
 	ActivationID uint64
+	// PublishedAt and PreviousPublication refer to activations, including
+	// publications that reused the same handlers and effective version.
+	PublishedAt         time.Time
+	PreviousPublication ServingPublication
 }
 
 // ReadPoolHealth reads a named pool from the same generation snapshot that
@@ -729,6 +750,8 @@ func (s *Server) LiveSnapshot() LiveSnapshot {
 			Exchanges:             s.exchanges,
 			ActivatedAt:           rs.ActivatedAt,
 			ActivationID:          rs.ActivationID,
+			PublishedAt:           rs.publishedAt,
+			PreviousPublication:   rs.previous,
 		}
 	}
 	return LiveSnapshot{Listeners: map[string]BoundListenerInfo{}, Exchanges: s.exchanges}

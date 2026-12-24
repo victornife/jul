@@ -295,6 +295,7 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         <p>{d.summary}</p>
       </header>
       {d.triage ? <TriageFinding d={d.triage} /> : null}
+      {d.change ? <ChangeFinding d={d.change} /> : null}
       {d.lifecycle ? <LifecycleFinding d={d.lifecycle} /> : null}
       {d.tls ? (
         <p>
@@ -585,6 +586,47 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         {d.provenance.provider}
       </p>
     </article>
+  );
+}
+
+function ChangeFinding({ d }: { readonly d: NonNullable<Diagnosis["change"]> }) {
+  const { has } = usePermission();
+  const navigate = useNavigate();
+  return (
+    <section aria-label="Change investigation evidence" className="space-y-2">
+      <p>{d.state.replaceAll("_", " ")} · {d.config_authority} authority · activation {d.activation_id}</p>
+      {([["Original operation", d.original], ["Recovery operation", d.recovery]] as const).map(
+        ([label, receipt]) => receipt ? (
+          <p key={label}>
+            {label}: <code>{receipt.apply_id}</code> · {receipt.outcome ?? receipt.state} ·{" "}
+            {receipt.serving_relation}
+            {receipt.publication_activation ? ` · activation ${String(receipt.publication_activation)}` : ""}
+          </p>
+        ) : null,
+      )}
+      {d.disk ? (
+        <p>
+          Persisted source <code>{d.disk.source_version ?? "unknown"}</code> · serving source{" "}
+          <code>{d.disk.serving_base_version ?? "unknown"}</code> · {d.disk.relation}
+        </p>
+      ) : null}
+      {d.history ? (
+        <p>
+          History snapshot <code>{d.history.snapshot_id}</code>{" "}
+          {has("history:read") ? (
+            <button type="button" onClick={() => void navigate("/history")}>Open Configuration History</button>
+          ) : null}
+        </p>
+      ) : null}
+      {d.route ? <TriageFinding d={d.route} /> : null}
+      {d.control ? <TriageFinding d={d.control} /> : null}
+      {([["Prior", d.prior_check], ["Current", d.route_check], ["Control", d.control_check]] as const).map(([label, check]) => check ? (
+        <p key={label}>
+          {label} {check.route_id}: HTTP {check.status} at {check.completed_at ?? check.time} (generation {check.generation}, request {check.request_id})
+          {check.response_source ? ` — ${check.response_source} response` : ""}
+        </p>
+      ) : null)}
+    </section>
   );
 }
 
@@ -1441,6 +1483,15 @@ export function DiagnosePanel() {
   const [traceId, setTraceId] = useState("");
   const [wafRequestId, setWafRequestId] = useState("");
   const [applyId, setApplyId] = useState(() => handoffDiagnosis?.scope.apply_id ?? "");
+  const [changeRoute, setChangeRoute] = useState("");
+  const [recoveryApply, setRecoveryApply] = useState("");
+  const [restoredVersion, setRestoredVersion] = useState("");
+  const [priorActivation, setPriorActivation] = useState("");
+  const [restoredActivation, setRestoredActivation] = useState("");
+  const [controlRoute, setControlRoute] = useState("");
+  const [routeRequest, setRouteRequest] = useState("");
+  const [priorRequest, setPriorRequest] = useState("");
+  const [controlRequest, setControlRequest] = useState("");
   const [poolScheme, setPoolScheme] = useState<"http" | "https">("http");
   const [sentVersion, setSentVersion] = useState("");
   const [sentBoot, setSentBoot] = useState("");
@@ -1525,8 +1576,9 @@ export function DiagnosePanel() {
   const tlsQuestion = question === "tls";
   const backendTLSQuestion = question === "backend_tls";
   const triageQuestion = question === "triage";
+  const changeQuestion = question === "change";
   const selectsPool = poolQuestion || (triageQuestion && triageScope === "pool");
-  const expectedTarget = reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion || triageQuestion;
+  const expectedTarget = reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || changeQuestion;
   const needsRoute =
     !reloadQuestion && !wafQuestion && !tlsQuestion && !backendTLSQuestion && !triageQuestion &&
     (!poolQuestion || Boolean(requestId.trim()));
@@ -1543,6 +1595,10 @@ export function DiagnosePanel() {
     invalidWAF ||
     (backendTLSQuestion && (backendRouteId.trim() === "") === (backendPool.trim() === "")) ||
     (reloadQuestion && (applyId.trim() === "" || applyId.trim().length > 64)) ||
+    (changeQuestion &&
+      (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(changeRoute.trim()) ||
+        [priorActivation, restoredActivation].some((v) => v.trim() &&
+          (!/^[1-9][0-9]*$/.test(v.trim()) || !Number.isSafeInteger(Number(v)))))) ||
     (diskQuestion && !has("diagnose:disk")) ||
     (tlsQuestion && listen.trim() === "") ||
     (triageQuestion &&
@@ -1572,8 +1628,21 @@ export function DiagnosePanel() {
     const target = optionalTarget(targetVersion, targetBoot);
     const input: DiagnoseInput = {
       ...(question !== "route" ? { question } : {}),
-      ...(reloadQuestion ? { apply_id: applyId.trim() } : {}),
+      ...(reloadQuestion || (changeQuestion && applyId.trim()) ? { apply_id: applyId.trim() } : {}),
       ...(expectedTarget && target ? { target } : {}),
+      ...(changeQuestion ? {
+        route_id: changeRoute.trim(),
+        change: {
+          ...(recoveryApply.trim() ? { recovery_apply_id: recoveryApply.trim() } : {}),
+          ...(restoredVersion.trim() ? { restored_source_version: restoredVersion.trim() } : {}),
+          ...(priorActivation.trim() ? { prior_activation: Number(priorActivation) } : {}),
+          ...(restoredActivation.trim() ? { restored_activation: Number(restoredActivation) } : {}),
+          ...(controlRoute.trim() ? { control_route_id: controlRoute.trim() } : {}),
+          ...(routeRequest.trim() ? { route_request_id: routeRequest.trim() } : {}),
+          ...(priorRequest.trim() ? { prior_request_id: priorRequest.trim() } : {}),
+          ...(controlRequest.trim() ? { control_request_id: controlRequest.trim() } : {}),
+        },
+      } : {}),
       ...(tlsQuestion ? { listen: listen.trim(), sni: host.trim(), ...(tlsRouteId.trim() ? { route_id: tlsRouteId.trim() } : {}) } : {}),
       ...(tlsCheck ? { tls_check: true } : {}),
       ...(selectsPool ? { pool: pool.trim(), pool_scheme: poolScheme } : {}),
@@ -1867,6 +1936,7 @@ export function DiagnosePanel() {
               ["traffic", "Which traffic control decided this request?"],
               ["waf", "What did WAF record for this transaction?"],
               ["reload", "What happened to this exact managed apply?"],
+              ["change", "What changed, and is recovery verified?"],
               ["disk", "Does the configured source route differently than serving?"],
               ["tls", "Which certificate is installed for this listener and SNI?"],
               ["backend_tls", "What TLS policy and outcomes are observed at the backend?"],
@@ -2001,6 +2071,23 @@ export function DiagnosePanel() {
         ) : null}
         {reloadQuestion ? (
           <>{field("Exact managed apply ID", "apply-id", applyId, setApplyId)}<p>A preflight diagnosis reference also works here.</p></>
+        ) : changeQuestion ? (
+          <>
+            {field("Stable affected route ID", "change-route", changeRoute, setChangeRoute)}
+            {field("Original managed apply ID (optional)", "apply-id", applyId, setApplyId)}
+            {field("Managed rollback apply ID (optional)", "recovery-apply", recoveryApply, setRecoveryApply)}
+            {field("Expected restored source fingerprint", "restored-version", restoredVersion, setRestoredVersion)}
+            {field("Prior file-owned activation", "prior-activation", priorActivation, setPriorActivation)}
+            {field("Expected restored file-owned activation", "restored-activation", restoredActivation, setRestoredActivation)}
+            {field("Control route ID", "control-route", controlRoute, setControlRoute)}
+            {field("Current affected route request ID", "route-request", routeRequest, setRouteRequest)}
+            {field("Prior affected route request ID", "prior-request", priorRequest, setPriorRequest)}
+            {field("Fresh control route request ID", "control-request", controlRequest, setControlRequest)}
+            <p className="col-span-2 text-xs text-jul-muted">
+              Recover separately through History or the file owner. File-owned verification also
+              requires the original boot ID. Diagnose does not issue the verification traffic.
+            </p>
+          </>
         ) : tlsQuestion ? (
           <>
             {field("TLS listener", "tls-listen", listen, setListen)}

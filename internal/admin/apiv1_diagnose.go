@@ -125,14 +125,18 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 		WindowSec:      req.WindowSec,
 	}
 	question := strings.ToLower(strings.TrimSpace(req.Question))
+	if question != adminapi.DiagnosisQuestionChange && req.Change != nil {
+		return sc, "change references apply to the change question only"
+	}
 	if question != adminapi.DiagnosisQuestionTLS && (req.SNI != "" || req.TLSCheck) {
 		return sc, "sni and tls_check apply to the tls question only"
 	}
-	if question != adminapi.DiagnosisQuestionReload && strings.TrimSpace(req.ApplyID) != "" {
-		return sc, "apply_id applies to the reload question only"
+	if question != adminapi.DiagnosisQuestionReload && question != adminapi.DiagnosisQuestionChange && strings.TrimSpace(req.ApplyID) != "" {
+		return sc, "apply_id applies to the reload or change question"
 	}
-	if question != adminapi.DiagnosisQuestionBackendTLS && question != adminapi.DiagnosisQuestionTLS && question != adminapi.DiagnosisQuestionTriage && sc.RouteID != "" {
-		return sc, "route_id applies to the tls, backend_tls, and triage questions only"
+	if question != adminapi.DiagnosisQuestionBackendTLS && question != adminapi.DiagnosisQuestionTLS &&
+		question != adminapi.DiagnosisQuestionTriage && question != adminapi.DiagnosisQuestionChange && sc.RouteID != "" {
+		return sc, "route_id applies to the tls, backend_tls, triage, and change questions only"
 	}
 	if question != adminapi.DiagnosisQuestionTriage && sc.WindowSec != 0 {
 		return sc, "window_seconds applies to the triage question only"
@@ -178,6 +182,12 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			sc.EventID != "" || sc.TraceID != "" || req.SentUnder != nil || strings.TrimSpace(req.ApplyID) != "" {
 			return sc, "disk diagnosis accepts only a route request and an optional target"
 		}
+	case adminapi.DiagnosisQuestionChange:
+		sc.Question = q
+		sc.ApplyID = strings.TrimSpace(req.ApplyID)
+		if reason := validateChangeReferences(&sc, req); reason != "" {
+			return sc, reason
+		}
 	case adminapi.DiagnosisQuestionTLS:
 		sc.Question = q
 		return normalizeTLSDiagnosisScope(sc, req)
@@ -211,7 +221,7 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, ""
 		}
 	default:
-		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage or lifecycle"
+		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle or change"
 	}
 	if sc.EventID != "" || sc.TraceID != "" {
 		return sc, "event_id and trace_id apply to the waf question only"
@@ -253,6 +263,11 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 // abandons the rest. The worker keeps the principal's slot until it finishes,
 // so an abandoned read still counts against the one-diagnosis limit.
 func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.DiagnosisScope, req adminapi.DiagnoseRequest) (adminapi.Diagnosis, int, error) {
+	if scope.Question == adminapi.DiagnosisQuestionChange {
+		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
+			return s.readChangeDiagnosis(ctx, r, live, d, req, authorized)
+		})
+	}
 	if scope.Question == adminapi.DiagnosisQuestionLifecycle {
 		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
 			return s.readLifecycleDiagnosis(ctx, r, live, d, authorized)
@@ -653,6 +668,7 @@ func diagnosisReloadReceipt(record ManagedApplyRecord, pending adminapi.PendingR
 		reload := result.Reload
 		receipt.Outcome = adminapi.ReloadOutcome(reload.Outcome)
 		receipt.Published = reload.Published
+		receipt.PublicationActivation = reload.PublicationActivation
 		receipt.Persisted = receipt.Persisted || reload.Persisted
 		if reload.ServingVersion != "" {
 			receipt.ServingVersion = reload.ServingVersion
@@ -764,6 +780,19 @@ func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationSta
 	if access != diagnose.ObservationRead {
 		return diagnose.Observation{State: access}
 	}
+	var matches []diagnose.Record
+	obs := s.scanDiagnosisTail(ctx, func(e observability.LogEntry) {
+		if e.RequestID == id {
+			matches = append(matches, diagnosisLogRecord(e))
+		}
+	})
+	if obs.State == diagnose.ObservationRead {
+		obs.Matches = matches
+	}
+	return obs
+}
+
+func (s *Server) scanDiagnosisTail(ctx context.Context, visit func(observability.LogEntry)) diagnose.Observation {
 	entries := s.deps.RecentLogs(diagnose.MaxRecords)
 	if len(entries) > diagnose.MaxRecords {
 		return diagnose.Observation{State: diagnose.ObservationLimit, Limit: "records"}
@@ -783,9 +812,7 @@ func (s *Server) observeTail(ctx context.Context, access diagnose.ObservationSta
 			return diagnose.Observation{State: diagnose.ObservationLimit, Limit: "bytes", Records: i, Bytes: bytes}
 		}
 		bytes += size
-		if e.RequestID == id {
-			obs.Matches = append(obs.Matches, diagnosisLogRecord(e))
-		}
+		visit(e)
 	}
 	obs.Records, obs.Bytes = len(entries), bytes
 	return obs

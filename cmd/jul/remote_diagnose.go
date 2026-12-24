@@ -24,6 +24,7 @@ type remoteDiagnoseFlags struct {
 	windowSeconds                                           int
 	eventID, traceID                                        string
 	applyID                                                 string
+	change                                                  adminapi.DiagnosisChangeReferences
 	sni                                                     string
 	tlsCheck                                                bool
 	sentVersion, sentBoot, targetVersion, targetBoot        string
@@ -43,14 +44,22 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, or lifecycle")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, or change")
 	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream, backend_tls, or triage")
-	fs.StringVar(&f.routeID, "route-id", "", "stable route identifier for the tls, backend_tls, and triage questions")
+	fs.StringVar(&f.routeID, "route-id", "", "stable route identifier for the tls, backend_tls, triage, and change questions")
 	fs.IntVar(&f.windowSeconds, "window-seconds", 0, "triage sample window (5 to 60 seconds; default 10)")
 	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
 	fs.StringVar(&f.eventID, "event-id", "", "Jul-issued WAF event ID")
 	fs.StringVar(&f.traceID, "trace-id", "", "WAF trace ID hint (not an event identity)")
-	fs.StringVar(&f.applyID, "apply-id", "", "exact managed apply ID or preflight diagnosis reference for --question reload")
+	fs.StringVar(&f.applyID, "apply-id", "", "exact managed apply ID or preflight reference for --question reload or change")
+	fs.StringVar(&f.change.RecoveryApplyID, "recovery-apply-id", "", "exact managed rollback receipt for --question change")
+	fs.StringVar(&f.change.RestoredSourceVersion, "restored-source-version", "", "expected canonical source fingerprint after separate recovery")
+	fs.Uint64Var(&f.change.PriorActivation, "prior-activation", 0, "previous same-boot activation for file-owned recovery")
+	fs.Uint64Var(&f.change.RestoredActivation, "restored-activation", 0, "exact expected same-boot activation for file-owned recovery")
+	fs.StringVar(&f.change.ControlRouteID, "control-route-id", "", "distinct healthy control route for --question change")
+	fs.StringVar(&f.change.RouteRequestID, "route-request-id", "", "completed current request on the affected route")
+	fs.StringVar(&f.change.PriorRequestID, "prior-request-id", "", "comparable completed request on the affected route before publication")
+	fs.StringVar(&f.change.ControlRequestID, "control-request-id", "", "completed post-recovery request on the control route")
 	fs.StringVar(&f.listen, "listen", "", "listener address, when several accept the host")
 	fs.StringVar(&f.requestID, "request-id", "", "X-Request-ID the request carried")
 	fs.StringVar(&f.intended, "intended-target", "", "location target or upstream name the request should reach")
@@ -86,14 +95,21 @@ func cmdRemoteDiagnose(args []string) int {
 	tlsQuestion := question == adminapi.DiagnosisQuestionTLS
 	backendTLSQuestion := question == adminapi.DiagnosisQuestionBackendTLS
 	triageQuestion := question == adminapi.DiagnosisQuestionTriage
+	changeQuestion := question == adminapi.DiagnosisQuestionChange
+	if changeQuestion && strings.TrimSpace(f.routeID) == "" {
+		return renderUsageError(common.json, "diagnose", "--route-id is required for the change question")
+	}
+	if !changeQuestion && f.change != (adminapi.DiagnosisChangeReferences{}) {
+		return renderUsageError(common.json, "diagnose", "recovery references apply to the change question only")
+	}
 	if backendTLSQuestion && (strings.TrimSpace(f.routeID) == "") == (strings.TrimSpace(f.pool) == "") {
 		return renderUsageError(common.json, "diagnose", "the backend_tls question requires exactly one of --route-id or --pool")
 	}
-	if !backendTLSQuestion && !tlsQuestion && !triageQuestion && strings.TrimSpace(f.routeID) != "" {
-		return renderUsageError(common.json, "diagnose", "--route-id applies to the tls, backend_tls, and triage questions only")
+	if !backendTLSQuestion && !tlsQuestion && !triageQuestion && !changeQuestion && strings.TrimSpace(f.routeID) != "" {
+		return renderUsageError(common.json, "diagnose", "--route-id applies to the tls, backend_tls, triage, and change questions only")
 	}
 	if !triageQuestion && f.windowSeconds != 0 {
-		return renderUsageError(common.json, "diagnose", "--window-seconds applies to the triage question only")
+		return renderUsageError(common.json, "diagnose", "--window-seconds applies to triage only")
 	}
 	if tlsQuestion && strings.TrimSpace(f.listen) == "" {
 		return renderUsageError(common.json, "diagnose", "--listen is required for the tls question")
@@ -119,8 +135,8 @@ func cmdRemoteDiagnose(args []string) int {
 			f.sentVersion != "" || f.sentBoot != "" || methodProvided || f.scheme != "" {
 			return renderUsageError(common.json, "diagnose", "the reload question accepts only --apply-id and an optional target")
 		}
-	} else if strings.TrimSpace(f.applyID) != "" {
-		return renderUsageError(common.json, "diagnose", "--apply-id applies to the reload question only")
+	} else if !changeQuestion && strings.TrimSpace(f.applyID) != "" {
+		return renderUsageError(common.json, "diagnose", "--apply-id applies to the reload or change question")
 	}
 	if diskQuestion && (strings.TrimSpace(f.requestID) != "" || strings.TrimSpace(f.intended) != "" ||
 		strings.TrimSpace(f.sentVersion) != "" || strings.TrimSpace(f.sentBoot) != "" ||
@@ -167,6 +183,9 @@ func cmdRemoteDiagnose(args []string) int {
 		EventID: f.eventID, TraceID: f.traceID, ApplyID: f.applyID, SNI: f.sni, TLSCheck: f.tlsCheck,
 		RouteID: f.routeID, WindowSec: f.windowSeconds,
 	}
+	if changeQuestion {
+		req.Change = &f.change
+	}
 	if standalone {
 		req.Method = ""
 		fs.Visit(func(f *flag.Flag) {
@@ -189,7 +208,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
 	}
 	switch question {
-	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionBackendTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionLifecycle:
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionBackendTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionLifecycle, adminapi.DiagnosisQuestionChange:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -286,6 +305,38 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	}
 	if d.Triage != nil {
 		renderTriage(w, d.Triage)
+	}
+	if c := d.Change; c != nil {
+		fmt.Fprintf(w, "Change: %s; %s authority, current activation %d\n", c.State, c.Authority, c.ActivationID)
+		for _, r := range []*adminapi.DiagnosisReload{c.Original, c.Recovery} {
+			if r != nil {
+				fmt.Fprintf(w, "  Operation %s: %s (%s), activation %d\n", r.ApplyID, r.Outcome, r.ServingRelation, r.PublicationActivation)
+			}
+		}
+		if c.Disk != nil {
+			fmt.Fprintf(w, "  Persisted source %s; serving source %s; %s\n", c.Disk.SourceVersion, c.Disk.ServingBaseVersion, c.Disk.Relation)
+		}
+		if c.History != nil {
+			fmt.Fprintf(w, "  History snapshot: %s (operation %s)\n", c.History.SnapshotID, c.History.ApplyID)
+		}
+		for _, t := range []*adminapi.DiagnosisTriage{c.Route, c.Control} {
+			if t != nil {
+				renderTriage(w, t)
+			}
+		}
+		for _, check := range []*adminapi.DiagnosisChangeCheck{c.PriorCheck, c.RouteCheck, c.ControlCheck} {
+			if check != nil {
+				at := check.CompletedAt
+				if at == "" {
+					at = check.Time
+				}
+				fmt.Fprintf(w, "  Observed %s: HTTP %d at %s (generation %d, request %s)", check.RouteID, check.Status, at, check.Generation, check.RequestID)
+				if check.ResponseSource != "" {
+					fmt.Fprintf(w, "; %s response", check.ResponseSource)
+				}
+				fmt.Fprintln(w)
+			}
+		}
 	}
 	if l := d.Lifecycle; l != nil {
 		fmt.Fprintf(w, "Lifecycle: route %s; last observed %s; dispatch %s; WAF %s; cache %s\n",

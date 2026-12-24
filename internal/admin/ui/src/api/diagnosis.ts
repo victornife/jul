@@ -204,6 +204,7 @@ export const DiagnosisReloadSchema = z.object({
   deadline: z.string().optional(),
   persisted: z.boolean(),
   published: z.boolean(),
+  publication_activation: z.number().optional(),
   persisted_version: z.string().optional(),
   desired_version: z.string().optional(),
   serving_version: z.string().optional(),
@@ -305,6 +306,30 @@ const DiagnosisTriageSchema = z.object({
 });
 export type DiagnosisTriage = z.infer<typeof DiagnosisTriageSchema>;
 
+const DiagnosisChangeCheckSchema = z.object({
+  time: z.string(),
+  completed_at: z.string().optional(),
+  response_source: z.literal("upstream").optional(),
+  route_id: z.string(),
+  request_id: z.string(),
+  status: z.number(),
+  generation: z.number(),
+});
+const DiagnosisChangeSchema = z.object({
+  state: z.string(),
+  config_authority: z.enum(["file_owned", "managed"]),
+  activation_id: z.number(),
+  original: DiagnosisReloadSchema.optional(),
+  recovery: DiagnosisReloadSchema.optional(),
+  disk: DiagnosisDiskSchema.optional(),
+  history: z.object({ snapshot_id: z.string(), apply_id: z.string() }).optional(),
+  route: DiagnosisTriageSchema.optional(),
+  control: DiagnosisTriageSchema.optional(),
+  route_check: DiagnosisChangeCheckSchema.optional(),
+  prior_check: DiagnosisChangeCheckSchema.optional(),
+  control_check: DiagnosisChangeCheckSchema.optional(),
+});
+
 export const DiagnosisSchema = z.object({
   schema: z.literal("jul.diagnosis.v1"),
   code: z.string(),
@@ -319,7 +344,7 @@ export const DiagnosisSchema = z.object({
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
     question: z
-      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle"])
+      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle", "change"])
       .optional(),
     sni: z.string().optional(),
     tls_check: z.boolean().optional(),
@@ -338,6 +363,7 @@ export const DiagnosisSchema = z.object({
   reload: DiagnosisReloadSchema.optional(),
   disk: DiagnosisDiskSchema.optional(),
   triage: DiagnosisTriageSchema.optional(),
+  change: DiagnosisChangeSchema.optional(),
   lifecycle: z
     .object({
       route_id: z.string().optional(),
