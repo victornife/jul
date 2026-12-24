@@ -1004,6 +1004,7 @@ func allHelpTopics() []helpTopic {
 				"jul diagnose --question auth --route-id ID [--target-version V --target-boot ID] [--json]",
 				"jul diagnose --question pressure [--target-version V --target-boot ID] [--json]",
 				"jul diagnose --question admission --listen ADDR [--target-version V --target-boot ID] [--json]",
+				"jul diagnose --question discovery --pool NAME [--pool-scheme http|https] [--target-version V --target-boot ID] [--json]",
 				"Use --scheme https when the diagnosed request arrived over TLS; the default is http.",
 			},
 			Scope:        "Remote (/api/v1/diagnose) · requires status:read. Request evidence needs observability:read and cache decisions need cache:inspect. Only --tls-check opens a connection and requires diagnose:tls-check.",

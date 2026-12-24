@@ -716,6 +716,14 @@ type LiveSnapshot struct {
 // ReadPoolHealth reads a named pool from the same generation snapshot that
 // handlers use. A publication racing this read invalidates its fence.
 func (s *Server) ReadPoolHealth(generation uint64, key upstream.PoolSnapshotKey, limit int) (upstream.PoolHealth, bool, func() bool) {
+	return s.readPoolHealth(generation, key, limit, (*upstream.PoolSnapshot).ReadHealth)
+}
+
+func (s *Server) ReadDiscoveryHealth(generation uint64, key upstream.PoolSnapshotKey, limit int) (upstream.PoolHealth, bool, func() bool) {
+	return s.readPoolHealth(generation, key, limit, (*upstream.PoolSnapshot).ReadDiscoveryHealth)
+}
+
+func (s *Server) readPoolHealth(generation uint64, key upstream.PoolSnapshotKey, limit int, read func(*upstream.PoolSnapshot, int) (upstream.PoolHealth, func() bool)) (upstream.PoolHealth, bool, func() bool) {
 	g := s.handlers.Load()
 	current := func() bool { return s.handlers.Load() == g }
 	if g == nil || g.genID != generation {
@@ -725,7 +733,7 @@ func (s *Server) ReadPoolHealth(generation uint64, key upstream.PoolSnapshotKey,
 	if pool == nil {
 		return upstream.PoolHealth{}, false, current
 	}
-	health, membership := pool.ReadHealth(limit)
+	health, membership := read(pool, limit)
 	return health, true, func() bool { return current() && membership() }
 }
 

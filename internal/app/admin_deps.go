@@ -184,13 +184,14 @@ func AdaptResilience(in []upstream.PoolResilience) []admin.PoolResilience {
 			byState[string(st)] = n
 		}
 		ap := admin.PoolResilience{
-			Name:        p.Name,
-			Scheme:      p.Scheme,
-			Active:      p.Active,
-			Pending:     p.Pending,
-			Connections: p.Connections,
-			Eligible:    p.Eligible,
-			ByState:     byState,
+			Name:          p.Name,
+			Scheme:        p.Scheme,
+			Active:        p.Active,
+			Pending:       p.Pending,
+			Connections:   p.Connections,
+			Eligible:      p.Eligible,
+			ProbeEligible: p.ProbeEligible,
+			ByState:       byState,
 			Limits: admin.ResilienceLimits{
 				MaxActiveRequests:        p.Limits.MaxActiveRequests,
 				MaxActivePerBackend:      p.Limits.MaxActivePerBackend,

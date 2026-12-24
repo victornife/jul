@@ -154,6 +154,8 @@ func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 	for _, args := range [][]string{
 		{"--question", "upstream"},
 		{"--question", "admission"},
+		{"--question", "discovery"},
+		{"--question", "discovery", "--pool", "api", "--ask"},
 		{"--question", "pressure", "--ask"},
 		{"--question", "upstream", "--pool", "api", "--ask"},
 		{"--question", "traffic", "--host", "test", "--path", "/"},
@@ -165,6 +167,43 @@ func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 				t.Fatalf("invalid arguments %v succeeded: %s %s", args, out, errOut)
 			}
 		})
+	}
+}
+
+func TestRenderDiscoveryFindingDoesNotPresentPartialEligibilityAsZero(t *testing.T) {
+	var out bytes.Buffer
+	renderDiscoveryFinding(&out, adminapi.Diagnosis{
+		Scope: adminapi.DiagnosisScope{Pool: "api", PoolScheme: "https"},
+		Discovery: &adminapi.DiagnosisDiscovery{
+			Source: "upstream.discovery_worker", Provider: "dns_srv", Worker: 3, LatestOutcome: "failed",
+			Membership: &adminapi.DiagnosisDiscoveryMembers{
+				Total: 17, Source: "worker", Truncated: true, Retained: true,
+			},
+		},
+	})
+	for _, want := range []string{
+		"Serving pool: api (https)", "last result failed", "Members: 17 (worker); retained: true",
+		"Full eligibility unavailable (sample truncated)",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("want %q in discovery finding:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "Eligible: 0") {
+		t.Fatalf("truncated membership reported as zero:\n%s", out.String())
+	}
+}
+
+func TestRenderDiscoveryFindingSeparatesRecoveryProbeEligibility(t *testing.T) {
+	var out bytes.Buffer
+	renderDiscoveryFinding(&out, adminapi.Diagnosis{
+		Scope: adminapi.DiagnosisScope{Pool: "api", PoolScheme: "https"},
+		Discovery: &adminapi.DiagnosisDiscovery{Membership: &adminapi.DiagnosisDiscoveryMembers{
+			Total: 1, Eligible: new(1), OrdinaryEligible: new(0), ProbeEligible: new(1),
+		}},
+	})
+	if !strings.Contains(out.String(), "Eligible: 0 ordinary, 1 recovery probe") {
+		t.Fatalf("rendered a recovery probe as ordinary eligibility:\n%s", out.String())
 	}
 }
 

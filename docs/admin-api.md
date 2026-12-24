@@ -694,6 +694,11 @@ separate `diagnose:disk` permission and does not need `config:write`.
   Their additive `pressure` and `admission` objects keep unavailable evidence
   distinct from a measured zero. See [pressure](diagnostics.md#diagnose-resource-pressure)
   and [listener admission](ratelimit.md#diagnose-listener-admission).
+  `question: "discovery"` takes `pool`, optional `pool_scheme` and optional
+  `target`. The additive `discovery` result separates accepted membership
+  and current eligibility from the latest outcome of the installed worker.
+  No request, provider payload or address is returned by this question.
+  See [Diagnose discovery](service-discovery.md#diagnose-discovery).
 - **Permissions:** `status:read` runs the simulation. Without
   `observability:read` the finding is `evidence.permission_denied` and still
   shows the simulation for a route finding. For traffic and WAF, a denied
@@ -706,6 +711,8 @@ separate `diagnose:disk` permission and does not need `config:write`.
   and `observability:read` to include traffic deltas or any ranking.
   Route auth requires both grants before resolving the route. It reads no
   access records and does not expose a handoff or proposal.
+  Discovery also requires both grants before pool lookup. It makes no provider
+  or member calls and does not expose a request handoff or proposal.
 - **Binding:** `target` must equal the live `serving_version`/`boot_id` (and
   `generation`, when given), or
   the finding is `target.mismatch` and no evidence is read. If `sent_under`

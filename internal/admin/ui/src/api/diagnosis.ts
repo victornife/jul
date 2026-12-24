@@ -390,6 +390,39 @@ const DiagnosisAdmissionSchema = z.object({
   })),
 });
 
+const DiagnosisDiscoverySchema = z.object({
+  source: z.string(),
+  provider: z.string().optional(),
+  worker: z.number().optional(),
+  egress_generation: z.number().optional(),
+  activation_id: z.number(),
+  sampled_at: z.string(),
+  consul_compiled: z.boolean(),
+  kubernetes_compiled: z.boolean(),
+  refreshing: z.boolean(),
+  latest_outcome: z.string().optional(),
+  latest_finished_at: z.string().optional(),
+  accepted_at: z.string().optional(),
+  accepted_age_ms: z.number().optional(),
+  accepted_membership_changed: z.boolean().optional(),
+  recovered_at: z.string().optional(),
+  membership: z.object({
+    source: z.string(),
+    retained: z.boolean(),
+    total: z.number(),
+    truncated: z.boolean(),
+    eligible: z.number().optional(),
+    ordinary_eligible: z.number().optional(),
+    probe_eligible: z.number().optional(),
+    samples: z.array(z.object({
+      active: z.string(),
+      circuit: z.string(),
+      at_capacity: z.boolean(),
+      eligible: z.boolean(),
+    })),
+  }).optional(),
+});
+
 export const DiagnosisSchema = z.object({
   schema: z.literal("jul.diagnosis.v1"),
   code: z.string(),
@@ -404,7 +437,7 @@ export const DiagnosisSchema = z.object({
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
     question: z
-      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle", "change", "auth", "pressure", "admission"])
+      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle", "change", "auth", "pressure", "admission", "discovery"])
       .optional(),
     sni: z.string().optional(),
     tls_check: z.boolean().optional(),
@@ -427,6 +460,7 @@ export const DiagnosisSchema = z.object({
   auth: DiagnosisAuthSchema.optional(),
   pressure: DiagnosisPressureSchema.optional(),
   admission: DiagnosisAdmissionSchema.optional(),
+  discovery: DiagnosisDiscoverySchema.optional(),
   lifecycle: z
     .object({
       route_id: z.string().optional(),

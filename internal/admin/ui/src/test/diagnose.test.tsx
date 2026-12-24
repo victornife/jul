@@ -449,6 +449,59 @@ describe("diagnose panel", () => {
     expect(evidence.getByLabelText("quic", { exact: true }).textContent).not.toContain("0 queued");
   });
 
+  it.each([
+    {
+      eligibility: "full eligibility unavailable (sample truncated)", total: 17, truncated: true,
+      sample: { active: "unhealthy", circuit: "circuit_open", at_capacity: false, eligible: false },
+      memberText: /Active health unhealthy; circuit circuit_open;.*not eligible/,
+    },
+    {
+      eligibility: "0 ordinary eligible; 1 recovery probe eligible", total: 1, truncated: false,
+      counts: { eligible: 1, ordinary_eligible: 0, probe_eligible: 1 },
+      sample: { active: "healthy", circuit: "circuit_half_open", at_capacity: false, eligible: true },
+      memberText: /Active health healthy; circuit circuit_half_open;.*eligible for a recovery probe/,
+    },
+  ])("reports discovery retention and $eligibility without a request handoff", async ({
+    eligibility, total, truncated, counts, sample, memberText,
+  }) => {
+    const d: Diagnosis = {
+      ...finding(),
+      code: "discovery.refresh_empty",
+      scope: { question: "discovery", pool: "catalog", pool_scheme: "https", method: "", host: "", path: "" },
+      evidence: [],
+      discovery: {
+        source: "upstream.discovery_worker", provider: "dns_srv", worker: 3,
+        activation_id: 7, sampled_at: "2026-12-13T19:00:07Z",
+        consul_compiled: false, kubernetes_compiled: true, refreshing: true, latest_outcome: "empty",
+        accepted_at: "2026-12-13T19:00:04Z", accepted_age_ms: 3000, accepted_membership_changed: false,
+        membership: {
+          source: "worker", retained: true, total, truncated, ...counts, samples: [sample],
+        },
+      },
+    };
+    d.next_check = { confirm: "Compare worker outcome with health.", jul: [
+      { api: "GET /api/runtime/overview", permission: "status:read", purpose: "Review native runtime health." },
+    ] };
+    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      expect(requestBody(init)).toEqual({ question: "discovery", pool: "catalog", pool_scheme: "https" });
+      return Promise.resolve(json(d));
+    });
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByRole("radio", { name: "Why is this upstream pool not refreshing?" }));
+    const run = screen.getByRole<HTMLButtonElement>("button", { name: /^Diagnose$/ });
+    expect(run.disabled).toBe(true);
+    fireEvent.change(screen.getByRole("textbox", { name: /^Upstream pool$/ }), { target: { value: "catalog" } });
+    fireEvent.change(screen.getByLabelText("Pool scheme"), { target: { value: "https" } });
+    expect(screen.queryByLabelText("Request ID (X-Request-ID)")).toBeNull();
+    fireEvent.click(run);
+    const evidence = within(await screen.findByLabelText("Pool discovery evidence"));
+    expect(evidence.getByText(`Members: ${String(total)} (worker); retained; ${eligibility}.`)).toBeTruthy();
+    expect(evidence.getByText(memberText)).toBeTruthy();
+    expect(evidence.getByText(/membership unchanged/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open Overview" }).getAttribute("href")).toBe("/");
+    expect(screen.queryByRole("button", { name: /Review correction|Open Ask Jul/ })).toBeNull();
+  });
+
   it("renders the native recovery conclusion and clears it when the evidence changes", async () => {
     const recovered: Diagnosis = {
       ...finding(),

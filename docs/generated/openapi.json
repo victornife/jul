@@ -9884,6 +9884,134 @@
           "conclusion": {
             "type": "string"
           },
+          "discovery": {
+            "type": "object",
+            "properties": {
+              "accepted_age_ms": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "accepted_at": {
+                "type": "string"
+              },
+              "accepted_membership_changed": {
+                "type": "boolean"
+              },
+              "activation_id": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "consul_compiled": {
+                "type": "boolean"
+              },
+              "egress_generation": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "kubernetes_compiled": {
+                "type": "boolean"
+              },
+              "latest_finished_at": {
+                "type": "string"
+              },
+              "latest_outcome": {
+                "type": "string"
+              },
+              "membership": {
+                "type": "object",
+                "properties": {
+                  "eligible": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "ordinary_eligible": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "probe_eligible": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "retained": {
+                    "type": "boolean"
+                  },
+                  "samples": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "active": {
+                          "type": "string"
+                        },
+                        "at_capacity": {
+                          "type": "boolean"
+                        },
+                        "circuit": {
+                          "type": "string"
+                        },
+                        "eligible": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "active",
+                        "at_capacity",
+                        "circuit",
+                        "eligible"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "total": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "retained",
+                  "samples",
+                  "source",
+                  "total",
+                  "truncated"
+                ],
+                "additionalProperties": false
+              },
+              "provider": {
+                "type": "string"
+              },
+              "recovered_at": {
+                "type": "string"
+              },
+              "refreshing": {
+                "type": "boolean"
+              },
+              "sampled_at": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "worker": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "activation_id",
+              "consul_compiled",
+              "kubernetes_compiled",
+              "refreshing",
+              "sampled_at",
+              "source"
+            ],
+            "additionalProperties": false
+          },
           "disk": {
             "type": "object",
             "properties": {

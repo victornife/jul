@@ -361,7 +361,7 @@ func TestConsistentHashKeepsMappingAcrossFailedResolve(t *testing.T) {
 	before := pickAddr(t, p, key, nil)
 
 	d := &flakyDiscoverer{err: errors.New("SERVFAIL")}
-	ctx, epoch := p.beginDiscoveryGeneration()
+	ctx, epoch := p.beginDiscoveryGeneration("dns", 0)
 	p.refreshOnce(ctx, epoch, d, DiscoveryHooks{}, nil)
 	d.err, d.targets = nil, nil
 	p.refreshOnce(ctx, epoch, d, DiscoveryHooks{}, nil) // empty result

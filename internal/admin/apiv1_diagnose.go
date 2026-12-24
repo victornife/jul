@@ -204,6 +204,9 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 	case adminapi.DiagnosisQuestionPressure, adminapi.DiagnosisQuestionAdmission:
 		sc.Question = q
 		return normalizePressureScope(sc, req)
+	case adminapi.DiagnosisQuestionDiscovery:
+		sc.Question = q
+		return normalizeDiscoveryScope(sc, req)
 	case adminapi.DiagnosisQuestionUpstream:
 		sc.Question = q
 		if sc.EventID != "" || sc.TraceID != "" {
@@ -228,7 +231,7 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, ""
 		}
 	default:
-		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, auth, pressure or admission"
+		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, auth, pressure, admission or discovery"
 	}
 	if sc.EventID != "" || sc.TraceID != "" {
 		return sc, "event_id and trace_id apply to the waf question only"
@@ -294,6 +297,9 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	}
 	if scope.Question == adminapi.DiagnosisQuestionAdmission {
 		return s.diagnoseNativeObservation(ctx, r, scope, req, s.readAdmission)
+	}
+	if scope.Question == adminapi.DiagnosisQuestionDiscovery {
+		return s.diagnoseNativeObservation(ctx, r, scope, req, s.readDiscoveryDiagnosis)
 	}
 	if scope.Question == adminapi.DiagnosisQuestionUpstream {
 		return s.diagnoseUpstream(ctx, r, scope, req)

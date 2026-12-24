@@ -1701,6 +1701,7 @@ export const PoolResilienceSchema = z.object({
   active: z.number().nonnegative(),
   pending: z.number().nonnegative(),
   eligible: z.number().nonnegative(),
+  probe_eligible: z.number().nonnegative().optional(),
   limits: z.object({
     max_active_requests: z.number().nonnegative(),
     max_active_per_backend: z.number().nonnegative(),

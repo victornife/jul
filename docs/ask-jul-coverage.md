@@ -55,7 +55,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | [Admin API, remote CLI and admin TLS](#admin-automation) | all builds | qualified | unavailable | unavailable | unavailable |
 | [Console](#console) | needs `console` | qualified | unavailable | unavailable | unavailable |
 | [NGINX import and migration assessment](#migration) | needs `importer` | qualified | unavailable | unavailable | unavailable |
-| [Service discovery](#discovery) | all builds; optional `consul`, `kubernetes` | qualified | unavailable | unavailable | unavailable |
+| [Service discovery](#discovery) | all builds; optional `consul`, `kubernetes` | qualified | partial | unavailable | unavailable |
 | [Packaging and deployment](#deployment) | all builds | qualified | unavailable | unavailable | unavailable |
 
 <a id="routes"></a>
@@ -360,12 +360,14 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Features:** Y2-05 (Service discovery / dynamic upstreams)
 - **Build:** all builds; optional `consul`, `kubernetes`
 - **Documents:** [service-discovery.md](service-discovery.md), [troubleshooting.md](troubleshooting.md), [configuration.md](configuration.md)
-- **CLI:** `jul check`
+- **CLI:** `jul check`, `jul diagnose`
+- **API:** `/api/v1/diagnose`
+- **Console:** Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `kubernetes-discovery-lean`, `consul-discovery-lean`, `consul-discovery-on-kubernetes-consul-only`, `kubernetes-service-discovery-lean`, `kubernetes-discover-upstreams-lean`, `kubernetes-endpointslices-lean`, `dns-discovery-in-kubernetes-lean`, `kubernetes-discovery-excluded-lean`, `with-consul-then-removed-services-lean`, `discovery-dns-empty-refresh-lean`, `discovery-kubernetes-only`, `discovery-switch-follow-up`, `discovery-kubernetes-switch-full`, `discovery-kubernetes-switch-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | unavailable | Use jul status and the discovery metrics. |  |
+| Diagnose | partial | Native pool discovery reads DNS and SRV, plus Consul and EndpointSlice with the matching build tags. Logs-off, provider-off CLI/API/Console fixtures compare accepted and unchanged membership, empty and failed refreshes retaining members, recovery, independent health (including a real DNS-backed half-open circuit recovery probe) and static/Lean controls. A Consul egress-policy reload proves guarded denial with retained membership and no provider calls. A worker change or boot resets its refresh history. This is a bounded current pool sample, not request attribution or a provider query. | [diagnose-discovery-real-server.spec.ts](../internal/admin/ui/e2e/diagnose-discovery-real-server.spec.ts) |
 | Propose | unavailable | Not applicable. |  |
 | Apply/Verify | unavailable | Not applicable. |  |
 

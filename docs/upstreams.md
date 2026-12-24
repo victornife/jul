@@ -233,7 +233,7 @@ Two backends with the same canonical identity are a validation error in a
 ## Admission and overload control
 
 Console **Apps** provides backend circuit reasons. Opening an App now shows
-effective resilience limits, active/pending work, eligible backends, circuit
+effective resilience limits, active/pending work, ordinary and recovery-probe eligible backends, circuit
 states and retry-budget allowance through the existing readback API. Zero
 admission limits mean unlimited; an exhausted budget is distinct from a disabled
 budget. Missing/failed live readback is unavailable, not healthy zero. Use the

@@ -1098,7 +1098,10 @@ jobs:
           pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'Diagnose never shows a resolved secret' --reporter=github
           go build -tags 'console waf wasmplugins' -cover -coverpkg "$pkgs" -o "$JUL_INSPECTION_CONSOLE_BIN" ./cmd/jul
           pnpm --dir "$CONSOLE_UI" exec playwright test --project=inspection-real-server --reporter=github
+          bash scripts/diagnose-discovery-fixture.sh --reporter=github
           go tool covdata textfmt -i="$GOCOVERDIR" -o selective-live.cover
+          sed -E -i 's|^[^:]+/scripts/fault-dnsd[.]go:|scripts/fault-dnsd.go:|' selective-live.cover
+          grep -q '^scripts/fault-dnsd[.]go:' selective-live.cover
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: always()
         with:

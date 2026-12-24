@@ -1,0 +1,26 @@
+[admin]
+enabled = true
+listen = "127.0.0.1:9291"
+console = true
+token = "${env:JUL_DIAGNOSE_DISCOVERY_TOKEN}"
+
+[observability.access_log]
+enabled = false
+
+[observability.tracing]
+enabled = false
+
+[[servers]]
+listen = "127.0.0.1:8080"
+
+[[servers.locations]]
+match = { type = "exact", path = "/" }
+proxy_pass = "http://catalog"
+
+[[upstreams]]
+name = "catalog"
+
+[upstreams.discovery]
+type = "dns"
+target = "127.0.0.1:9081"
+refresh = "15s"

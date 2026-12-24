@@ -125,6 +125,10 @@ func newDiscoverer(cfg config.DiscoveryConfig, dial DialFunc) (Discoverer, error
 // the same pool until it drains. A stale resolve result is ignored even if its
 // provider returns after cancellation.
 func (p *Pool) StartDiscovery(d Discoverer, refresh time.Duration, hooks DiscoveryHooks, log *slog.Logger) {
+	p.startDiscovery(d, refresh, hooks, log, "", 0)
+}
+
+func (p *Pool) startDiscovery(d Discoverer, refresh time.Duration, hooks DiscoveryHooks, log *slog.Logger, provider string, egressGeneration uint64) {
 	if refresh <= 0 {
 		refresh = 30 * time.Second
 	}
@@ -134,7 +138,7 @@ func (p *Pool) StartDiscovery(d Discoverer, refresh time.Duration, hooks Discove
 	if ld, ok := d.(loggingDiscoverer); ok && log != nil {
 		ld.SetLogger(log)
 	}
-	workerCtx, epoch := p.beginDiscoveryGeneration()
+	workerCtx, epoch := p.beginDiscoveryGeneration(provider, egressGeneration)
 	go func() {
 		defer closeDiscoverer(d)
 		p.refreshOnce(workerCtx, epoch, d, hooks, log)
@@ -162,6 +166,9 @@ func (p *Pool) StartDiscovery(d Discoverer, refresh time.Duration, hooks Discove
 // backends. Errors and empty results are logged and skip the update (keep
 // last-good) so transient provider issues do not drop all backends at once.
 func (p *Pool) refreshOnce(workerCtx context.Context, epoch uint64, d Discoverer, hooks DiscoveryHooks, log *slog.Logger) {
+	if !p.startDiscoveryRead(epoch) {
+		return
+	}
 	if log != nil {
 		log.Warn("discovery refresh starting", "upstream", p.name, "discoverer", d.Describe())
 	}
@@ -179,6 +186,9 @@ func (p *Pool) refreshOnce(workerCtx context.Context, epoch uint64, d Discoverer
 		log.Warn("discovery refresh completed", "upstream", p.name, "targets", len(targets), "error", err)
 	}
 	if err != nil {
+		if !p.finishDiscoveryRead(epoch, err) {
+			return
+		}
 		if hooks.OnError != nil {
 			hooks.OnError(p.name)
 		}
@@ -189,6 +199,9 @@ func (p *Pool) refreshOnce(workerCtx context.Context, epoch uint64, d Discoverer
 		return
 	}
 	if len(targets) == 0 {
+		if !p.finishDiscoveryRead(epoch, nil) {
+			return
+		}
 		if hooks.OnError != nil {
 			hooks.OnError(p.name)
 		}
