@@ -35,7 +35,8 @@ type clientAuthBundle struct {
 	// resuming a session ticket issued before it.
 	verifyConn func(tls.ConnectionState) error
 	// crls records each CRL's issuer and NextUpdate for expiry reporting.
-	crls []crlSet
+	crls      []crlSet
+	caEntries int
 	// caDigest records the canonical digest of the loaded CA certificate DERs (#642).
 	caDigest string
 	// fp is the mtlsConfigFingerprint of the exact CA/CRL file bytes loaded into this bundle (#642).
@@ -141,6 +142,7 @@ func clientAuthForAddr(servers []config.ServerConfig, addr string, onResult func
 		verify:     makeClientCertVerifier(sanAllow, crls, onResult),
 		verifyConn: makeClientConnVerifier(sanAllow, crls, onResult),
 		crls:       crls,
+		caEntries:  len(caCerts),
 		caDigest:   strings.Join(caHashes, "|"),
 		fp:         fp,
 	}, nil

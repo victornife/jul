@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,6 +27,74 @@ import (
 	"jul/internal/lifecycle"
 	"jul/internal/redact"
 )
+
+func TestHTTP3ClientAuthOperatorClient(t *testing.T) {
+	dir := os.Getenv("JUL_MTLS_OPERATOR_FIXTURE")
+	if dir == "" {
+		t.Skip("started by the real-server operator fixture")
+	}
+	roots := certificatePool(t, filepath.Join(dir, "test.pem"))
+	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "valid-client.pem"), filepath.Join(dir, "test.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cas := range []struct {
+		env, path string
+		identity  []tls.Certificate
+		wantOK    bool
+	}{
+		{"JUL_MTLS_OPERATOR_HTTP3", "/guarded", []tls.Certificate{cert}, true},
+		{"JUL_MTLS_OPERATOR_HTTP3_REQUIRED", "/", nil, false},
+	} {
+		tr := &http3.Transport{TLSClientConfig: &tls.Config{
+			RootCAs: roots, ServerName: "mtls.fixture", MinVersion: tls.VersionTLS13, Certificates: cas.identity,
+		}}
+		resp, err := (&http.Client{Transport: tr, Timeout: 3 * time.Second}).Get("https://" + os.Getenv(cas.env) + cas.path)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		_ = tr.Close()
+		if (err == nil) != cas.wantOK || cas.wantOK && (resp.ProtoMajor != 3 || resp.StatusCode != http.StatusNoContent) {
+			t.Fatalf("HTTP/3 mTLS fixture %s = %+v, %v", cas.env, resp, err)
+		}
+	}
+}
+
+func TestHTTP3ClientAuthHandshakeEvidence(t *testing.T) {
+	f := newMTLSReloadFixtureWithTransport(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}), true, 13)
+	_, good := f.ca.clientCert(t, "quic-valid", 12, nil, nil)
+	_, revoked := f.ca.clientCert(t, "quic-revoked", 13, nil, nil)
+	_, untrusted := newNamedCA(t, "quic untrusted root").clientCert(t, "quic-untrusted", 14, nil, nil)
+	for _, cas := range []struct {
+		cert    tls.Certificate
+		outcome string
+		wantOK  bool
+	}{
+		{outcome: "client_certificate_missing"},
+		{cert: revoked, outcome: "client_revoked"},
+		{cert: untrusted, outcome: "client_unknown_authority"},
+		{cert: good, outcome: "verified_client", wantOK: true},
+	} {
+		t.Run(cas.outcome, func(t *testing.T) {
+			tr := &http3.Transport{TLSClientConfig: f.clientTLS(cas.cert)}
+			defer tr.Close()
+			resp, err := (&http.Client{Transport: tr, Timeout: 3 * time.Second}).Get("https://" + f.addr + "/")
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			if (err == nil) != cas.wantOK || cas.wantOK && (resp.StatusCode != http.StatusNoContent || resp.ProtoMajor != 3) {
+				t.Fatalf("QUIC request outcome = %+v, %v", resp, err)
+			}
+			proto := ""
+			if cas.wantOK {
+				proto = "h3"
+			}
+			f.wantAuthObservation("quic", "handshake", cas.outcome, proto)
+		})
+	}
+}
 
 func TestHTTP3RequiresConfiguredClientCertificate(t *testing.T) {
 	dir := t.TempDir()

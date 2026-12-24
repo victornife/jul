@@ -74,6 +74,7 @@ type Transcoder struct {
 	pool               *upstream.Pool
 	useTLS             bool
 	tlsPolicy          *backendtls.Policy
+	tlsEvidence        *backendtls.TransportEvidence
 	// connMu makes each active/retired lifecycle transition atomic. sync.Map
 	// still supplies safe observability to package tests, but production never
 	// composes multiple map operations without this lock.
@@ -118,11 +119,11 @@ type connectionIdentity struct {
 	logicalID string
 }
 
-func (t *Transcoder) dialBackend(addr string) (*grpc.ClientConn, error) {
+func (t *Transcoder) dialBackend(id upstream.BackendIdentity) (*grpc.ClientConn, error) {
 	if t.dialConn != nil {
-		return t.dialConn(addr, t.useTLS, t.tlsPolicy)
+		return t.dialConn(id.Address, t.useTLS, t.tlsPolicy)
 	}
-	return dial(addr, t.useTLS, t.tlsPolicy)
+	return dialObserved(id.Address, t.useTLS, t.tlsPolicy, t.tlsEvidence, upstream.AttemptLabel(id), false)
 }
 
 func (t *Transcoder) cacheNow() time.Time {
@@ -186,6 +187,10 @@ func New(ctx context.Context, cfg config.GRPCTranscodeConfig, pool *upstream.Poo
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("grpc_transcode %s: %w", cfg.Target, err)
 	}
+	var tlsEvidence *backendtls.TransportEvidence
+	if cfg.TLS {
+		tlsEvidence = backendtls.NewTransportEvidence(opts.BackendTLS, "grpc_transcode")
+	}
 
 	if cfg.UseReflection {
 		if cfg.UnaryMapping != nil {
@@ -211,7 +216,7 @@ func New(ctx context.Context, cfg config.GRPCTranscodeConfig, pool *upstream.Poo
 		}
 		defer b.Release()
 
-		conn, derr := dial(b.Address, cfg.TLS, opts.BackendTLS)
+		conn, derr := dialObserved(b.Address, cfg.TLS, opts.BackendTLS, tlsEvidence, upstream.AttemptLabel(b.Identity()), true)
 		if derr != nil {
 			return nil, fmt.Errorf("grpc_transcode %s: dial %s for reflection: %w", cfg.Target, b.Address, derr)
 		}
@@ -236,6 +241,7 @@ func New(ctx context.Context, cfg config.GRPCTranscodeConfig, pool *upstream.Poo
 		pool:               pool,
 		useTLS:             cfg.TLS,
 		tlsPolicy:          opts.BackendTLS,
+		tlsEvidence:        tlsEvidence,
 		retry:              opts.Retry,
 		preserveNames:      cfg.PreserveNames,
 		streaming:          cfg.Streaming,
@@ -252,6 +258,8 @@ func New(ctx context.Context, cfg config.GRPCTranscodeConfig, pool *upstream.Poo
 
 // DescriptorIdentity identifies the descriptors loaded for this transcoder.
 func (t *Transcoder) DescriptorIdentity() string { return t.descriptorIdentity }
+
+func (t *Transcoder) InstalledBackendTLS() *backendtls.TransportEvidence { return t.tlsEvidence }
 
 // evictLoop periodically removes cached connections whose backend address is no
 // longer in the pool. This matters for dynamic upstreams (service discovery),
@@ -510,7 +518,7 @@ func (t *Transcoder) connFor(key upstream.BackendIdentity, id string) (*grpc.Cli
 	t.closeConnections(closeAfter)
 	closeAfter = nil
 
-	conn, err := t.dialBackend(key.Address)
+	conn, err := t.dialBackend(key)
 	if err != nil {
 		return nil, err
 	}
@@ -632,9 +640,13 @@ func applicationOnlyGRPCStatus(code codes.Code) bool {
 // dial creates a lazy gRPC client connection over TLS or h2c. The passthrough
 // scheme dials the address directly; the TLS policy determines who must answer.
 func dial(addr string, useTLS bool, policy *backendtls.Policy) (*grpc.ClientConn, error) {
+	return dialObserved(addr, useTLS, policy, nil, "", false)
+}
+
+func dialObserved(addr string, useTLS bool, policy *backendtls.Policy, evidence *backendtls.TransportEvidence, member string, reflection bool) (*grpc.ClientConn, error) {
 	var creds credentials.TransportCredentials
 	if useTLS {
-		creds = credentials.NewTLS(policy.ClientConfig())
+		creds = backendtls.ObserveGRPC(credentials.NewTLS(policy.ClientConfig()), evidence, member, reflection)
 	} else {
 		creds = insecure.NewCredentials()
 	}

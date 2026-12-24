@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sync"
 
+	"jul/internal/backendtls"
 	"jul/internal/config"
 	"jul/internal/middleware"
 	"jul/internal/tracing"
@@ -51,6 +52,7 @@ type admittedHandler struct {
 	closer        func() error
 	inputIdentity string
 	inputRootCAs  *x509.CertPool
+	tlsEvidence   *backendtls.TransportEvidence
 
 	// retire is closed when this generation is torn down, so a request parked in
 	// the pending queue is rejected instead of being admitted onto a transport
@@ -67,6 +69,8 @@ func newAdmittedHandler(next http.Handler, adm *upstream.Admission, closer func(
 func (h *admittedHandler) ReloadInputIdentity() (string, *x509.CertPool) {
 	return h.inputIdentity, h.inputRootCAs
 }
+
+func (h *admittedHandler) InstalledBackendTLS() *backendtls.TransportEvidence { return h.tlsEvidence }
 
 func (h *admittedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := admitTraced(r, h.admission, h.retire); err != nil {

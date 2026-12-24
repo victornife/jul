@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	"jul/internal/backendtls"
 	"jul/internal/config"
 	"jul/internal/middleware"
 	"jul/internal/respwriter"
@@ -250,6 +251,8 @@ type LoadedHandlerInput struct {
 	Identity       string
 	RootCAs        *x509.CertPool
 	TLSWithoutName string
+	TLSRouteID     string
+	TLSEvidence    *backendtls.TransportEvidence
 }
 
 // WrapHandlersWithLoadedAccess attaches the generation-owned loaded access

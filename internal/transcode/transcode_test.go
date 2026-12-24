@@ -7,6 +7,8 @@ package transcode
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +29,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/reflection"
 	"google.golang.org/grpc/status"
@@ -121,7 +124,7 @@ func startEchoServer(t testing.TB, fd protoreflect.FileDescriptor, withReflectio
 	return startEchoServerWithWireFixture(t, fd, withReflection, false)
 }
 
-func startEchoServerWithWireFixture(t testing.TB, fd protoreflect.FileDescriptor, withReflection, wireFixture bool) string {
+func startEchoServerWithWireFixture(t testing.TB, fd protoreflect.FileDescriptor, withReflection, wireFixture bool, opts ...grpc.ServerOption) string {
 	t.Helper()
 	reqDesc := fd.Services().Get(0).Methods().Get(0).Input()
 	respDesc := fd.Services().Get(0).Methods().Get(0).Output()
@@ -161,7 +164,7 @@ func startEchoServerWithWireFixture(t testing.TB, fd protoreflect.FileDescriptor
 		return reply, nil
 	}
 
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(opts...)
 	methods := []grpc.MethodDesc{{MethodName: "Echo", Handler: handler}}
 	if fd.Services().Get(0).Methods().ByName("Replacement") != nil {
 		methods = append(methods, grpc.MethodDesc{MethodName: "Replacement", Handler: func(
@@ -319,6 +322,27 @@ func TestGRPCOperatorBackendFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := startEchoServerWithWireFixture(t, fd, false, true)
+	if caPath := os.Getenv("JUL_GRPC_OPERATOR_CLIENT_CA"); caPath != "" {
+		cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "grpc-server.pem"), filepath.Join(dir, "grpc-server.key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pem, err := os.ReadFile(caPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pem) {
+			t.Fatal("invalid fixture client CA")
+		}
+		secure := startEchoServerWithWireFixture(t, fd, true, false, grpc.Creds(credentials.NewTLS(&tls.Config{
+			Certificates: []tls.Certificate{cert}, ClientCAs: roots,
+			ClientAuth: tls.RequireAndVerifyClientCert, MinVersion: tls.VersionTLS12,
+		})))
+		if err := os.WriteFile(filepath.Join(dir, "backend-tls-addr"), []byte(secure), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.WriteFile(filepath.Join(dir, "backend-addr.tmp"), []byte(addr), 0o600); err != nil {
 		t.Fatal(err)
 	}

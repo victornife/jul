@@ -19,7 +19,7 @@ import (
 )
 
 func init() {
-	grpcHealthProbe = doProbeGRPCHealth
+	grpcHealthProbe = probeGRPCHealth
 }
 
 // doProbeGRPCHealth implements grpcHealthProbe for a build with the "grpc" tag.
@@ -44,6 +44,10 @@ func init() {
 // The simpler model was kept rather than building a second connection cache
 // ahead of Wave 3's dedicated resource-ownership hardening (#428).
 func doProbeGRPCHealth(ctx context.Context, b *Backend, service string, policy *backendtls.Policy, authority string) bool {
+	return probeGRPCHealth(ctx, b, service, policy, authority, nil)
+}
+
+func probeGRPCHealth(ctx context.Context, b *Backend, service string, policy *backendtls.Policy, authority string, evidence *backendtls.TransportEvidence) bool {
 	var creds credentials.TransportCredentials
 	if b.Scheme() == "https" {
 		tlsCfg := &tls.Config{}
@@ -57,6 +61,7 @@ func doProbeGRPCHealth(ctx context.Context, b *Backend, service string, policy *
 		if authority != "" {
 			creds = probeRoutingCredentials{TransportCredentials: creds, serverName: tlsCfg.ServerName}
 		}
+		creds = backendtls.ObserveGRPC(creds, evidence, AttemptLabel(b.Identity()), false)
 	} else {
 		creds = insecure.NewCredentials()
 	}

@@ -126,10 +126,11 @@ type healthChecker struct {
 	// policy is the pool's resolved backend trust policy, reused by a "grpc"
 	// probe so it verifies a backend exactly as live gRPC traffic does. nil
 	// keeps Go's TLS defaults, as for the HTTP/TCP probes.
-	policy     *backendtls.Policy
-	states     map[*Backend]*probeState
-	policyOnce sync.Once
-	policyID   [sha256.Size]byte
+	policy      *backendtls.Policy
+	tlsEvidence *backendtls.TransportEvidence
+	states      map[*Backend]*probeState
+	policyOnce  sync.Once
+	policyID    [sha256.Size]byte
 }
 
 // StartHealthChecks launches the active health-check goroutine for the pool. It
@@ -163,6 +164,14 @@ func (p *Pool) StartHealthChecksWithTLS(cfg config.HealthCheckConfig, policy *ba
 		policy:   policy,
 		states:   make(map[*Backend]*probeState),
 	}
+	if p.scheme == "https" && params.typ != "tcp" {
+		transport := "https"
+		if params.typ == "grpc" {
+			transport = "grpc"
+		}
+		hc.tlsEvidence = backendtls.NewTransportEvidence(policy, transport)
+	}
+	p.probeTLS.Store(hc.tlsEvidence)
 	hc.client = &http.Client{
 		Timeout: params.timeout,
 		// Probes must not follow redirects: a 3xx that is not in expect_status
@@ -403,7 +412,14 @@ func (hc *healthChecker) probeHTTPWithStatus(ctx context.Context, b *Backend) (b
 	for name, value := range hc.params.headers {
 		req.Header.Set(name, value)
 	}
+	var started time.Time
+	if hc.tlsEvidence != nil {
+		started = time.Now()
+	}
 	resp, err := hc.client.Do(req)
+	if hc.tlsEvidence != nil && !hc.poolRetired() {
+		hc.tlsEvidence.RecordHTTP(AttemptLabel(b.Identity()), started, resp, err)
+	}
 	if err != nil {
 		return false, 0, false
 	}
@@ -449,7 +465,7 @@ func (hc *healthChecker) probeTCP(ctx context.Context, b *Backend) bool {
 // nil in a build without the "grpc" tag; validateHealthCheck rejects type =
 // "grpc" configuration in that build, so probeGRPC below only ever sees a nil
 // seam in a test that constructs a healthChecker directly with typ = "grpc".
-var grpcHealthProbe func(ctx context.Context, b *Backend, service string, policy *backendtls.Policy, authority string) bool
+var grpcHealthProbe func(ctx context.Context, b *Backend, service string, policy *backendtls.Policy, authority string, evidence *backendtls.TransportEvidence) bool
 
 // probeGRPC issues a standard gRPC health check. #427: the probe must never be
 // weaker than live traffic, so it reuses the pool's resolved backend trust
@@ -460,7 +476,7 @@ func (hc *healthChecker) probeGRPC(ctx context.Context, b *Backend) bool {
 	if grpcHealthProbe == nil {
 		return false
 	}
-	return grpcHealthProbe(ctx, b, hc.params.service, hc.policy, hc.params.host)
+	return grpcHealthProbe(ctx, b, hc.params.service, hc.policy, hc.params.host, hc.tlsEvidence)
 }
 
 // statusAllowed reports whether code is in the expected set. An empty set

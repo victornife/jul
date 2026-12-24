@@ -257,7 +257,7 @@ func TestResolveClientCertificate(t *testing.T) {
 	certPath := writeFile(t, dir, "client.pem", certPEM)
 	keyPath := writeFile(t, dir, "client.key", keyPEM)
 
-	p, err := Resolve(Options{ClientCert: certPath, ClientKey: keyPath}, "svc.internal")
+	p, err := Resolve(Options{ClientCert: certPath, ClientKey: keyPath, MinVersion: MinVersion13}, "svc.internal")
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -271,6 +271,16 @@ func TestResolveClientCertificate(t *testing.T) {
 	}
 	if meta.ClientCertNotAfter == "" {
 		t.Error("expiry metadata is missing")
+	}
+	leaf, err := x509.ParseCertificate(cfg.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed := NewTransportEvidence(p, "https").Installed()
+	if !installed.ClientInstalled || !installed.ClientNotBefore.Equal(leaf.NotBefore) ||
+		!installed.ClientNotAfter.Equal(leaf.NotAfter) || installed.MinVersion != MinVersion13 ||
+		installed.ServerName != "svc.internal" {
+		t.Fatalf("installed transport does not describe the loaded client credential: %+v", installed)
 	}
 
 	// A mismatched pair must fail at resolution, not at the first handshake.

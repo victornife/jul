@@ -4,6 +4,7 @@
 package server
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -25,7 +26,7 @@ import (
 // the benchmark measures the added cost of client-certificate verification over
 // a plain server-authenticated handshake. It returns the dial address, the root
 // pool a client needs to trust the server certificate, and a stop function.
-func benchTLSServer(b *testing.B, ca *caFixture) (addr string, rootPool *x509.CertPool, stop func()) {
+func benchTLSServer(b *testing.B, ca *caFixture, observe bool) (addr string, rootPool *x509.CertPool, stop func()) {
 	b.Helper()
 
 	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -51,6 +52,7 @@ func benchTLSServer(b *testing.B, ca *caFixture) (addr string, rootPool *x509.Ce
 		MinVersion:   tls.VersionTLS13,
 	}
 
+	var auth *clientAuthBundle
 	if ca != nil {
 		dir := b.TempDir()
 		caFile := writePEM(b, dir, "ca.pem", ca.pem)
@@ -66,6 +68,7 @@ func benchTLSServer(b *testing.B, ca *caFixture) (addr string, rootPool *x509.Ce
 		if err != nil {
 			b.Fatal(err)
 		}
+		auth = bundle
 		tlsConf.ClientAuth = bundle.mode
 		tlsConf.ClientCAs = bundle.pool
 		tlsConf.VerifyPeerCertificate = bundle.verify
@@ -75,6 +78,15 @@ func benchTLSServer(b *testing.B, ca *caFixture) (addr string, rootPool *x509.Ce
 	if err != nil {
 		b.Fatal(err)
 	}
+	if observe {
+		addr := ln.Addr().String()
+		s := &Server{}
+		history := &clientAuthHistory{}
+		s.storeRuntimeState(&runtimeState{ActivationID: 1, Listeners: map[string]BoundListenerInfo{
+			addr: {clientAuth: auth, clientAuthHistory: history},
+		}})
+		ln = clientAuthListener{Listener: ln, recorder: clientAuthRecorder{server: s, address: addr, history: history}}
+	}
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -83,8 +95,8 @@ func benchTLSServer(b *testing.B, ca *caFixture) (addr string, rootPool *x509.Ce
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				if tc, ok := c.(*tls.Conn); ok {
-					_ = tc.Handshake()
+				if tc, ok := c.(interface{ HandshakeContext(context.Context) error }); ok {
+					_ = tc.HandshakeContext(b.Context())
 				}
 				io.Copy(io.Discard, c)
 			}(conn)
@@ -103,7 +115,7 @@ func benchTLSServer(b *testing.B, ca *caFixture) (addr string, rootPool *x509.Ce
 // BenchmarkTLSHandshakeServerAuth measures a baseline TLS 1.3 handshake with
 // server authentication only (no client certificate).
 func BenchmarkTLSHandshakeServerAuth(b *testing.B) {
-	addr, rootPool, stop := benchTLSServer(b, nil)
+	addr, rootPool, stop := benchTLSServer(b, nil, false)
 	defer stop()
 	clientConf := &tls.Config{RootCAs: rootPool, ServerName: "localhost", MinVersion: tls.VersionTLS13}
 
@@ -126,9 +138,14 @@ func BenchmarkTLSHandshakeServerAuth(b *testing.B) {
 // runs the SAN allow-list check. The delta against
 // BenchmarkTLSHandshakeServerAuth is the cost of client-certificate auth.
 func BenchmarkMTLSHandshake(b *testing.B) {
+	b.Run("baseline", func(b *testing.B) { benchMTLSHandshake(b, false) })
+	b.Run("with_evidence", func(b *testing.B) { benchMTLSHandshake(b, true) })
+}
+
+func benchMTLSHandshake(b *testing.B, observe bool) {
 	ca := newCA(b)
 	_, clientCert := ca.clientCert(b, "svc", 0x10, []string{"client.example.com"}, nil)
-	addr, rootPool, stop := benchTLSServer(b, ca)
+	addr, rootPool, stop := benchTLSServer(b, ca, observe)
 	defer stop()
 	clientConf := &tls.Config{
 		RootCAs:      rootPool,
