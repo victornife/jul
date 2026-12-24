@@ -303,6 +303,9 @@ These are **waits, not refusals**. Kernel backlog drops, accept and handshake
 failures, HTTP quotas and backend admission do not come from these gates. The
 question reports unavailable or uninstalled transport owners explicitly and
 does not name a route. Open Overview to compare the live listener gauges.
+TCP and QUIC queueing and recovery are qualified through the CLI, API and
+embedded Console. Neither native cap provides a pre-HTTP refusal event; an
+HTTP-layer 429 is not evidence that the transport cap refused a connection.
 
 ## Config reference
 

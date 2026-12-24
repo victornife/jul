@@ -437,8 +437,8 @@ families:
     level: partial
     note: 'Native route auth, by stable ID on Lean CLI/API and Console. Logs-off
       real traffic covers CIDR, Basic, chained checks, JWT and cached-key use
-      after failed JWKS refresh, plus forward-auth refusal, timeout, admission,
-      transport/response failures and guarded egress. Read-only aggregate
+      after failed JWKS refresh, plus forward-auth refusal, throttling (429),
+      timeout, admission, transport/response failures and guarded egress. Read-only aggregate
       window, not exact-request attribution. No admin OIDC, secret lifecycle
       or other outbound clients.'
     evidence: ../internal/admin/ui/e2e/diagnose-auth-real-server.spec.ts
@@ -473,9 +473,10 @@ families:
       CLI/API and Console: T1–T9 cover rate, quota, early admission and terminal
       POST response/upload admission refusals. Separately, the listener
       admission question proves TCP waits and recovery on HTTP/1.1 and HTTP/2
-      and QUIC waits and recovery with the http3 tag. The [live browser
+      and QUIC waits and recovery with the http3 tag. The [CLI/API/Console
       fixture](../internal/admin/ui/e2e/diagnose-admission-real-server.spec.ts)
-      exercises both authorities. No pre-ID refusal, successful pacing wait
+      exercises TCP and QUIC in both authorities. Neither cap reports pre-HTTP
+      refusals. No pre-ID refusal, successful pacing wait
       or later body-phase attribution.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
