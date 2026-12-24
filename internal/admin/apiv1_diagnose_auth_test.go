@@ -4,16 +4,71 @@
 package admin
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"jul/internal/adminapi"
 	"jul/internal/auth"
 	"jul/internal/config"
+	"jul/internal/egress"
 	"jul/internal/rbac"
 	"jul/internal/server"
 )
+
+func TestDiagnoseAuthGatesGuardAttributionOnInstalledPolicy(t *testing.T) {
+	f := newDiagnoseFixture()
+	loc := &f.cfg.Servers[0].Locations[0]
+	loc.RouteID = new("catalog")
+	loc.Auth = &config.AuthConfig{ForwardAuth: &config.ForwardAuthConfig{URL: "http://127.0.0.1:19001/auth"}}
+	a, err := auth.New(t.Context(), *loc.Auth, auth.Options{
+		Observe: true,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, &egress.BlockError{Subsystem: egress.SubsystemAuth, Host: "fixture-private.example", Reason: egress.ReasonIPNotAllowed}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("guard refusal reached protected handler")
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/catalog", nil))
+	deps := f.deps()
+	live := deps.LiveSnapshot()
+	live.ActivationID = 4
+	live.Listeners = map[string]server.BoundListenerInfo{f.cfg.Servers[0].Listen: {}}
+	owner := server.RouteAuthEvidence{Decisions: a.Evidence()}
+	live.AuthEvidence = func(string) server.RouteAuthEvidence { return owner }
+	deps.LiveSnapshot = func() server.LiveSnapshot { return live }
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	for _, tc := range []struct {
+		generation uint64
+		enforced   bool
+		policy     string
+		outcome    string
+	}{
+		{0, false, "unavailable", "dependency_failure_unattributed"},
+		{2, false, "disabled", "dependency_failure_unattributed"},
+		{3, true, "enforced", "egress_policy_denied"},
+	} {
+		owner.EgressGeneration, owner.EgressEnforced = tc.generation, tc.enforced
+		status, d, raw := diagnoseRequest(t, s, `{"question":"auth","route_id":"catalog"}`, t.Context())
+		if status != http.StatusOK || d.Code != adminapi.DiagnosisAuthObserved || d.Auth == nil ||
+			d.Auth.EgressPolicy != tc.policy || d.Auth.EgressGeneration != tc.generation ||
+			len(d.Auth.Checks) != 1 || len(d.Auth.Checks[0].Outcomes) != 1 ||
+			d.Auth.Checks[0].Outcomes[0] != (adminapi.DiagnosisAuthOutcome{Reason: tc.outcome, Count: 1}) ||
+			strings.Contains(raw, "fixture-private.example") {
+			t.Fatalf("guard evidence misattributed: %s", raw)
+		}
+	}
+	_, stale, _ := diagnoseRequest(t, s, `{"question":"auth","route_id":"catalog","target":{"boot_id":"expired"}}`, t.Context())
+	if stale.Code != adminapi.DiagnosisTargetMismatch || stale.Auth != nil || stale.Provenance.EvidenceReads != 0 {
+		t.Fatalf("stale target read guard evidence: %+v", stale)
+	}
+}
 
 func TestDiagnoseAuthScopeAndOwner(t *testing.T) {
 	f := newDiagnoseFixture()
