@@ -73,6 +73,43 @@ func TestResilienceReportsVerdictAndBackends(t *testing.T) {
 	}
 }
 
+func TestResilienceSelectsServingScheme(t *testing.T) {
+	s := resilienceServer(t, &config.Config{}, []PoolResilience{
+		{Name: "api", Scheme: "http", Backends: []BackendResilience{{Address: "127.0.0.1:80", State: "available"}}},
+		{Name: "api", Scheme: "https", Backends: []BackendResilience{{Address: "127.0.0.1:443", State: "circuit_open"}}},
+	})
+	for _, tc := range []struct {
+		query string
+		code  int
+		want  []string
+	}{
+		{"", http.StatusOK, []string{"127.0.0.1:80", "127.0.0.1:443"}},
+		{"?scheme=https", http.StatusOK, []string{"127.0.0.1:443"}},
+		{"?scheme=http", http.StatusOK, []string{"127.0.0.1:80"}},
+		{"?scheme=ftp", http.StatusBadRequest, nil},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/upstreams/api/resilience"+tc.query, nil)
+		req.Header.Set("Authorization", "Bearer tok")
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != tc.code {
+			t.Fatalf("%q: %d, want %d: %s", tc.query, rec.Code, tc.code, rec.Body.String())
+		}
+		if tc.code != http.StatusOK {
+			continue
+		}
+		var got []PoolResilience
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got) != len(tc.want) {
+			t.Fatalf("%q: wrong live pools: %s (%v)", tc.query, rec.Body.String(), err)
+		}
+		for i, pool := range got {
+			if len(pool.Backends) != 1 || pool.Backends[0].Address != tc.want[i] {
+				t.Fatalf("%q: wrong live members: %+v", tc.query, pool.Backends)
+			}
+		}
+	}
+}
+
 // The two endpoints that report pool health must never disagree: they run the
 // same classifier over the same states.
 func TestResilienceVerdictMatchesTheAppsProjection(t *testing.T) {

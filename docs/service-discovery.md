@@ -306,8 +306,12 @@ not an account of which backend served a past exchange or a pool admission
 decision. No provider token, endpoint or member identity is reproduced.
 
 If the serving generation or worker changes during the read, rerun Diagnose.
-**Open Overview** is a separately authorized read-only runtime view; use the
-named upstream API from **Next check** for pool details. A Lean binary uses
+**Open Overview** is a separately authorized read-only runtime view. For live
+membership of the selected scheme, use
+`GET /api/upstreams/{name}/resilience?scheme=http` (or `scheme=https`) from
+**Next check** with `status:read`. This view includes discovered members
+and their health; the versioned upstream configuration resource lists
+configured servers instead. A Lean binary uses
 core DNS/SRV; it cannot install Consul/Kubernetes workers. A missing tagged
 provider does not create a synthetic worker. To try DNS locally, run
 `jul serve -config testdata/diagnose-discovery.toml` with a disposable

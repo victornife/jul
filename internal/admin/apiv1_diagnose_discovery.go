@@ -69,7 +69,7 @@ func (s *Server) readDiscoveryDiagnosis(ctx context.Context, live server.LiveSna
 		Confirm: "Compare the refresh result with current pool health and check the provider separately if refresh failed.",
 		Docs:    "docs/service-discovery.md#diagnose-discovery",
 		Jul: []adminapi.DiagnosisNativeCheck{
-			{API: "GET /api/v1/upstreams/" + url.PathEscape(key.Name), Permission: "status:read", Purpose: "Inspect the named upstream pool and its health."},
+			{API: "GET /api/upstreams/" + url.PathEscape(key.Name) + "/resilience?scheme=" + key.Scheme, Permission: "status:read", Purpose: "Inspect live membership and health for the selected upstream scheme."},
 			{API: "GET /api/runtime/overview", Permission: "status:read", Purpose: "Open native upstream health in Overview."},
 		},
 	}

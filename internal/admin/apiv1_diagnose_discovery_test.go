@@ -23,6 +23,7 @@ func TestDiagnoseDiscoveryScopeAndEvidence(t *testing.T) {
 	live.ActivationID = 4
 	deps.LiveSnapshot = func() server.LiveSnapshot { return live }
 	const query = `{"question":"discovery","pool":"catalog"}`
+	scheme := "http"
 	readCount, fenceCount := 0, 0
 	stale := false
 	now := time.Now()
@@ -35,7 +36,7 @@ func TestDiagnoseDiscoveryScopeAndEvidence(t *testing.T) {
 	}}
 	deps.DiscoveryHealth = func(generation uint64, key upstream.PoolSnapshotKey, limit int) (upstream.PoolHealth, bool, func() bool) {
 		readCount++
-		if generation != live.Generation || key.Name != "catalog" || key.Scheme != "http" || limit != maxDiagnosisPoolMembers {
+		if generation != live.Generation || key.Name != "catalog" || key.Scheme != scheme || limit != maxDiagnosisPoolMembers {
 			t.Errorf("wrong lookup: %d %+v %d", generation, key, limit)
 		}
 		return health, true, func() bool {
@@ -104,6 +105,12 @@ func TestDiagnoseDiscoveryScopeAndEvidence(t *testing.T) {
 		p.Source != "upstream.serving_pool" || p.Worker != 0 || p.Provider != "static" || p.Membership.Source != "configured" {
 		t.Fatalf("static pool claimed a worker: %+v", p)
 	}
+	scheme = "https"
+	_, secure, raw := diagnoseRequest(t, s, `{"question":"discovery","pool":"catalog","pool_scheme":"https"}`, t.Context())
+	if len(secure.NextCheck.Jul) == 0 || secure.NextCheck.Jul[0].API != "GET /api/upstreams/catalog/resilience?scheme=https" {
+		t.Fatalf("handoff did not retain the selected scheme: %s", raw)
+	}
+	scheme = "http"
 	stale, fenceCount = true, 0
 	_, d, raw := diagnoseRequest(t, s, query, t.Context())
 	if d.Code != adminapi.DiagnosisStaleGeneration || d.Discovery != nil || strings.Contains(raw, "/upstreams/catalog") {

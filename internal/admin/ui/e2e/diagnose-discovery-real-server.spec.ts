@@ -251,14 +251,14 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
       await page.goto(`${adminURL}/operations/diagnose`);
       await page.getByRole("radio", { name: "Why is this upstream pool not refreshing?" }).press("Space");
       await expect(page.getByLabel("Request ID (X-Request-ID)")).toHaveCount(0);
-      const parity = async (pool: string, code: string, check?: (d: Diagnosis) => void) => {
+      const parity = async (pool: string, code: string, check?: (d: Diagnosis) => void | Promise<void>) => {
         await page.getByRole("textbox", { name: "Upstream pool", exact: true }).fill(pool);
         await expect(async () => {
           const before = await countProviderCalls();
           const native = await read(pool);
           expect(native).toMatchObject({ code, scope: { question: "discovery", pool, pool_scheme: "http" }, provenance: { provider: "not_used" } });
           expect(native.scope.request_id).toBeUndefined();
-          check?.(native);
+          await check?.(native);
           const args = ["diagnose", "--question", "discovery", "--pool", pool, "--endpoint", adminURL];
           const stdout = execFileSync(cli, [...args, "--json"], {
             cwd: root, env: { ...env, JUL_TOKEN: token }, timeout: 5000, encoding: "utf8",
@@ -279,6 +279,7 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
             await expect(evidence).toContainText(native.discovery.provider);
             await expect(evidence).toContainText(`${String(native.discovery.membership?.total)} (`);
             await expect(finding.getByRole("link", { name: "Open Overview" })).toHaveAttribute("href", "/");
+            await expect(finding.getByLabel("Next check")).toContainText(`GET /api/upstreams/${pool}/resilience?scheme=http`);
           }
           expect(await countProviderCalls()).toBe(before);
         }).toPass({ timeout: 13_000 });
@@ -297,6 +298,18 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
       const state = (retained: boolean, total: number) => (d: Diagnosis) => {
         expect(d.discovery).toMatchObject({ provider, consul_compiled: true, kubernetes_compiled: true, membership: { retained, total } });
       };
+      const liveMembers = async (d: Diagnosis, address: string) => {
+        const handoff = d.next_check.jul?.find((c) => c.api.startsWith("GET /api/upstreams/"));
+        if (!handoff) throw new Error("missing live membership check");
+        expect(handoff).toMatchObject({ api: "GET /api/upstreams/catalog/resilience?scheme=http", permission: "status:read" });
+        const result = await client.get(handoff.api.slice("GET ".length), { timeout: 2000 });
+        expect(result.status()).toBe(200);
+        const host = provider === "dns_srv" ? `${address.replaceAll(".", "-")}.${name}` : address;
+        expect(await result.json()).toEqual([expect.objectContaining({
+          name: "catalog", scheme: "http", eligible: 1,
+          backends: [expect.objectContaining({ address: `${host}:${String(originAPort)}`, state: "available" })],
+        })]);
+      };
       await parity("catalog", "discovery.refresh_failed", (d) => {
         state(false, 0)(d);
         expect(d.discovery?.accepted_at).toBeUndefined();
@@ -308,15 +321,22 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
         expect(d.discovery?.recovered_at).toBeTruthy();
       });
       await traffic("origin-a");
-      await parity("catalog", "discovery.recovered", (d) => {
+      await parity("catalog", "discovery.recovered", async (d) => {
         expect(d.discovery?.accepted_membership_changed).toBe(false);
         expect(d.discovery?.membership?.eligible).toBe(1);
+        await liveMembers(d, addresses[0]);
       });
+      const wrongScheme = await client.get("/api/upstreams/catalog/resilience?scheme=https");
+      expect(wrongScheme.status()).toBe(404);
+      expect((await restricted.get("/api/upstreams/catalog/resilience?scheme=http")).status()).toBe(200);
       await setMode("empty");
       await parity("catalog", "discovery.refresh_empty", state(true, 1));
       await traffic("origin-a");
       await setMode("failed");
-      await parity("catalog", "discovery.refresh_failed", state(true, 1));
+      await parity("catalog", "discovery.refresh_failed", async (d) => {
+        state(true, 1)(d);
+        await liveMembers(d, addresses[0]);
+      });
       await traffic("origin-a");
       healthA = false;
       await parity("catalog", "discovery.refresh_failed", (d) => {
@@ -325,9 +345,10 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
       });
       await traffic();
       await setMode("b");
-      await parity("catalog", "discovery.recovered", (d) => {
+      await parity("catalog", "discovery.recovered", async (d) => {
         state(false, 1)(d);
         expect(d.discovery?.accepted_membership_changed).toBe(true);
+        await liveMembers(d, addresses[1]);
       });
       await traffic("origin-b");
       const text = execFileSync(cli, ["diagnose", "--question", "discovery", "--pool", "catalog", "--endpoint", adminURL], {
@@ -335,6 +356,7 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
       });
       expect(text).toContain("Serving pool: catalog (http)");
       expect(text).toContain("Recovered at");
+      expect(text).toContain("GET /api/upstreams/catalog/resilience?scheme=http");
       expect(text).not.toContain(marker);
       await parity("control", "discovery.static");
       await parity("not-installed", "evidence.observation_unavailable");
@@ -343,6 +365,9 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
         expect(denied.code).toBe("evidence.permission_denied");
         expect(denied.discovery).toBeUndefined();
         expect(denied.provenance.evidence_reads).toBe(0);
+        expect(denied.next_check.jul ?? []).not.toContainEqual(expect.objectContaining({
+          api: expect.stringContaining("/resilience"),
+        }));
       }
       const previous = await read("catalog");
       if (authority === "file_owned") {
