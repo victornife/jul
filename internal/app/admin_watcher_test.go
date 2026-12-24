@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 
+	"jul/internal/adminclient"
 	"jul/internal/config"
 )
 
@@ -105,6 +106,26 @@ func TestAdminWriteAndWatcherEcho(t *testing.T) {
 	adminHealthURL := "http://" + adminAddr + "/healthz"
 	if !waitForURL(t, adminHealthURL, 5*time.Second) {
 		t.Fatalf("admin server did not become ready")
+	}
+	// Startup reconciles the managed baseline after binding the listeners.
+	statusClient, err := adminclient.New(adminclient.Config{Endpoint: "http://" + adminAddr, Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusCtx, stopStatus := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stopStatus()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		status, _, err := statusClient.Status(statusCtx)
+		if err == nil && status.ConfigState == string(ConfigStateManagedClean) {
+			break
+		}
+		select {
+		case <-statusCtx.Done():
+			t.Fatalf("managed baseline was not reconciled: state=%q, status error=%v", status.ConfigState, err)
+		case <-ticker.C:
+		}
 	}
 	retirementCounts := func() map[string]float64 {
 		t.Helper()

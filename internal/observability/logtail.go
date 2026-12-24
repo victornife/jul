@@ -4,6 +4,7 @@
 package observability
 
 import (
+	"strings"
 	"sync"
 	"time"
 
@@ -64,6 +65,8 @@ type LogEntry struct {
 	RouteID         string                     `json:"-"`
 	ServingListener string                     `json:"-"`
 	TLS             bool                       `json:"-"`
+	CacheExchange   uint64                     `json:"-"`
+	WAFEventID      string                     `json:"-"`
 }
 
 // UpstreamAttemptEntry is one upstream attempt in a log-tail entry. Outcome is
@@ -154,6 +157,11 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 		secrets.Overlaps(plugin.Plugin) || secrets.Overlaps(plugin.Digest) {
 		plugin = middleware.PluginInvocationOutcome{}
 	}
+	wafEventID := rec.Upstream.WAFEventID
+	if hexID, ok := strings.CutPrefix(wafEventID, "wev_"); !ok || len(hexID) != 32 ||
+		strings.Trim(hexID, "0123456789abcdef") != "" || secrets.Overlaps(wafEventID) {
+		wafEventID = ""
+	}
 	t.record(LogEntry{
 		Time:                 rec.Time.UTC(),
 		Method:               rec.Method,
@@ -184,6 +192,8 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 		RouteID:              routeID,
 		ServingListener:      listener,
 		TLS:                  rec.TLS,
+		CacheExchange:        rec.Upstream.CacheExchange,
+		WAFEventID:           wafEventID,
 	})
 }
 

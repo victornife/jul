@@ -443,6 +443,38 @@ func TestRenderDiagnosisBackendTLSFailure(t *testing.T) {
 	}
 }
 
+func TestRenderLifecycleDistinguishesCacheResponseFromOriginAttempt(t *testing.T) {
+	lifecycle := adminapi.DiagnosisLifecycle{
+		RouteID: "catalog", LastStage: "cache", WAFState: "not_observed", CacheState: "observed",
+		TerminalState: "response_status_recorded", Status: 200, DispatchState: "observed", AttemptsTotal: 1,
+		Attempts: []adminapi.DiagnosisAttempt{{N: 1, Backend: "origin:80", Outcome: adminapi.AttemptOutcomeResponse, Status: 503}},
+	}
+	d := adminapi.Diagnosis{Lifecycle: &lifecycle}
+	var out bytes.Buffer
+	renderDiagnosis(&out, d)
+	text := out.String()
+	for _, want := range []string{
+		"route catalog; last observed cache; dispatch observed",
+		"Terminal: response_status_recorded (200)",
+		"Attempt 1: origin:80 response",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q from lifecycle: %s", want, text)
+		}
+	}
+	if strings.Contains(text, "Responder:") {
+		t.Fatalf("cache response was attributed to the attempted origin: %s", text)
+	}
+	lifecycle.LastStage = "upstream"
+	lifecycle.Responder = "origin:80"
+	lifecycle.Status = 503
+	out.Reset()
+	renderDiagnosis(&out, d)
+	if !strings.Contains(out.String(), "Responder: origin:80") {
+		t.Fatalf("missing explicitly relayed response: %s", out.String())
+	}
+}
+
 func TestRenderDiagnosisMissingAttemptCountAsUnavailable(t *testing.T) {
 	var out bytes.Buffer
 	renderDiagnosis(&out, adminapi.Diagnosis{

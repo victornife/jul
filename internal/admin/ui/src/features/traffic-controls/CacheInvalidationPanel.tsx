@@ -195,12 +195,14 @@ export function buildCliCommandSnippet(
 
 export interface CacheInvalidationPanelProps {
   readonly cacheEnabled: boolean;
-  readonly tagHeaders: readonly string[];
+  readonly tagHeaders?: readonly string[];
+  readonly tagIngestionEnabled?: boolean | null;
   readonly serverNames?: readonly string[] | undefined;
   readonly routes?: readonly RouteProjection[] | undefined;
   readonly authorityMode?: string | undefined;
   readonly initialExactURL?: { readonly url: string; readonly route_id: string };
   readonly diagnosisToken?: string;
+  readonly displayContext?: { readonly host: string; readonly route_id: string };
 }
 
 const SELECTOR_KIND_OPTIONS: ReadonlyArray<{
@@ -299,11 +301,13 @@ function GuidanceList({
 export function CacheInvalidationPanel({
   cacheEnabled,
   tagHeaders,
+  tagIngestionEnabled = Boolean(tagHeaders?.length),
   serverNames = [],
   routes = [],
   authorityMode,
   initialExactURL,
   diagnosisToken,
+  displayContext,
 }: CacheInvalidationPanelProps): React.JSX.Element {
   const uid = useId();
   const { has } = usePermission();
@@ -645,6 +649,13 @@ export function CacheInvalidationPanel({
         </span>
       </div>
 
+      {displayContext ? (
+        <p className={HINT_CLS}>
+          Diagnosed host <code>{displayContext.host}</code>, route{" "}
+          <code>{displayContext.route_id}</code>. Choose an invalidation selector below.
+        </p>
+      ) : null}
+
       {!cacheEnabled && (
         <div role="note" className={STAT_CLS + " text-xs text-jul-text"}>
           <strong>[INFO]</strong> Response caching is currently disabled in configuration.
@@ -833,7 +844,7 @@ export function CacheInvalidationPanel({
 
         {kind === "tag" && (
           <div className="grid gap-2.5">
-            {tagHeaders.length === 0 && (
+            {tagIngestionEnabled === false && (
               <div role="note" className={STAT_CLS + " text-xs text-jul-text"}>
                 <strong>[WARNING · TAG_INGESTION_DISABLED]</strong> No trusted origin tag
                 headers (<code>[cache].tag_headers</code>) are currently configured. Enable

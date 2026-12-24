@@ -8784,6 +8784,26 @@
             ],
             "additionalProperties": false
           },
+          "cache_tool_context": {
+            "type": "object",
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "route_id": {
+                "type": "string"
+              },
+              "tag_ingestion_enabled": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "host",
+              "route_id",
+              "tag_ingestion_enabled"
+            ],
+            "additionalProperties": false
+          },
           "code": {
             "type": "string"
           },
@@ -8838,6 +8858,80 @@
           },
           "freshness": {
             "$ref": "#/components/schemas/DiagnosisFreshness"
+          },
+          "lifecycle": {
+            "type": "object",
+            "properties": {
+              "attempts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "backend": {
+                      "type": "string"
+                    },
+                    "n": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "outcome": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tls_failure": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "backend",
+                    "n",
+                    "outcome"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "attempts_total": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cache_state": {
+                "type": "string"
+              },
+              "dispatch_state": {
+                "type": "string"
+              },
+              "last_observed_stage": {
+                "type": "string"
+              },
+              "responder": {
+                "type": "string"
+              },
+              "route_id": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "terminal_state": {
+                "type": "string"
+              },
+              "waf_state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "attempts_total",
+              "cache_state",
+              "dispatch_state",
+              "last_observed_stage",
+              "terminal_state",
+              "waf_state"
+            ],
+            "additionalProperties": false
           },
           "limitations": {
             "type": "array",

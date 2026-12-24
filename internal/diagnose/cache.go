@@ -548,6 +548,14 @@ func decisionFinding(d *adminapi.Diagnosis, in Input, sel *adminapi.DiagnosisSel
 		d.NextCheck.Request = copyableRequest(in)
 	}
 	d.NextCheck.Docs = DocsCacheDiagnose
+	if d.Freshness.State == "current" && d.Conclusion != adminapi.ConclusionUnknown &&
+		rec != nil && rec.Generation == in.Target.Generation && rec.RouteID != "" &&
+		rec.RouteID == sel.RouteID && rec.Listen == sel.Listen && rec.TLS == (in.Simulation.Scheme == "https") &&
+		newest.Exchange != 0 && newest.Exchange == rec.CacheExchange && newest.Generation == rec.Generation &&
+		!newest.HostUnlisted && middleware.CanonicalHTTPHost(newest.RecordedHost) == rec.Host &&
+		!rec.Time.IsZero() && !newest.Time.Before(rec.Time) {
+		d.CacheTool = &adminapi.DiagnosisCacheToolContext{Host: in.Scope.Host, RouteID: rec.RouteID}
+	}
 	reviewDecision := newest
 	if outcome == cacheNotStored && id != "" && newest.Exchange != 0 {
 		for i := deciding + 1; i < len(ds); i++ {

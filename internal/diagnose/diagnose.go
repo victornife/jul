@@ -122,12 +122,14 @@ type Record struct {
 	Plugin               middleware.PluginInvocationOutcome
 	// ClientPath is the path the client sent when a location rewrite changed
 	// it to Path, or "". The request is correlated by the path it was sent to.
-	ClientPath   string
-	Traffic      middleware.TrafficDecision
-	RateDecision *middleware.RateDecision
-	PacingReason string
-	Listen       string
-	TLS          bool
+	ClientPath    string
+	Traffic       middleware.TrafficDecision
+	RateDecision  *middleware.RateDecision
+	PacingReason  string
+	Listen        string
+	TLS           bool
+	CacheExchange uint64
+	WAFEventID    string
 }
 
 // sentTo is the path the client sent the recorded request to.
@@ -338,14 +340,7 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	}
 	if rec != nil && rec.Generation != 0 && rec.Generation == in.Target.Generation && rec.RouteID != "" &&
 		rec.RouteID == sel.RouteID && rec.Plugin.Outcome != "" {
-		p := rec.Plugin
-		d.Evidence = append(d.Evidence, adminapi.DiagnosisEvidence{
-			Type: "observed", Source: "access_log.tail", Fact: "plugin_outcome",
-			RequestID: in.Scope.RequestID, RouteID: rec.RouteID, Generation: rec.Generation, Time: adminapi.Timestamp(rec.Time),
-			Plugin: &adminapi.DiagnosisPluginOutcome{
-				Plugin: p.Plugin, Digest: p.Digest, ABI: p.ABI, Phase: p.Phase, Outcome: p.Outcome,
-			},
-		})
+		d.Evidence = append(d.Evidence, pluginEvidence(in.Scope.RequestID, *rec))
 	}
 
 	if len(obs.Matches) == 1 && obs.Matches[0].Status == 0 {

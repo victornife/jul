@@ -71,6 +71,7 @@ const (
 	DiagnosisBackendTLSPolicy      = "backend_tls.policy_installed"
 	DiagnosisBackendTLSObserved    = "backend_tls.observed"
 	DiagnosisTriageObserved        = "triage.population_observed"
+	DiagnosisLifecycleObserved     = "lifecycle.exchange_observed"
 )
 
 // Diagnosis questions. The empty question is the route question.
@@ -86,6 +87,7 @@ const (
 	DiagnosisQuestionBackendTLS = "backend_tls"
 	DiagnosisQuestionGRPC       = "grpc"
 	DiagnosisQuestionTriage     = "triage"
+	DiagnosisQuestionLifecycle  = "lifecycle"
 )
 
 // AllowsDiagnosisHandoff is the explicit allowlist for Ask Jul projections.
@@ -209,7 +211,32 @@ type Diagnosis struct {
 	TLS         *DiagnosisTLS              `json:"tls,omitempty"`
 	BackendTLS  *DiagnosisBackendTLS       `json:"backend_tls,omitempty"`
 	CachePurge  *DiagnosisCachePurgeReview `json:"cache_purge_review,omitempty"`
+	CacheTool   *DiagnosisCacheToolContext `json:"cache_tool_context,omitempty"`
 	Triage      *DiagnosisTriage           `json:"triage,omitempty"`
+	Lifecycle   *DiagnosisLifecycle        `json:"lifecycle,omitempty"`
+}
+
+// DiagnosisLifecycle describes the retained exchange, not the simulated route.
+// Status is the response status Jul recorded, not proof of delivery.
+type DiagnosisLifecycle struct {
+	RouteID       string             `json:"route_id,omitempty"`
+	LastStage     string             `json:"last_observed_stage"`
+	Status        int                `json:"status,omitempty"`
+	TerminalState string             `json:"terminal_state"`
+	DispatchState string             `json:"dispatch_state"`
+	CacheState    string             `json:"cache_state"`
+	Attempts      []DiagnosisAttempt `json:"attempts,omitempty"`
+	AttemptsTotal int                `json:"attempts_total"`
+	Responder     string             `json:"responder,omitempty"`
+	WAFState      string             `json:"waf_state"`
+}
+
+// DiagnosisCacheToolContext carries display context and the live tag capability,
+// never a selector or configured header names.
+type DiagnosisCacheToolContext struct {
+	Host                string `json:"host"`
+	RouteID             string `json:"route_id"`
+	TagIngestionEnabled bool   `json:"tag_ingestion_enabled"`
 }
 
 // DiagnosisCachePurgeReview is a proposed native preview input, not a preview

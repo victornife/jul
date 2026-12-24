@@ -3691,10 +3691,23 @@ async function cachePurgeJourney(page: Page, authority: "file_owned" | "managed"
   const close = (socket: ReturnType<typeof createServer>) =>
     new Promise<void>((ok, reject) => socket.close((err) => (err ? reject(err) : ok())));
   let copies = 0;
+  const stalePath = "/stale-after-error";
+  let staleFailures = 0;
+  let failStaleOrigin = false;
   let rangeLeaderStarted = false;
   let releaseRangeLeader = () => {};
   const rangeLeader = new Promise<void>((release) => { releaseRangeLeader = release; });
   const origin = createServer(async (req, res) => {
+    if (req.url === stalePath) {
+      if (failStaleOrigin) {
+        staleFailures++;
+        res.writeHead(503).end("origin down\n");
+      } else {
+        res.writeHead(200, { "Cache-Control": "max-age=1, stale-if-error=60", ETag: '"stale-fixture"' });
+        res.end("cached before failure\n");
+      }
+      return;
+    }
     if (req.url === "/range-refusal") {
       if (req.headers.range) {
         res.writeHead(206, { "Content-Range": "bytes 0-3/7", "Cache-Control": "no-store" });
@@ -3737,6 +3750,7 @@ config_authority = "${authority}"
 [cache]
 enabled = true
 decision_samples = true
+tag_headers = ["Cache-Tag"]
 memory_max_size = "8MB"
 lock = true
 lock_timeout = "10s"
@@ -3822,7 +3836,6 @@ cache = true
       expect(inspected.status()).toBe(200);
       return (await inspected.json()).inspection.resources.map((r: { freshness_state: string }) => r.freshness_state);
     }).toEqual(["stale"]);
-    expect(await (await send("/review", "cache-review-request", true)).text()).toBe("cache fixture\n");
     await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
     await page.goto(`${adminURL}/operations/diagnose`);
     await page.getByRole("radio", { name: "Why did the cache bypass, store or reuse it?" }).press("Space");
@@ -3862,6 +3875,110 @@ cache = true
       "--request-id", "range-waiter")).toMatchObject({
       diagnosis: { code: refusal.code, scope: refusal.scope, target: refusal.target },
     });
+    const lifecycleInput = { question: "lifecycle", method: "GET", host: listen, path: "/range-refusal", request_id: "range-waiter" };
+    const followed = await client.post(diagnoseURL, { data: lifecycleInput });
+    expect(followed.status(), await followed.text()).toBe(200);
+    const lifecycleRefusal = DiagnosisSchema.parse(await followed.json());
+    expect(lifecycleRefusal).toMatchObject({
+      lifecycle: { route_id: "cache-review", status: 206, dispatch_state: "observed", cache_state: "observed" },
+      evidence: expect.arrayContaining([
+        expect.objectContaining({ decision: expect.objectContaining({ reason: "fill_lock_not_reusable", for_request: true }) }),
+        expect.objectContaining({ decision: expect.objectContaining({ reason: "range_bypass", for_request: true }) }),
+      ]),
+    });
+    expect(await (await send(stalePath, "stale-warm")).text()).toBe("cached before failure\n");
+    await expect.poll(async () => {
+      const inspected = await client.post("/api/v1/cache/inspect", {
+        data: { selector: { ...selector, url: `http://${listen}${stalePath}` } },
+      });
+      expect(inspected.status()).toBe(200);
+      return (await inspected.json()).inspection.resources.map((r: { freshness_state: string }) => r.freshness_state);
+    }).toEqual(["expired"]);
+    failStaleOrigin = true;
+    const staleReply = await send(stalePath, "stale-after-error");
+    expect(staleReply.status).toBe(200);
+    expect(staleReply.headers.get("x-cache")).toBe("STALE");
+    expect(await staleReply.text()).toBe("cached before failure\n");
+    expect(staleFailures).toBe(1);
+    const staleResult = await client.post(diagnoseURL, {
+      data: { ...lifecycleInput, path: stalePath, request_id: "stale-after-error" },
+    });
+    expect(staleResult.status(), await staleResult.text()).toBe(200);
+    expect(DiagnosisSchema.parse(await staleResult.json())).toMatchObject({
+      lifecycle: { last_observed_stage: "cache", status: 200, dispatch_state: "observed", attempts_total: 1 },
+      evidence: expect.arrayContaining([
+        expect.objectContaining({ decision: expect.objectContaining({ reason: "stale_if_error_reuse", for_request: true }) }),
+      ]),
+    });
+    for (let i = 0; i <= 256; i++) {
+      const unrelated = await send("/control", "unrelated-cache-wrap");
+      expect(unrelated.headers.get("x-cache")).toBe("HIT");
+      await unrelated.text();
+    }
+    const queryCanary = "short-cut-private-query";
+    const shortcutPath = "/shortcut//article";
+    expect(await (await send(`${shortcutPath}?private=${queryCanary}`, "lifecycle-warm")).text()).toBe("cache fixture\n");
+    const hit = await send(`${shortcutPath}?private=${queryCanary}`, "lifecycle-hit");
+    expect(hit.headers.get("x-cache")).toBe("HIT");
+    expect(await hit.text()).toBe("cache fixture\n");
+    const hitInput = { ...lifecycleInput, path: shortcutPath, request_id: "lifecycle-hit" };
+    const hitFinding = await client.post(diagnoseURL, { data: hitInput });
+    expect(hitFinding.status(), await hitFinding.text()).toBe(200);
+    const lifecycleHit = DiagnosisSchema.parse(await hitFinding.json());
+    expect(lifecycleHit).toMatchObject({
+      lifecycle: { route_id: "cache-review", status: 200, last_observed_stage: "cache", dispatch_state: "not_run", attempts_total: 0, cache_state: "observed" },
+      cache_tool_context: { route_id: "cache-review", tag_ingestion_enabled: true },
+      evidence: expect.arrayContaining([
+        expect.objectContaining({ decision: expect.objectContaining({ reason: "fresh_hit", has_query: true, for_request: true }) }),
+      ]),
+    });
+    expect(lifecycleHit.limitations).toEqual(expect.arrayContaining([expect.stringContaining("overwrote recent entries")]));
+    expect(await hitFinding.text()).not.toContain(queryCanary);
+    expect(cli("diagnose", "--question", "lifecycle", "--host", listen, "--path", shortcutPath,
+      "--request-id", "lifecycle-hit")).toMatchObject({
+      diagnosis: { scope: lifecycleHit.scope, target: lifecycleHit.target, lifecycle: lifecycleHit.lifecycle },
+    });
+    const cacheHitInput = { ...hitInput, question: "cache" };
+    const cacheHitFinding = await client.post(diagnoseURL, { data: cacheHitInput });
+    const directHit = DiagnosisSchema.parse(await cacheHitFinding.json());
+    expect(directHit.cache_tool_context).toEqual(lifecycleHit.cache_tool_context);
+    expect(directHit.limitations).toEqual(expect.arrayContaining([expect.stringContaining("overwrote decisions")]));
+    const readOnlyHit = await client.post(diagnoseURL, {
+      data: cacheHitInput, headers: { Authorization: `Bearer ${inspectToken}` },
+    });
+    expect(DiagnosisSchema.parse(await readOnlyHit.json()).cache_tool_context).toBeUndefined();
+    await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
+    await page.getByLabel("Path (no query)").fill(hitInput.path);
+    await page.getByLabel("Request ID (X-Request-ID)").fill(hitInput.request_id);
+    await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+    await expect(page.getByLabel("Exact request lifecycle")).toContainText("Upstream dispatch: not run");
+    await page.getByRole("radio", { name: "Why did the cache bypass, store or reuse it?" }).press("Space");
+    await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+    const shortcutRequests: string[] = [];
+    const purgePaths = /\/api\/v1\/cache\/purge(?:\/|$)/;
+    await page.route(purgePaths, (route) => {
+      shortcutRequests.push(route.request().url());
+      return route.abort();
+    });
+    const [revalidated] = await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith(diagnoseURL), { timeout: 7_000 }),
+      page.getByRole("button", { name: "Open Cache Invalidation" }).press("Enter"),
+    ]);
+    expect(revalidated.request().postData()).not.toContain(queryCanary);
+    const invalidation = page.getByLabel("Scoped cache invalidation");
+    await expect(invalidation).toContainText("cache-review");
+    await expect(invalidation).toContainText(lifecycleHit.cache_tool_context!.host);
+    for (const input of await invalidation.getByRole("textbox").all()) {
+      await expect(input).toHaveValue("");
+    }
+    await invalidation.getByRole("combobox", { name: "Invalidation selector kind" }).selectOption("tag");
+    await expect(invalidation.getByRole("textbox", { name: "Origin grouping tags" })).toHaveValue("");
+    await expect(invalidation.getByText(/TAG_INGESTION_DISABLED/)).toHaveCount(0);
+    expect(page.url()).not.toContain(queryCanary);
+    expect(await page.evaluate(() => JSON.stringify(window.history.state))).not.toContain(queryCanary);
+    expect(shortcutRequests).toEqual([]);
+    await page.unroute(purgePaths);
+    expect(await (await send("/review", "cache-review-request", true)).text()).toBe("cache fixture\n");
     await page.getByLabel("Path (no query)").fill("/review");
     await page.getByLabel("Request ID (X-Request-ID)").fill("cache-review-request");
     const diagnosed = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));
@@ -4196,6 +4313,30 @@ return = 203
     await page.getByLabel("Host (with port when not 80/443)").fill(host);
     await page.getByLabel("Path (no query)").fill("/guest");
     await page.getByLabel("Request ID (X-Request-ID)").fill(requestID);
+    const lifecycleRequest = await api.post(diagnoseURL, {
+      data: { question: "lifecycle", method: "GET", host, path: "/guest", request_id: requestID },
+    });
+    expect(lifecycleRequest.status(), await lifecycleRequest.text()).toBe(200);
+    const lifecycle = DiagnosisSchema.parse(await lifecycleRequest.json());
+    expect(lifecycle).toMatchObject({
+      lifecycle: { route_id: "guest-route", status: 500, last_observed_stage: "wasm" },
+      evidence: expect.arrayContaining([
+        expect.objectContaining({ plugin_outcome: expect.objectContaining({
+          plugin: "guest", digest: digest(failedBytes), outcome: "guest_exit",
+        }) }),
+      ]),
+    });
+    const lifecycleCLI = remote("diagnose", "--question", "lifecycle", "--host", host, "--path", "/guest", "--request-id", requestID);
+    const fields = { scope: lifecycle.scope, target: lifecycle.target, evidence: lifecycle.evidence, lifecycle: lifecycle.lifecycle };
+    expect(lifecycleCLI.diagnosis).toMatchObject(fields);
+    await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
+    const lifecycleConsole = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));
+    await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+    expect(DiagnosisSchema.parse(await (await lifecycleConsole).json())).toMatchObject(fields);
+    await expect(page.getByLabel("Exact request lifecycle")).toContainText("500");
+    await expect(page.getByLabel("Exact request lifecycle")).toContainText("Last observed stage: wasm");
+    await expect(page.getByText(/WASM guest_exit/)).toBeVisible();
+    await page.getByRole("radio", { name: "Which route and upstream handled it?" }).press("Space");
     await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
     await expect(page.getByText(/WASM guest_exit/)).toBeVisible();
     await page.getByLabel("Operator-confirmed owner or approval reference").fill("fixture-owner");
@@ -5837,6 +5978,23 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
     );
     expect(retry).toMatchObject({ provenance: { records_read: 3 } });
     await expect(page.getByLabel("Serving pool health")).toContainText(plainBackend);
+    const openLifecycle = async (path: string, id: string) => {
+      await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
+      await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
+      await page.getByLabel("Path (no query)").fill(path);
+      await page.getByLabel("Request ID (X-Request-ID)").fill(id);
+    };
+    const lifecycleCase = (path: string, id: string) => trajectoryCase(
+      "lifecycle.exchange_observed",
+      "observed",
+      { question: "lifecycle", method: "GET", host: scope.host, path, request_id: id },
+      ["--question", "lifecycle", "--host", scope.host, "--path", path, "--request-id", id],
+    );
+    await openLifecycle(retryPath, retryID);
+    expect(await lifecycleCase(retryPath, retryID)).toMatchObject({
+      lifecycle: { status: 200, last_observed_stage: "upstream", attempts_total: 2, responder: plainBackend },
+    });
+    await expect(page.getByLabel("Observed upstream attempts").getByRole("listitem")).toHaveCount(2);
 
     const openTraffic = async (id: string) => {
       await page
@@ -5959,8 +6117,9 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
         ["diagnose", "interrupted_request"],
         ["response", "interrupted_response"],
       ] as const) {
+        const id = `life-waf-${marker}`;
         const sent = await traffic.get(`http://${scope.host}/plain/x`, {
-          headers: { "X-Fixture-Marker": marker },
+          headers: { "X-Fixture-Marker": marker, "X-Request-ID": id },
         });
         expect(sent.status()).toBe(403);
         wafID = sent.headers()["x-jul-waf-event"];
@@ -5971,6 +6130,17 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
           evidence: [{ waf_event: { outcome, origin_reached: marker === "response" } }],
         });
         await expect(page.getByLabel("WAF event", { exact: true })).toContainText(outcome);
+        if (marker === "diagnose") {
+          await openLifecycle("/plain/x", id);
+          expect(await lifecycleCase("/plain/x", id)).toMatchObject({
+            lifecycle: {
+              last_observed_stage: "waf", waf_state: "blocked", dispatch_state: "not_run",
+              status: 403, attempts_total: 0,
+            },
+            evidence: [{ waf_event: { event_id: wafID, outcome, origin_reached: false } }],
+          });
+          await expect(page.getByLabel("Exact request lifecycle")).toContainText("WAF: blocked");
+        }
       }
       for (let i = 0; i < 256; i++) {
         expect(

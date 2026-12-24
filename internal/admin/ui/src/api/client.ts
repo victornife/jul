@@ -4955,7 +4955,8 @@ export type DiagnoseQuestion =
   | "tls"
   | "backend_tls"
   | "grpc"
-  | "triage";
+  | "triage"
+  | "lifecycle";
 
 export function allowsDiagnosisHandoff(question?: DiagnoseQuestion): boolean {
   return question === undefined || question === "route" || question === "cache";
