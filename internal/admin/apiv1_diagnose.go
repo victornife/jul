@@ -135,8 +135,9 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 		return sc, "apply_id applies to the reload or change question"
 	}
 	if question != adminapi.DiagnosisQuestionBackendTLS && question != adminapi.DiagnosisQuestionTLS &&
-		question != adminapi.DiagnosisQuestionTriage && question != adminapi.DiagnosisQuestionChange && sc.RouteID != "" {
-		return sc, "route_id applies to the tls, backend_tls, triage, and change questions only"
+		question != adminapi.DiagnosisQuestionTriage && question != adminapi.DiagnosisQuestionChange &&
+		question != adminapi.DiagnosisQuestionAuth && sc.RouteID != "" {
+		return sc, "route_id applies to the tls, backend_tls, triage, change, and auth questions only"
 	}
 	if question != adminapi.DiagnosisQuestionTriage && sc.WindowSec != 0 {
 		return sc, "window_seconds applies to the triage question only"
@@ -197,6 +198,9 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 	case adminapi.DiagnosisQuestionTriage:
 		sc.Question = q
 		return normalizeTriageScope(sc, req)
+	case adminapi.DiagnosisQuestionAuth:
+		sc.Question = q
+		return normalizeAuthDiagnosisScope(sc, req)
 	case adminapi.DiagnosisQuestionUpstream:
 		sc.Question = q
 		if sc.EventID != "" || sc.TraceID != "" {
@@ -221,7 +225,7 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, ""
 		}
 	default:
-		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle or change"
+		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change or auth"
 	}
 	if sc.EventID != "" || sc.TraceID != "" {
 		return sc, "event_id and trace_id apply to the waf question only"
@@ -278,6 +282,9 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
 			return s.readTriage(ctx, live, d, authorized, readTraffic)
 		})
+	}
+	if scope.Question == adminapi.DiagnosisQuestionAuth {
+		return s.diagnoseNativeObservation(ctx, r, scope, req, s.readAuthDiagnosis)
 	}
 	if scope.Question == adminapi.DiagnosisQuestionUpstream {
 		return s.diagnoseUpstream(ctx, r, scope, req)

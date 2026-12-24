@@ -422,9 +422,9 @@ families:
   topics: ['auth-*', 'secrets-*', 'egress-*', 'security-posture-*', admin-oidc-setup,
     config-egress, config-serverslocationsauth, config-admin-oidc]
   surfaces:
-    cli: [jul check, jul posture]
-    api: []
-    console: [Security]
+    cli: [jul check, jul posture, jul diagnose]
+    api: [/api/v1/diagnose]
+    console: [Security, Operations → Diagnose]
   explain:
     level: qualified
     cases: [access-controls-lean, access-controls-full, access-secret-redaction-lean,
@@ -433,7 +433,15 @@ families:
       access-secret-redaction-follow-up, access-security-switch-from-tls,
       access-security-switch-from-tls-full]
     evidence: https://github.com/victornife/jul/issues/804
-  diagnose: {level: unavailable, note: Use jul posture and the access log.}
+  diagnose:
+    level: partial
+    note: 'Native route auth, by stable ID on Lean CLI/API and Console. Logs-off
+      real traffic covers CIDR, Basic, chained checks, JWT and cached-key use
+      after failed JWKS refresh, plus forward-auth refusal, timeout, admission,
+      transport/response failures and guarded egress. Read-only aggregate
+      window, not exact-request attribution. No admin OIDC, secret lifecycle
+      or other outbound clients.'
+    evidence: ../internal/admin/ui/e2e/diagnose-auth-real-server.spec.ts
   propose: {level: unavailable, note: Edit policy with jul plan and jul apply.}
   apply_verify: {level: unavailable, note: Use jul posture after a native apply.}
 

@@ -539,7 +539,7 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 
 	return []FeatureStatus{
 		{Group: "Protocols", Name: "MCP HTTPS listener", Active: s.deps.MCPRunning != nil && s.deps.MCPRunning()},
-		{Group: "Operations", Name: "Configuration diagnosis", Active: c.Admin.Enabled, Detail: "Native route, request, reload and client-facing TLS diagnosis via CLI, API and Console; configured-source comparison requires diagnose:disk; an explicit local handshake requires diagnose:tls-check"},
+		{Group: "Operations", Name: "Configuration diagnosis", Active: c.Admin.Enabled, Detail: "Native route, request, reload and client-facing TLS diagnosis via CLI, API and Console; route auth uses a stable route ID and observability:read; configured-source comparison requires diagnose:disk; an explicit local handshake requires diagnose:tls-check"},
 		{Group: "Traffic", Name: "Virtual hosts", Active: len(c.Servers) > 0, Detail: vhostDetail},
 		{Group: "Traffic", Name: "Downstream send timeout", Active: sendTimeoutServers+sendTimeoutLocations > 0, Detail: countUnit(sendTimeoutServers, "server default") + "; " + countUnit(sendTimeoutLocations, "location override")},
 		{Group: "Traffic", Name: "Static MIME policy", Active: mimeLocs > 0, Detail: countDetailIf(mimeLocs, "static location")},

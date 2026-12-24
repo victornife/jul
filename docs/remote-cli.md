@@ -76,6 +76,12 @@ read-only inspection commands from live deployment mutations, and `jul help
 help waf events`) for syntax, flags, defaults, and examples without contacting
 an endpoint or reading credentials.
 
+## Diagnose route authentication
+
+For route authentication without a request ID, use
+`jul diagnose --question auth --route-id ID --json` with your remote profile or
+endpoint and reader credential. See [Route authentication](auth.md#diagnose-route-authentication).
+
 ## Endpoint and profile resolution
 
 Precedence is:

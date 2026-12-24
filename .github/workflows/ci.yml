@@ -1085,13 +1085,13 @@ jobs:
           export JUL_WAF_CONTEXT_CONSOLE_BIN="$RUNNER_TEMP/selective-waf-console"
           export JUL_WASM_CONSOLE_BIN="$RUNNER_TEMP/selective-wasm-console"
           mkdir "$GOCOVERDIR"
-          pkgs=jul/cmd/jul,jul/internal/admin,jul/internal/adminclient,jul/internal/adminapi,jul/internal/app,jul/internal/backendtls,jul/internal/diagnose,jul/internal/middleware,jul/internal/observability,jul/internal/router,jul/internal/server,jul/internal/upstream,jul/internal/handler,jul/internal/transcode
+          pkgs=jul/cmd/jul,jul/internal/admin,jul/internal/adminclient,jul/internal/adminapi,jul/internal/app,jul/internal/auth,jul/internal/backendtls,jul/internal/diagnose,jul/internal/middleware,jul/internal/observability,jul/internal/router,jul/internal/server,jul/internal/upstream,jul/internal/handler,jul/internal/transcode
           go build -cover -coverpkg "$pkgs" -o "$JUL_SELECTIVE_LEAN_BIN" ./cmd/jul
           go build -tags console -cover -coverpkg "$pkgs" -o "$JUL_S1_CONSOLE_BIN" ./cmd/jul
           go build -tags 'grpc console' -cover -coverpkg "$pkgs" -o "$JUL_GRPC_CONSOLE_BIN" ./cmd/jul
           go build -tags 'http3 console' -cover -coverpkg "$pkgs" -o "$JUL_MTLS_CONSOLE_BIN" ./cmd/jul
           go build -tags 'wasmplugins console' -cover -coverpkg "$pkgs,jul/internal/plugins" -o "$JUL_WASM_CONSOLE_BIN" ./cmd/jul
-          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|Reload Diagnose tracks|native selective reviews|Logs-off route triage|Client TLS Diagnose|Mutual TLS Diagnose|Cache Diagnose reviews|gRPC Diagnose and Propose|WASM revision review|Change Diagnose' --reporter=github,html
+          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|Reload Diagnose tracks|native selective reviews|Logs-off route triage|Client TLS Diagnose|Mutual TLS Diagnose|Cache Diagnose reviews|gRPC Diagnose and Propose|WASM revision review|Change Diagnose|Route Auth Diagnose' --reporter=github,html
           go build -tags 'waf console' -cover -coverpkg "$pkgs,jul/internal/waf" -o "$JUL_WAF_CONTEXT_CONSOLE_BIN" ./cmd/jul
           pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'Diagnose never shows a resolved secret' --reporter=github
           go tool covdata textfmt -i="$GOCOVERDIR" -o selective-live.cover

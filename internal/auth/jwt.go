@@ -17,12 +17,12 @@ import (
 	"io"
 	"math/big"
 	"net/http"
-
-	"jul/internal/upstream"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"jul/internal/upstream"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -32,6 +32,8 @@ import (
 const jwtClaimLeeway = 60 * time.Second
 
 const maxJWKSBytes = 1 << 20
+
+var errJWKSResponse = errors.New("invalid JWKS response")
 
 // jwtAuth validates RFC 7519 bearer tokens against keys published at a JWKS
 // endpoint, enforcing an algorithm allow-list plus issuer/audience/expiry.
@@ -69,23 +71,43 @@ func newJWTAuth(jwksURL, issuer, audience string, algorithms []string, client *h
 // validate parses and verifies the request's bearer token, returning its claims
 // on success.
 func (j *jwtAuth) validate(r *http.Request) (map[string]any, error) {
+	claims, _, _, err := j.validateObserved(r)
+	return claims, err
+}
+
+func (j *jwtAuth) validateObserved(r *http.Request) (map[string]any, reason, reason, error) {
 	raw, ok := bearerToken(r)
 	if !ok {
-		return nil, errors.New("missing bearer token")
+		return nil, credentialFailure(r), noDecision, errors.New("missing bearer token")
 	}
 	claims := jwt.MapClaims{}
-	_, err := j.parser.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) { return j.keyFuncContext(r.Context(), t) })
+	var observed keyObservation
+	_, err := j.parser.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
+		return j.keyFuncObserved(r.Context(), t, &observed)
+	})
 	if err != nil {
-		return nil, err
+		decision := credentialInvalid
+		if observed.unavailable {
+			decision = jwksKeyUnavailable
+		}
+		return nil, decision, observed.refresh, err
 	}
-	return map[string]any(claims), nil
+	decision := credentialAllowed
+	if observed.cached {
+		decision = cachedKeyAllowed
+	}
+	return map[string]any(claims), decision, observed.refresh, nil
 }
 
 // keyFunc selects the verification key for a token by its "kid" header,
 // confirming the token's algorithm family matches the key type.
 func (j *jwtAuth) keyFuncContext(ctx context.Context, t *jwt.Token) (any, error) {
+	return j.keyFuncObserved(ctx, t, nil)
+}
+
+func (j *jwtAuth) keyFuncObserved(ctx context.Context, t *jwt.Token, observed *keyObservation) (any, error) {
 	kid, _ := t.Header["kid"].(string)
-	key, err := j.jwks.keyByIDContext(ctx, kid)
+	key, err := j.jwks.keyByIDObserved(ctx, kid, observed)
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +159,7 @@ type jwksCache struct {
 	// requests.
 	refreshMu   sync.Mutex
 	lastAttempt time.Time
+	lastRefresh reason
 }
 
 func newJWKSCache(url string, client *http.Client, pool *upstream.Pool) *jwksCache {
@@ -186,19 +209,33 @@ func jwksHTTPClient(dial DialFunc, timeout time.Duration) *http.Client {
 // into a storm of JWKS fetches; within the throttle window a stale key is served
 // while it remains inside the grace window.
 func (c *jwksCache) keyByID(kid string) (crypto.PublicKey, error) {
-	return c.keyByIDContext(context.Background(), kid)
+	return c.keyByIDObserved(context.Background(), kid, nil)
 }
-func (c *jwksCache) keyByIDContext(ctx context.Context, kid string) (crypto.PublicKey, error) {
+
+type keyObservation struct {
+	cached      bool
+	unavailable bool
+	refresh     reason
+}
+
+func (c *jwksCache) keyByIDObserved(ctx context.Context, kid string, observed *keyObservation) (crypto.PublicKey, error) {
 	c.mu.RLock()
 	key, known := c.keys[kid]
 	fresh := time.Since(c.fetchedAt) < c.refreshAfter
 	c.mu.RUnlock()
 	if known && fresh {
+		if observed != nil {
+			observed.cached = true
+		}
 		return key, nil
 	}
 
 	// A miss or an aged cache warrants a refresh, subject to throttling.
-	if c.tryRefreshContext(ctx) {
+	refresh, attempted := c.tryRefreshContext(ctx)
+	if observed != nil && attempted {
+		observed.refresh = refresh
+	}
+	if attempted && refresh == jwksAccepted {
 		c.mu.RLock()
 		key, known = c.keys[kid]
 		c.mu.RUnlock()
@@ -214,21 +251,30 @@ func (c *jwksCache) keyByIDContext(ctx context.Context, kid string) (crypto.Publ
 	withinGrace := time.Since(c.fetchedAt) < c.staleGrace
 	c.mu.RUnlock()
 	if known && withinGrace {
+		if observed != nil {
+			observed.cached = true
+		}
 		return key, nil
+	}
+	if observed != nil && refresh != noDecision && refresh != jwksAccepted {
+		observed.unavailable = true
 	}
 	return nil, fmt.Errorf("jwt: no key for kid %q", kid)
 }
 
-// tryRefresh fetches the JWKS at most once per minRefresh interval. It reports
-// whether a fetch succeeded and updated the cache.
-func (c *jwksCache) tryRefreshContext(ctx context.Context) bool {
+// tryRefreshContext returns the last result and whether this call performed it.
+func (c *jwksCache) tryRefreshContext(ctx context.Context) (reason, bool) {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 	if !c.lastAttempt.IsZero() && time.Since(c.lastAttempt) < c.minRefresh {
-		return false
+		return c.lastRefresh, false
 	}
 	c.lastAttempt = time.Now()
-	return c.refreshContext(ctx) == nil
+	c.lastRefresh = jwksAccepted
+	if err := c.refreshContext(ctx); err != nil {
+		c.lastRefresh = dependencyFailure(err)
+	}
+	return c.lastRefresh, true
 }
 
 func (c *jwksCache) refresh() error { return c.refreshContext(context.Background()) }
@@ -260,7 +306,7 @@ func (c *jwksCache) refreshContext(ctx context.Context) error {
 					_ = resp.Body.Close()
 					return recordedClass, upstream.ApplicationNeutral(), nil
 				},
-			}, fmt.Errorf("status %d", resp.StatusCode)
+			}, fmt.Errorf("%w: status %d", errJWKSResponse, resp.StatusCode)
 		}
 
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxJWKSBytes+1))
@@ -276,13 +322,13 @@ func (c *jwksCache) refreshContext(ctx context.Context) error {
 		if len(body) > maxJWKSBytes {
 			return authAttemptEvaluation{
 				fallback: upstream.ApplicationNeutral(),
-			}, fmt.Errorf("JWKS response exceeds %d bytes", maxJWKSBytes)
+			}, fmt.Errorf("%w: exceeds %d bytes", errJWKSResponse, maxJWKSBytes)
 		}
 		keys, parseErr := parseJWKS(body)
 		if parseErr != nil {
 			return authAttemptEvaluation{
 				fallback: upstream.ApplicationNeutral(),
-			}, parseErr
+			}, fmt.Errorf("%w: %w", errJWKSResponse, parseErr)
 		}
 		parsedKeys = keys
 		return authAttemptEvaluation{

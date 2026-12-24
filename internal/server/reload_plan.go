@@ -837,6 +837,7 @@ func (p *ReloadPlan) runtimeState(gen uint64) *runtimeState {
 	state := &runtimeState{
 		PluginModules:    p.s.loadedPluginModuleDigests(),
 		handlerInputs:    p.s.loadedHandlerInputs(),
+		authEvidence:     p.s.loadedAuthEvidence(),
 		EffectiveVersion: p.EffectiveVersion,
 		EffectiveConfig:  p.s.cfg,
 		RawConfig:        p.s.rawCfg,

@@ -54,6 +54,7 @@ func forwardHTTPClient(dial DialFunc, timeout time.Duration) *http.Client {
 // forwardResult carries the outcome of a forward-auth subrequest.
 type forwardResult struct {
 	ok         bool
+	reason     reason
 	statusCode int
 	body       []byte
 	header     http.Header
@@ -64,12 +65,12 @@ type forwardResult struct {
 // decide performs the forward-auth subrequest for r.
 func (f *forwardAuth) decide(ctx context.Context, r *http.Request) (forwardResult, error) {
 	if id, ok := clientaddr.FromContext(r.Context()); ok && !id.Attributed() {
-		return forwardResult{statusCode: http.StatusForbidden}, nil
+		return forwardResult{statusCode: http.StatusForbidden, reason: forwardClientUnknown}, nil
 	}
 	if len(r.Header.Values("Authorization")) > 1 {
 		// The auth service and the eventual backend may choose different values.
 		// Refuse the request before either dependency sees ambiguous credentials.
-		return forwardResult{statusCode: http.StatusUnauthorized}, nil
+		return forwardResult{statusCode: http.StatusUnauthorized, reason: forwardAmbiguousCredential}, nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.url, nil)
 	if err != nil {
@@ -143,6 +144,7 @@ func (f *forwardAuth) decide(ctx context.Context, r *http.Request) (forwardResul
 
 				cur := forwardResult{
 					statusCode: resp.StatusCode,
+					reason:     dependencyResponseError,
 					body:       body,
 					header:     resp.Header.Clone(),
 				}
@@ -160,6 +162,9 @@ func (f *forwardAuth) decide(ctx context.Context, r *http.Request) (forwardResul
 							}
 						}
 					}
+				} else if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
+					forwardLoginRedirect(resp.StatusCode, resp.Header.Get("Location")) {
+					cur.reason = forwardRefused
 				}
 				res = cur
 				return outClass, fb, nil

@@ -48,7 +48,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | [HTTP/3 over QUIC](#http3) | needs `http3`; optional `console` | qualified | unavailable | unavailable | unavailable |
 | [L4 stream proxy](#stream) | needs `stream_proxy` | qualified | unavailable | unavailable | unavailable |
 | [Response compression](#compression) | all builds; optional `brotli`, `zstd` | qualified | unavailable | unavailable | unavailable |
-| [Authentication, secrets and egress](#access-security) | all builds; optional `console`, `waf` | qualified | unavailable | unavailable | unavailable |
+| [Authentication, secrets and egress](#access-security) | all builds; optional `console`, `waf` | qualified | partial | unavailable | unavailable |
 | [Rate limits, quotas, admission and pacing](#traffic-protection) | all builds; optional `console` | qualified | qualified | qualified | qualified |
 | [Metrics, tracing, logs and diagnostics](#observability) | all builds; optional `otel`, `console` | qualified | partial | unavailable | unavailable |
 | [Configuration, reload and authority](#config-lifecycle) | all builds; optional `console` | qualified | qualified | unavailable | qualified |
@@ -239,13 +239,14 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 - **Features:** Y1-04 (Authentication (CIDR / Basic / JWT / forward-auth)), SEC-1 (Secrets references + log redaction), SEC-EGRESS (Auxiliary egress allow-list), SEC-OPS (Security posture review, isolation evidence, and security alerting), ADMIN-OIDC (External admin Console OIDC)
 - **Build:** all builds; optional `console`, `waf`
 - **Documents:** [auth.md](auth.md), [secrets.md](secrets.md), [egress.md](egress.md), [security-posture.md](security-posture.md), [admin-oidc.md](admin-oidc.md)
-- **CLI:** `jul check`, `jul posture`
-- **Console:** Security
+- **CLI:** `jul check`, `jul posture`, `jul diagnose`
+- **API:** `/api/v1/diagnose`
+- **Console:** Security, Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `access-controls-lean`, `access-controls-full`, `access-secret-redaction-lean`, `access-secret-redaction-full`, `access-egress-lean`, `access-egress-full`, `access-posture-lean`, `access-posture-full`, `access-oidc-lean`, `access-oidc-full`, `access-secret-redaction-follow-up`, `access-security-switch-from-tls`, `access-security-switch-from-tls-full`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | unavailable | Use jul posture and the access log. |  |
+| Diagnose | partial | Native route auth, by stable ID on Lean CLI/API and Console. Logs-off real traffic covers CIDR, Basic, chained checks, JWT and cached-key use after failed JWKS refresh, plus forward-auth refusal, timeout, admission, transport/response failures and guarded egress. Read-only aggregate window, not exact-request attribution. No admin OIDC, secret lifecycle or other outbound clients. | [diagnose-auth-real-server.spec.ts](../internal/admin/ui/e2e/diagnose-auth-real-server.spec.ts) |
 | Propose | unavailable | Edit policy with jul plan and jul apply. |  |
 | Apply/Verify | unavailable | Use jul posture after a native apply. |  |
 

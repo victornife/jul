@@ -832,6 +832,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 				ForwardPool: forwardPool,
 				JWKSPool:    jwksPool,
 				Principal:   auth.PrincipalOptionsFromConfig(loc.Auth.QuotaPrincipal),
+				Observe:     loc.RouteID != nil && *loc.RouteID != "" && !loc.Withdrawn,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("servers[%d].locations[%d]: %w", i, j, err)
@@ -845,11 +846,18 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			authByLocation[[2]int{i, j}] = a
 		}
 	}
+	authEvidence := make(map[string]server.RouteAuthEvidence)
 	locAuth := func(i, j int, loc config.LocationConfig) middleware.Middleware {
 		if loc.Auth == nil {
 			return nil
 		}
 		if a := authByLocation[[2]int{i, j}]; a != nil {
+			if evidence := a.Evidence(); evidence != nil {
+				authEvidence[*loc.RouteID] = server.RouteAuthEvidence{
+					Decisions: evidence, EgressGeneration: egressGeneration.ID(),
+					EgressEnforced: egressGeneration.Enabled(),
+				}
+			}
 			return a.Wrap
 		}
 		return nil
@@ -1222,6 +1230,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 
 	inputs := &server.LoadedServingInputs{
 		StaticRoots: gen.staticRoots, HandlerInputs: gen.handlerInputs,
+		AuthEvidence:           authEvidence,
 		UpstreamPoolsUnchanged: f.PoolReg.StagedPoolsUnchanged(),
 		EgressChanged:          gen.egressChanged,
 	}

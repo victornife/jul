@@ -61,6 +61,7 @@ export default defineConfig({
       name: "real-server",
       testMatch: [
         "e2e/diagnose-real-server.spec.ts",
+        "e2e/diagnose-auth-real-server.spec.ts",
         "e2e/inspection-real-server.spec.ts",
         "e2e/real-server.spec.ts",
         "e2e/quota-real-server.spec.ts",
@@ -78,7 +79,11 @@ export default defineConfig({
     },
     {
       name: "diagnose-real-server",
-      testMatch: ["e2e/diagnose-real-server.spec.ts", "e2e/diagnose-grpc-real-server.spec.ts"],
+      testMatch: [
+        "e2e/diagnose-real-server.spec.ts",
+        "e2e/diagnose-auth-real-server.spec.ts",
+        "e2e/diagnose-grpc-real-server.spec.ts",
+      ],
       use: { ...devices["Desktop Chrome"] },
     },
     {

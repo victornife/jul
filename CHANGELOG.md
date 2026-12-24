@@ -15,6 +15,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Diagnose recent route authentication decisions, JWKS refreshes and guarded
+  auth egress denials without access logs or a request ID through
+  [CLI, API and Console](docs/auth.md#diagnose-route-authentication).
+
 - Add [Jul MCP](docs/mcp.md) as a build-tagged stdio interface with an offline
   curated documentation search, bounded topic resources, a feature explanation
   prompt, and local build context. Connected mode adds live target resources,

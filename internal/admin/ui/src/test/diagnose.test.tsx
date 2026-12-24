@@ -345,6 +345,40 @@ function renderDiagnosePanel() {
 }
 
 describe("diagnose panel", () => {
+  it("reads a stable route auth window without requesting or proposing a transaction", async () => {
+    const d: Diagnosis = {
+      ...finding(),
+      code: "auth.decisions_observed",
+      scope: { question: "auth", route_id: "catalog", method: "", host: "", path: "" },
+      evidence: [],
+      auth: {
+        owner: "auth.route", state: "observed", activation_id: 7, retention_seconds: 60,
+        listener: "127.0.0.1:18081", egress_policy: "enforced", egress_generation: 4,
+        window_start: "2026-12-13T19:00:00Z", window_end: "2026-12-13T19:00:04Z",
+        checks: [{ stage: "cidr", state: "observed", outcomes: [{ reason: "cidr_denied", count: 3 }] },
+          { stage: "forward_auth", state: "not_observed", outcomes: [] }],
+      },
+    };
+    d.next_check.jul = [{ api: "GET /api/security", permission: "status:read", purpose: "Review security." }];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      expect(requestPath(input)).toContain("/v1/diagnose");
+      expect(requestBody(init)).toEqual({ question: "auth", route_id: "catalog" });
+      return Promise.resolve(json(d));
+    });
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("Why is this route rejecting authentication?"));
+    const run = screen.getByRole<HTMLButtonElement>("button", { name: /^Diagnose$/ });
+    expect(run.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Stable authentication route ID"), { target: { value: "catalog" } });
+    expect(screen.queryByLabelText("Request ID (X-Request-ID)")).toBeNull();
+    fireEvent.click(run);
+    const evidence = within(await screen.findByLabelText("Route authentication evidence"));
+    expect(evidence.getByLabelText("cidr").textContent).toContain("cidr_denied: 3");
+    expect(evidence.getByLabelText("forward_auth").textContent).toContain("not observed");
+    expect(screen.getByRole("link", { name: "Open Security" }).getAttribute("href")).toBe("/security");
+    expect(screen.queryByRole("button", { name: /Review correction|Open Ask Jul/ })).toBeNull();
+  });
+
   it("renders the native recovery conclusion and clears it when the evidence changes", async () => {
     const recovered: Diagnosis = {
       ...finding(),

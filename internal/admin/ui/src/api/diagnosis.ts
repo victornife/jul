@@ -330,6 +330,23 @@ const DiagnosisChangeSchema = z.object({
   control_check: DiagnosisChangeCheckSchema.optional(),
 });
 
+const DiagnosisAuthSchema = z.object({
+  owner: z.literal("auth.route"),
+  state: z.enum(["observed", "quiet", "expired"]),
+  activation_id: z.number(),
+  listener: z.string().optional(),
+  egress_policy: z.enum(["enforced", "disabled", "unavailable"]).optional(),
+  egress_generation: z.number().optional(),
+  window_start: z.string(),
+  window_end: z.string(),
+  retention_seconds: z.number(),
+  checks: z.array(z.object({
+    stage: z.enum(["cidr", "basic", "jwt", "jwks_refresh", "forward_auth"]),
+    state: z.enum(["observed", "not_observed"]),
+    outcomes: z.array(z.object({ reason: z.string(), count: z.number().int().positive() })),
+  })),
+});
+
 export const DiagnosisSchema = z.object({
   schema: z.literal("jul.diagnosis.v1"),
   code: z.string(),
@@ -344,7 +361,7 @@ export const DiagnosisSchema = z.object({
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
     question: z
-      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle", "change"])
+      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle", "change", "auth"])
       .optional(),
     sni: z.string().optional(),
     tls_check: z.boolean().optional(),
@@ -364,6 +381,7 @@ export const DiagnosisSchema = z.object({
   disk: DiagnosisDiskSchema.optional(),
   triage: DiagnosisTriageSchema.optional(),
   change: DiagnosisChangeSchema.optional(),
+  auth: DiagnosisAuthSchema.optional(),
   lifecycle: z
     .object({
       route_id: z.string().optional(),

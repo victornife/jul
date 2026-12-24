@@ -44,9 +44,9 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, or change")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, or auth")
 	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream, backend_tls, or triage")
-	fs.StringVar(&f.routeID, "route-id", "", "stable route identifier for the tls, backend_tls, triage, and change questions")
+	fs.StringVar(&f.routeID, "route-id", "", "stable route identifier for the tls, backend_tls, triage, change, and auth questions")
 	fs.IntVar(&f.windowSeconds, "window-seconds", 0, "triage sample window (5 to 60 seconds; default 10)")
 	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
 	fs.StringVar(&f.eventID, "event-id", "", "Jul-issued WAF event ID")
@@ -96,8 +96,9 @@ func cmdRemoteDiagnose(args []string) int {
 	backendTLSQuestion := question == adminapi.DiagnosisQuestionBackendTLS
 	triageQuestion := question == adminapi.DiagnosisQuestionTriage
 	changeQuestion := question == adminapi.DiagnosisQuestionChange
-	if changeQuestion && strings.TrimSpace(f.routeID) == "" {
-		return renderUsageError(common.json, "diagnose", "--route-id is required for the change question")
+	authQuestion := question == adminapi.DiagnosisQuestionAuth
+	if (changeQuestion || authQuestion) && strings.TrimSpace(f.routeID) == "" {
+		return renderUsageError(common.json, "diagnose", "--route-id is required for the "+question+" question")
 	}
 	if !changeQuestion && f.change != (adminapi.DiagnosisChangeReferences{}) {
 		return renderUsageError(common.json, "diagnose", "recovery references apply to the change question only")
@@ -105,8 +106,8 @@ func cmdRemoteDiagnose(args []string) int {
 	if backendTLSQuestion && (strings.TrimSpace(f.routeID) == "") == (strings.TrimSpace(f.pool) == "") {
 		return renderUsageError(common.json, "diagnose", "the backend_tls question requires exactly one of --route-id or --pool")
 	}
-	if !backendTLSQuestion && !tlsQuestion && !triageQuestion && !changeQuestion && strings.TrimSpace(f.routeID) != "" {
-		return renderUsageError(common.json, "diagnose", "--route-id applies to the tls, backend_tls, triage, and change questions only")
+	if !backendTLSQuestion && !tlsQuestion && !triageQuestion && !changeQuestion && !authQuestion && strings.TrimSpace(f.routeID) != "" {
+		return renderUsageError(common.json, "diagnose", "--route-id applies to the tls, backend_tls, triage, change, and auth questions only")
 	}
 	if !triageQuestion && f.windowSeconds != 0 {
 		return renderUsageError(common.json, "diagnose", "--window-seconds applies to triage only")
@@ -147,7 +148,7 @@ func cmdRemoteDiagnose(args []string) int {
 	if upstreamQuestion && strings.TrimSpace(f.pool) == "" {
 		return renderUsageError(common.json, "diagnose", "--pool is required for the upstream question")
 	}
-	standalone := reloadQuestion || wafQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
+	standalone := reloadQuestion || wafQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || authQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
 	if !standalone && (strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "") {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
@@ -208,7 +209,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
 	}
 	switch question {
-	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionBackendTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionLifecycle, adminapi.DiagnosisQuestionChange:
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionBackendTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionLifecycle, adminapi.DiagnosisQuestionChange, adminapi.DiagnosisQuestionAuth:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -305,6 +306,24 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	}
 	if d.Triage != nil {
 		renderTriage(w, d.Triage)
+	}
+	if a := d.Auth; a != nil {
+		fmt.Fprintf(w, "Auth route %s; listener %s; owner %s; activation %d: %s\n",
+			d.Scope.RouteID, emptyDash(a.Listener), a.Owner, a.ActivationID, a.State)
+		fmt.Fprintf(w, "  Window: %s to %s (up to %ds retained)\n", a.WindowStart, a.WindowEnd, a.RetentionSeconds)
+		if a.EgressPolicy != "" {
+			fmt.Fprintf(w, "  Egress policy: %s", a.EgressPolicy)
+			if a.EgressGeneration != 0 {
+				fmt.Fprintf(w, " (generation %d)", a.EgressGeneration)
+			}
+			fmt.Fprintln(w)
+		}
+		for _, check := range a.Checks {
+			fmt.Fprintf(w, "  %s: %s\n", check.Stage, check.State)
+			for _, outcome := range check.Outcomes {
+				fmt.Fprintf(w, "    %s: %d\n", outcome.Reason, outcome.Count)
+			}
+		}
 	}
 	if c := d.Change; c != nil {
 		fmt.Fprintf(w, "Change: %s; %s authority, current activation %d\n", c.State, c.Authority, c.ActivationID)
@@ -529,6 +548,7 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	if d.Scope.Question != adminapi.DiagnosisQuestionCache &&
 		d.Scope.Question != adminapi.DiagnosisQuestionReload &&
 		d.Scope.Question != adminapi.DiagnosisQuestionTriage &&
+		d.Scope.Question != adminapi.DiagnosisQuestionAuth &&
 		d.Scope.Question != adminapi.DiagnosisQuestionLifecycle &&
 		d.Scope.Question != adminapi.DiagnosisQuestionDisk {
 		fmt.Fprintf(w, "Upstream attribution:  %s\n", d.Attribution)
