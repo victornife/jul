@@ -437,8 +437,8 @@ families:
     level: partial
     note: 'Native route auth, by stable ID on Lean CLI/API and Console. Logs-off
       real traffic covers CIDR, Basic, chained checks, JWT and cached-key use
-      after failed JWKS refresh, plus forward-auth refusal, timeout, admission,
-      transport/response failures and guarded egress. Read-only aggregate
+      after failed JWKS refresh, plus forward-auth refusal, throttling (429),
+      timeout, admission, transport/response failures and guarded egress. Read-only aggregate
       window, not exact-request attribution. No admin OIDC, secret lifecycle
       or other outbound clients.'
     evidence: ../internal/admin/ui/e2e/diagnose-auth-real-server.spec.ts

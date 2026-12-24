@@ -118,11 +118,13 @@ func TestForwardAuthApplicationStatusesAreUnchanged(t *testing.T) {
 		status     int
 		wantStatus int
 		wantAllow  bool
+		wantReason string
 	}{
-		{"2xx allows", http.StatusOK, http.StatusOK, true},
-		{"401 is relayed", http.StatusUnauthorized, http.StatusUnauthorized, false},
-		{"403 is relayed", http.StatusForbidden, http.StatusForbidden, false},
-		{"500 is the answer, not a transport failure", http.StatusInternalServerError, http.StatusInternalServerError, false},
+		{"2xx allows", http.StatusOK, http.StatusOK, true, "allowed"},
+		{"401 is relayed", http.StatusUnauthorized, http.StatusUnauthorized, false, "dependency_refused"},
+		{"403 is relayed", http.StatusForbidden, http.StatusForbidden, false, "dependency_refused"},
+		{"429 is relayed and classified as throttling", http.StatusTooManyRequests, http.StatusTooManyRequests, false, "dependency_throttled"},
+		{"500 is the answer, not a transport failure", http.StatusInternalServerError, http.StatusInternalServerError, false, "dependency_response_error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int64
@@ -146,7 +148,7 @@ func TestForwardAuthApplicationStatusesAreUnchanged(t *testing.T) {
 
 			a, err := New(context.Background(), config.AuthConfig{
 				ForwardAuth: &config.ForwardAuthConfig{URL: authSrv.URL},
-			}, Options{ForwardPool: pool})
+			}, Options{ForwardPool: pool, Observe: true})
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
@@ -165,6 +167,9 @@ func TestForwardAuthApplicationStatusesAreUnchanged(t *testing.T) {
 			}
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+			if got := a.Evidence().Read().Checks[0].Outcomes; len(got) != 1 || got[0] != (DecisionCount{Reason: tc.wantReason, Count: 1}) {
+				t.Fatalf("retained response outcome = %+v, want %s", got, tc.wantReason)
 			}
 			if got := calls.Load(); got != 1 {
 				t.Fatalf("the auth service was called %d times, want 1: an application status is an answer, not a retryable failure", got)

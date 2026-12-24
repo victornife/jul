@@ -686,7 +686,8 @@ separate `diagnose:disk` permission and does not need `config:write`.
   `target`. This request accepts no HTTP simulation fields, request ID, pool
   or user-selected window. The optional `auth` object is a bounded window of
   installed CIDR, Basic, JWT/JWKS and forward-auth outcomes, including guarded
-  auth egress when observed. See [route auth Diagnose](auth.md#diagnose-route-authentication).
+  auth egress and retained forward-auth throttling when observed. See
+  [route auth Diagnose](auth.md#diagnose-route-authentication).
 - **Permissions:** `status:read` runs the simulation. Without
   `observability:read` the finding is `evidence.permission_denied` and still
   shows the simulation for a route finding. For traffic and WAF, a denied

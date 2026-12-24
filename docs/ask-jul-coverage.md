@@ -246,7 +246,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `access-controls-lean`, `access-controls-full`, `access-secret-redaction-lean`, `access-secret-redaction-full`, `access-egress-lean`, `access-egress-full`, `access-posture-lean`, `access-posture-full`, `access-oidc-lean`, `access-oidc-full`, `access-secret-redaction-follow-up`, `access-security-switch-from-tls`, `access-security-switch-from-tls-full`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | partial | Native route auth, by stable ID on Lean CLI/API and Console. Logs-off real traffic covers CIDR, Basic, chained checks, JWT and cached-key use after failed JWKS refresh, plus forward-auth refusal, timeout, admission, transport/response failures and guarded egress. Read-only aggregate window, not exact-request attribution. No admin OIDC, secret lifecycle or other outbound clients. | [diagnose-auth-real-server.spec.ts](../internal/admin/ui/e2e/diagnose-auth-real-server.spec.ts) |
+| Diagnose | partial | Native route auth, by stable ID on Lean CLI/API and Console. Logs-off real traffic covers CIDR, Basic, chained checks, JWT and cached-key use after failed JWKS refresh, plus forward-auth refusal, throttling (429), timeout, admission, transport/response failures and guarded egress. Read-only aggregate window, not exact-request attribution. No admin OIDC, secret lifecycle or other outbound clients. | [diagnose-auth-real-server.spec.ts](../internal/admin/ui/e2e/diagnose-auth-real-server.spec.ts) |
 | Propose | unavailable | Edit policy with jul plan and jul apply. |  |
 | Apply/Verify | unavailable | Use jul posture after a native apply. |  |
 
