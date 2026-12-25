@@ -18,6 +18,16 @@ import (
 	"jul/internal/server"
 )
 
+// ReconcileStartupPlannedRestart finalizes staged recovery only if startup did
+// not leave a configured QUIC listener degraded. It runs once after initial
+// publication, before managed-baseline reconciliation.
+func (c *ConfigApplyCoordinator) ReconcileStartupPlannedRestart() (quicFailed bool, err error) {
+	if startupQUICFailed(c.LiveSnapshot()) {
+		return true, c.PlannedRestart.Refresh()
+	}
+	return false, c.PlannedRestart.Reconcile()
+}
+
 // DiscardPlannedRestart clears any staged planned restart. When the store is
 // file-backed it performs the safety-verified discard from §17.5: it checks
 // marker consistency, disk digest, and live serving version before restoring

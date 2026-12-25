@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"jul/internal/adminapi"
-	"jul/internal/adminoidc"
 	"jul/internal/diagnose"
 	"jul/internal/middleware"
 	"jul/internal/rbac"
@@ -29,7 +28,7 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	if http3 {
 		mayRead = func() bool {
 			return authorized() && callerHas(r, rbac.StatusRead) && callerHas(r, rbac.ObservabilityRead) &&
-				currentHTTP3Credential(r, auth)
+				currentObservationCredential(r, auth)
 		}
 	}
 	var live server.LiveSnapshot
@@ -131,27 +130,6 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		return unknown(adminapi.DiagnosisStaleGeneration, "The serving target changed while evidence was read.")
 	}
 	return observed, observed.Provenance.EvidenceReads, nil
-}
-
-func currentHTTP3Credential(r *http.Request, auth *authSnapshot) bool {
-	switch auth.mode {
-	case authModeRBAC:
-		var id rbac.Identity
-		var err error
-		if adminoidc.CookiePresented(r) {
-			if auth.oidc == nil {
-				return false
-			}
-			id, err = auth.oidc.Revalidate(r)
-		} else {
-			id, err = auth.policy.Authenticate(adminAuthorization(r), time.Now())
-		}
-		return err == nil && id.Has(rbac.StatusRead) && id.Has(rbac.ObservabilityRead)
-	case authModeLegacy:
-		return checkLegacyToken(r, auth.cfg.Token)
-	default:
-		return auth.mode == authModeOpen
-	}
 }
 
 func (s *Server) readTrafficDiagnosis(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {

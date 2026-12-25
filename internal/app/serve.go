@@ -759,12 +759,9 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		// TCP can be ready without QUIC. Do not treat that as adoption of
 		// a staged restart or remove the operator's rollback files.
 		srv.OnInitialGenerationReady = func() {
-			var reconcileErr error
-			if startupQUICFailed(srv.LiveSnapshot()) {
+			quicFailed, reconcileErr := coordinator.ReconcileStartupPlannedRestart()
+			if quicFailed {
 				log.Warn("QUIC startup incomplete; preserving planned-restart recovery files")
-				reconcileErr = sharedStore.Refresh()
-			} else {
-				reconcileErr = sharedStore.Reconcile()
 			}
 			if reconcileErr != nil {
 				log.Warn("planned-restart reconciliation warning (manual recovery may be needed)",
@@ -1446,9 +1443,8 @@ func toAdminAdoptPreviewResult(a AdoptExternalAssessment) admin.AdoptPreviewResu
 
 func startupQUICFailed(live server.LiveSnapshot) bool {
 	for _, listener := range live.Listeners {
-		h3 := listener.HTTP3State()
-		switch h3.Failure {
-		case server.HTTP3BindFailed, server.HTTP3AddressInUse, server.HTTP3ActivationFailed:
+		switch listener.HTTP3State().Failure {
+		case server.HTTP3BindFailed, server.HTTP3AddressInUse, server.HTTP3ActivationFailed, server.HTTP3AcceptLoopFailed:
 			return true
 		}
 	}

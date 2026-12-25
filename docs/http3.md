@@ -159,7 +159,8 @@ the aggregate protocol samples.
   QUIC. Use the native reload question for an attempted publication, not
   this listener view: a rejected candidate is never installed state. A
   TCP-only startup does not finalize a staged restart or discard its backup
-  if required QUIC activation failed. In managed mode the authorized native
+  if required QUIC activation failed or its accept loop already failed when
+  startup reconciliation ran. In managed mode the authorized native
   discard can restore the verified backup on disk; it does not change
   the running TCP-only boot. Restart Jul to activate the restored config.
 

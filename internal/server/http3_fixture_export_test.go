@@ -1,13 +1,13 @@
 // Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
 // SPDX-License-Identifier: agpl
 
-//go:build console && http3
+//go:build http3
 
 package server
 
 import "errors"
 
-// CloseFixtureQUICSocket is only linked into the browser fixture's test binary.
+// CloseFixtureQUICSocket closes the real UDP socket without stopping TCP.
 func CloseFixtureQUICSocket(s *Server, addr string) error {
 	bound := s.LiveSnapshot().Listeners[addr]
 	h3, ok := bound.quic.(*h3Conn)

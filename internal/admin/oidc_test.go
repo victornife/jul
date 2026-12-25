@@ -34,6 +34,10 @@ func oidcPolicy(t *testing.T, role string) *rbac.Policy {
 	return p
 }
 func TestOIDCAdminFlowRBACReloadAndAudit(t *testing.T) {
+	testOIDCAdminFlowRBACReloadAndAudit(t, adminapi.DiagnosisQuestionHTTP3, `{"question":"http3"}`)
+}
+
+func testOIDCAdminFlowRBACReloadAndAudit(t *testing.T, question, diagnosisBody string) {
 	provider, err := oidctest.New()
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +80,7 @@ func TestOIDCAdminFlowRBACReloadAndAudit(t *testing.T) {
 			body = strings.NewReader(`{"selector":{"kind":"all","all":true},"confirm_broad":true}`)
 		}
 		if method == "POST" && strings.HasSuffix(path, "/api/v1/diagnose") {
-			body = strings.NewReader(`{"question":"http3"}`)
+			body = strings.NewReader(diagnosisBody)
 		}
 		req, _ := http.NewRequest(method, path, body)
 		if body != nil {
@@ -234,9 +238,10 @@ func TestOIDCAdminFlowRBACReloadAndAudit(t *testing.T) {
 	beforeDisclosure.Store(nil)
 	var denied adminapi.Diagnosis
 	if finding.StatusCode != http.StatusOK || json.NewDecoder(finding.Body).Decode(&denied) != nil ||
-		denied.Code != adminapi.DiagnosisPermissionDenied || denied.Target != (adminapi.DiagnosisTarget{}) ||
+		denied.Code != adminapi.DiagnosisPermissionDenied ||
+		(question == adminapi.DiagnosisQuestionHTTP3 && denied.Target != (adminapi.DiagnosisTarget{})) ||
 		denied.HTTP3 != nil || denied.Provenance.EvidenceReads != 0 {
-		t.Fatalf("logout during Diagnose disclosed listener evidence: %d %+v", finding.StatusCode, denied)
+		t.Fatalf("logout during %s Diagnose disclosed evidence: %d %+v", question, finding.StatusCode, denied)
 	}
 	if status := logoutStatus.Load(); status != 204 {
 		t.Fatalf("session logout failed: %d", status)
