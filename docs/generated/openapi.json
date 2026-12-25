@@ -8911,6 +8911,9 @@
                   },
                   "protection_control": {
                     "type": "string"
+                  },
+                  "restored_benign_control": {
+                    "type": "string"
                   }
                 },
                 "required": [

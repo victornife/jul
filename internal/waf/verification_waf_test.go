@@ -174,6 +174,34 @@ func TestWAFVerificationEmbeddedCRSAnomalyDecision(t *testing.T) {
 	}
 }
 
+func TestWAFVerificationHeaderDenialDoesNotReadBody(t *testing.T) {
+	const payload = `{"fruit":"apple"}`
+	cfg := config.WAFConfig{Enabled: true, Mode: "block",
+		InlineRules: `SecRule REQUEST_HEADERS:X-Fixture "@streq test-marker" "id:100101,phase:1,deny,status:403"`}
+	applyTestDefaults(&cfg)
+	var store VerificationStore
+	fw, err := New(t.Context(), cfg, Options{Versions: versionid.Process(), Verification: &store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fw.Close() })
+	mw := fw.RouteMiddleware(RouteAttribution{RouteID: "body"}, func() uint64 { return 1 })(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("header-denied request reached the origin")
+	}))
+	body := strings.NewReader(payload)
+	req := httptest.NewRequest(http.MethodPost, "http://fixture.example.test/fruit", body)
+	req.Header.Set("X-Fixture", "test-marker")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(HeaderWAFObservation, "1")
+	rec := httptest.NewRecorder()
+	mw.ServeHTTP(rec, req)
+	got, state := store.Lookup(rec.Header().Get(HeaderWAFObservation), time.Now())
+	if rec.Code != http.StatusForbidden || body.Len() != len(payload) || state != "observed" ||
+		got.RuleBinding == "" || got.ControlBinding == "" || got.ControlBinding != got.RequestHeadBinding {
+		t.Fatalf("status=%d unread=%d state=%s proof=%+v", rec.Code, body.Len(), state, got)
+	}
+}
+
 func TestWAFVerificationBodyControlRequiresCompleteInspectedBytes(t *testing.T) {
 	const first, second = "fruit=apricot", "fruit=applesx"
 	cfg := config.WAFConfig{Enabled: true, Mode: "block", RequestBodyLimit: 32, InlineRules: `

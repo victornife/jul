@@ -13,7 +13,6 @@ import (
 
 	"jul/internal/admin"
 	"jul/internal/config"
-	"jul/internal/diagnose"
 	"jul/internal/versionid"
 	"jul/internal/waf"
 )
@@ -50,22 +49,22 @@ func TestWAFVerificationAssetReadBudgetAndGeneration(t *testing.T) {
 		liveWAFAssetGen: generation,
 		liveGlobalAssets: []waf.ExternalAssetRecord{
 			{Path: "not-read.conf", ResolvedPath: "/not-read.conf", SizeBytes: 1},
-			{Path: "not-read-either.conf", ResolvedPath: "/not-read-either.conf", SizeBytes: diagnose.MaxBytes - 2},
+			{Path: "not-read-either.conf", ResolvedPath: "/not-read-either.conf", SizeBytes: waf.MaxExternalRuleFileBytes + 1},
 		},
 	}
 	for _, tc := range []struct {
-		name, want           string
-		generation           uint64
-		maxRecords, maxBytes int
+		name, want string
+		generation uint64
+		maxRecords int
 	}{
-		{"record budget", "asset_check_budget_exceeded", generation, 1, diagnose.MaxBytes},
-		{"byte budget includes growth checks", "asset_check_budget_exceeded", generation, 2, diagnose.MaxBytes},
-		{"wrong generation", "asset_check_unavailable", generation - 1, 2, diagnose.MaxBytes},
+		{"record budget", "asset_check_budget_exceeded", generation, 1},
+		{"native file size limit", "asset_check_budget_exceeded", generation, 2},
+		{"wrong generation", "asset_check_unavailable", generation - 1, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, records, bytes := f.wafVerificationAssets(t.Context(), tc.generation, "global", "", tc.maxRecords, tc.maxBytes)
-			if got != tc.want || records != 0 || bytes != 0 {
-				t.Fatalf("got %s (%d records, %d bytes), want %s without file reads", got, records, bytes, tc.want)
+			got, records := f.wafVerificationAssets(t.Context(), tc.generation, "global", "", tc.maxRecords)
+			if got != tc.want || records != 0 {
+				t.Fatalf("got %s (%d records), want %s without file reads", got, records, tc.want)
 			}
 		})
 	}

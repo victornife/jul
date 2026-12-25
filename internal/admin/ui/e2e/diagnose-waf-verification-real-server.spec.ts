@@ -61,11 +61,16 @@ for (const scenario of noWAF ? ["file_owned"] : ["managed", "file_owned", "manag
       JUL_WAF_REVIEW_STATUS: `waf-status-${randomUUID()}`,
     };
     const affected: string[] = [], sibling: string[] = [];
+    const inline = scenario === "managed-inline";
+    const benignBody = inline ? '{"fruit":"apple"}' : "";
+    const benignStatus = inline ? 201 : 200;
+    const postHeaders = { "Content-Type": "application/json" };
     let holdOrigin: ((finish: () => void) => void) | undefined;
     const origin = createServer((req, res) => {
       const marker = String(req.headers[markerHeader.toLowerCase()] ?? "");
       affected.push(marker);
       if (marker === unrelatedMarker) res.statusCode = 403;
+      else if (req.method === "POST") res.statusCode = 201;
       res.setHeader(observationHeader, "origin-supplied-this-header");
       const finish = () => { res.end("affected-origin"); };
       if (holdOrigin) holdOrigin(finish);
@@ -125,10 +130,13 @@ for (const scenario of noWAF ? ["file_owned"] : ["managed", "file_owned", "manag
       }
       return diagnosis;
     };
-    const send = async (path: string, marker: string, statusCode: number, body?: string, extraHeaders?: Record<string, string>) => {
+    const send = async (path: string, marker: string, statusCode: number, body?: string, extraHeaders?: Record<string, string>,
+      requestBody = marker === benignMarker ? benignBody : "") => {
       const response = await new Promise<{ status?: number; id?: string; event?: string; content: string }>((ok, reject) => {
         const req = sendHTTP(`http://${listen}${path}`, {
-          headers: { Host: fixtureHost, ...wireHeaders, [observationHeader]: "1", [markerHeader]: marker, ...extraHeaders },
+          method: requestBody ? "POST" : "GET",
+          headers: { Host: fixtureHost, ...wireHeaders, [observationHeader]: "1", [markerHeader]: marker,
+            ...(requestBody ? { ...postHeaders, "Content-Length": String(Buffer.byteLength(requestBody)) } : {}), ...extraHeaders },
           signal: AbortSignal.timeout(5_000),
         }, (res) => {
           let content = "";
@@ -138,7 +146,7 @@ for (const scenario of noWAF ? ["file_owned"] : ["managed", "file_owned", "manag
           res.on("end", () => { ok({ status: res.statusCode, id: res.headers[observationHeader.toLowerCase()] as string, event: res.headers["x-jul-waf-event"] as string, content }); });
         });
         req.on("error", reject);
-        req.end();
+        req.end(requestBody || undefined);
       });
       expect(response.status).toBe(statusCode);
       if (body) expect(response.content).toBe(body);
@@ -150,9 +158,9 @@ for (const scenario of noWAF ? ["file_owned"] : ["managed", "file_owned", "manag
         await exec("go", ["build", "-tags", noWAF ? "console" : "waf console", "-o", binary, "./cmd/jul"], { cwd: root, env, timeout: 120_000 });
       }
       await run("version-key", "init");
-      const inline = scenario === "managed-inline";
       const authority = scenario === "file_owned" ? "file_owned" : "managed";
       const protectionRules = rule(protectionMarker, 100002);
+      const externalRules = protectionRules + (scenario === "managed" ? `# ${"fixture padding ".repeat(74_000)}\n` : "");
       const policyRules = (originalPolicy: boolean) =>
         (originalPolicy ? rule(benignMarker, 100001) + rule(differentBenignMarker, 100003) : "") + (inline ? protectionRules : "");
       const policy = (section: string, originalPolicy: boolean) => `[${section}]
@@ -209,7 +217,7 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
 `;
       await Promise.all([
         writeFile(tokenPath, env.JUL_WAF_REVIEW_TOKEN, { mode: 0o600 }),
-        writeFile(asset, protectionRules, { mode: 0o600 }),
+        writeFile(asset, externalRules, { mode: 0o600 }),
         writeFile(config, source(true), { mode: 0o600 }),
         writeFile(original, source(true), { mode: 0o600 }),
         writeFile(candidate, source(false), { mode: 0o600 }),
@@ -267,8 +275,9 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
       await writeFile(contextPath, JSON.stringify(exported), { mode: 0o600 });
       await run("waf", "manifest", "-config", original, "-scope", exported.scope, "-out", manifest);
       const fixturePack = { schema_version: 1, pack_id: "harmless-review-fixtures", fixtures: [
-        { id: "review-benign", category: "legitimate", method: "GET", host: fixtureHost, path: "/affected", headers: { ...wireHeaders, [markerHeader]: benignMarker },
-          expected_outcome: "clean", expected_status: 200, expected_origin_reached: true },
+        { id: "review-benign", category: "legitimate", method: inline ? "POST" : "GET", host: fixtureHost, path: "/affected",
+          headers: { ...wireHeaders, ...(inline ? postHeaders : {}), [markerHeader]: benignMarker }, body: benignBody,
+          origin_status: benignStatus, expected_outcome: "clean", expected_status: benignStatus, expected_origin_reached: true },
         { id: "review-protection", category: "malicious", method: "GET", host: fixtureHost, path: "/affected", headers: { ...wireHeaders, [markerHeader]: protectionMarker },
           expected_outcome: "interrupted_request", expected_status: 403, expected_origin_reached: false },
       ] };
@@ -280,7 +289,7 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
         await expect(evaluate()).rejects.toThrow("still-interrupted protection controls");
         const partial = JSON.parse(await readFile(reviewPath, "utf8"));
         expect((await parity({ review: partial })).waf_verification).toMatchObject({ evaluation: "fixture_coverage_missing", publication: "not_checked", state: "unverified" });
-        const alternateBenign = { ...fixturePack.fixtures[0], headers: { ...wireHeaders, [markerHeader]: differentBenignMarker } };
+        const alternateBenign = { ...fixturePack.fixtures[0], headers: { ...fixturePack.fixtures[0].headers, [markerHeader]: differentBenignMarker } };
         await writeFile(fixtures, JSON.stringify({ ...fixturePack, fixtures: [alternateBenign, fixturePack.fixtures[1]] }), { mode: 0o600 });
         await expect(evaluate()).rejects.toThrow("denied by a different rule than the original incident");
         const wrongIncident = JSON.parse(await readFile(reviewPath, "utf8"));
@@ -315,7 +324,7 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
       }
       const base = { review, ...(over ? { activation: exported.before.activation + 1 } : { apply_id: promotion }) };
       expect((await parity(base)).waf_verification).toMatchObject({ evaluation: "verified", publication: "confirmed", installed_policy: "matched", benign_exchange: "missing", state: "unverified" });
-      const benign = await send("/affected", benignMarker, 200, "affected-origin");
+      const benign = await send("/affected", benignMarker, benignStatus, "affected-origin");
       const protection = await send("/affected", protectionMarker, 403);
       const differentProtection = await send("/affected", protectionMarker, 403, undefined, { "X-Request-ID": "different-caller-request-id" });
       const other403 = await send("/affected", unrelatedMarker, 403, "affected-origin");
@@ -323,7 +332,11 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
       expect(affected).toEqual([benignMarker, unrelatedMarker]);
       expect(sibling).toEqual(["fixture-sibling-before", "fixture-sibling-after"]);
       const live = { ...base, benign_observation: benign.id, protection_observation: protection.id, sibling_observation: controlResponse.id,
-        sibling_route_id: siblingRoute, expected_benign_status: 200, expected_sibling_status: 200 };
+        sibling_route_id: siblingRoute, expected_benign_status: benignStatus, expected_sibling_status: 200 };
+      if (inline) {
+        const differentBody = await send("/affected", benignMarker, benignStatus, "affected-origin", undefined, '{"fruit":"mango"}');
+        expect((await parity({ ...live, benign_observation: differentBody.id })).waf_verification?.benign_exchange).toBe("reviewed_control_mismatch");
+      }
       expect((await parity({ ...live, protection_observation: other403.id })).waf_verification?.protection_control).toBe("expected_waf_interruption_missing");
       expect((await parity({ ...live, protection_observation: differentProtection.id })).waf_verification?.protection_control).toBe("reviewed_control_mismatch");
       expect((await parity({ ...live, protection_observation: beforeProtection.id })).waf_verification?.protection_control).toBe("stale_activation");
@@ -335,7 +348,7 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
       await page.getByLabel("Protection observation ID").fill(other403.id);
       await page.getByLabel("Sibling observation ID").fill(controlResponse.id);
       await page.getByLabel("Sibling stable route ID").fill(siblingRoute);
-      await page.getByLabel("Expected benign HTTP status").fill("200");
+      await page.getByLabel("Expected benign HTTP status").fill(String(benignStatus));
       await page.getByLabel("Expected sibling HTTP status").fill("200");
       await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
       await expect(page.getByText("expected waf interruption missing", { exact: true })).toBeVisible();
@@ -394,7 +407,7 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
             previous_policy: "matched", assets: "stale_proof", state: "unverified" });
       }
       if (!inline) {
-        await writeFile(asset, protectionRules + "# same-path synthetic asset change\n", { mode: 0o600 });
+        await writeFile(asset, externalRules + "# same-path synthetic asset change\n", { mode: 0o600 });
         await expect(assetCommand()).rejects.toThrow();
         const changedAssets = JSON.parse(await readFile(proofPath, "utf8"));
         expect((await parity({ ...recovery, assets: changedAssets })).waf_verification).toMatchObject({ assets: "asset_changed", state: "unverified" });
@@ -402,7 +415,7 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
       if (over) {
         const alternate = resolve(dir, "other-working-directory");
         await mkdir(alternate);
-        await writeFile(resolve(alternate, "synthetic-policy.conf"), protectionRules, { mode: 0o600 });
+        await writeFile(resolve(alternate, "synthetic-policy.conf"), externalRules, { mode: 0o600 });
         const verifyCopy = runAt(alternate, "waf", "verify-assets", "-config", original, "-manifest", manifest,
           "-verification-review", reviewPath, "-verification-proof-out", proofPath, "-json");
         await expect(verifyCopy).rejects.toThrow("deployment_asset_set_unverified");
@@ -411,7 +424,7 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
       }
       let assets: WAFVerificationInput["assets"];
       if (!inline) {
-        await writeFile(asset, protectionRules, { mode: 0o600 });
+        await writeFile(asset, externalRules, { mode: 0o600 });
         await assetCommand();
         assets = JSON.parse(await readFile(proofPath, "utf8"));
       }
@@ -421,8 +434,8 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
       });
       if (!inline) {
         // Leave the restored activation and its valid signed proof in place.
-        const driftedRules = protectionRules.replace("id:100002,", "id:100004,");
-        expect(driftedRules).not.toBe(protectionRules);
+        const driftedRules = externalRules.replace("id:100002,", "id:100004,");
+        expect(driftedRules).not.toBe(externalRules);
         await writeFile(asset, driftedRules, { mode: 0o600 });
         const drift = await parity({ ...recovery, assets });
         expect(drift).toMatchObject({
@@ -432,7 +445,7 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
             assets: "asset_changed", benign_exchange: "confirmed", protection_control: "confirmed", sibling_control: "confirmed",
           },
         });
-        await writeFile(asset, protectionRules, { mode: 0o600 });
+        await writeFile(asset, externalRules, { mode: 0o600 });
       }
       await page.getByLabel("Verify exact recovery").press("Space");
       if (over) await page.getByLabel("File-owner activation").fill(String(recovery.activation));
@@ -451,7 +464,7 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
       if (assets) await page.getByLabel("Signed native asset proof JSON").fill(JSON.stringify(assets));
       await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
       await expect(page.getByRole("heading", { name: "WAF verification: recovery verified" })).toBeVisible();
-      expect(affected).toEqual(over ? [benignMarker, unrelatedMarker, benignMarker] : [benignMarker, unrelatedMarker]);
+      expect(affected).toEqual(over || inline ? [benignMarker, unrelatedMarker, benignMarker] : [benignMarker, unrelatedMarker]);
       expect(sibling).toEqual(["fixture-sibling-before", "fixture-sibling-after", "fixture-sibling-restored"]);
       if (over) {
         const newFinding = (await cli("diagnose", "--question", "waf", "--event-id", restoredBenign.event!)).diagnosis;
@@ -460,11 +473,11 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
         await writeFile(contextPath, JSON.stringify(newExport), { mode: 0o600 });
         await evaluate();
         const newReview = JSON.parse(await readFile(reviewPath, "utf8"));
-        await writeFile(asset, protectionRules + "# harmless comment added after candidate review\n", { mode: 0o600 });
+        await writeFile(asset, externalRules + "# harmless comment added after candidate review\n", { mode: 0o600 });
         await publishFile(source(false), newReview.candidate_version);
         expect((await parity({ review: newReview, activation: newExport.before.activation + 1 })).waf_verification)
           .toMatchObject({ publication: "confirmed", installed_policy: "identity_changed", state: "unverified" });
-        await writeFile(asset, protectionRules, { mode: 0o600 });
+        await writeFile(asset, externalRules, { mode: 0o600 });
         await publishFile(source(true), initial.serving_version);
         const controlBenign = await send("/affected", benignMarker, 403);
         const controlProtection = await send("/affected", protectionMarker, 403);
@@ -503,7 +516,7 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
         })).waf_verification).toMatchObject({
           evaluation: "verified", publication: "confirmed", installed_policy: "matched", previous_policy: "scope_changed", state: "unverified",
         });
-        expect(affected).toEqual([benignMarker, unrelatedMarker]);
+        expect(affected).toEqual(inline ? [benignMarker, unrelatedMarker, benignMarker] : [benignMarker, unrelatedMarker]);
         expect(sibling.at(-1)).toBe("fixture-sibling-route-reassigned");
       }
       if (!over) {

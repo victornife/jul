@@ -498,7 +498,7 @@ type Deps struct {
 	WAFEffective          func() *WAFEffectivePolicy
 	WAFDiagnosisPolicy    func() *WAFEffectivePolicy
 	WAFVerification       func(string, time.Time) (waf.VerificationExchange, string)
-	WAFVerificationAssets func(ctx context.Context, generation uint64, scope, routeID string, maxRecords, maxBytes int) (state string, records, bytes int)
+	WAFVerificationAssets func(ctx context.Context, generation uint64, scope, routeID string, maxRecords int) (state string, records int)
 
 	// EvaluateWAF runs or records a bounded synthetic fixture evaluation for
 	// the serving or candidate WAF policy (#630).

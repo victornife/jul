@@ -36,19 +36,20 @@ type WAFVerificationBefore struct {
 // WAFVerificationReview is a bounded, node-keyed attestation from the
 // existing local evaluator. It is not a proposal or permission to publish.
 type WAFVerificationReview struct {
-	Context             WAFEvaluationContext `json:"context"`
-	CandidateVersion    string               `json:"candidate_version"`
-	CandidateRaw        string               `json:"candidate_raw_version"`
-	CandidatePolicy     string               `json:"candidate_policy"`
-	CandidateExternal   string               `json:"candidate_external"`
-	CandidateAssetState string               `json:"candidate_asset_state"`
-	CandidateAssetSet   string               `json:"candidate_asset_set"`
-	BenignControl       string               `json:"benign_control"`
-	ProtectionControl   string               `json:"protection_control"`
-	Evaluation          string               `json:"evaluation"`
-	EvaluatedAt         string               `json:"evaluated_at"`
-	ExpiresAt           string               `json:"expires_at"`
-	Binding             string               `json:"binding"`
+	Context               WAFEvaluationContext `json:"context"`
+	CandidateVersion      string               `json:"candidate_version"`
+	CandidateRaw          string               `json:"candidate_raw_version"`
+	CandidatePolicy       string               `json:"candidate_policy"`
+	CandidateExternal     string               `json:"candidate_external"`
+	CandidateAssetState   string               `json:"candidate_asset_state"`
+	CandidateAssetSet     string               `json:"candidate_asset_set"`
+	BenignControl         string               `json:"benign_control"`
+	RestoredBenignControl string               `json:"restored_benign_control,omitempty"`
+	ProtectionControl     string               `json:"protection_control"`
+	Evaluation            string               `json:"evaluation"`
+	EvaluatedAt           string               `json:"evaluated_at"`
+	ExpiresAt             string               `json:"expires_at"`
+	Binding               string               `json:"binding"`
 }
 
 func (r WAFVerificationReview) Sign(v *versionid.Context) string {
