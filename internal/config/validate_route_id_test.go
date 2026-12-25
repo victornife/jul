@@ -21,6 +21,29 @@ func routeIDConfig(id *string) *Config {
 	}}}
 }
 
+func TestNativeGRPCRouteIDIsStableWithinScope(t *testing.T) {
+	srv := ServerConfig{Listen: ":8080", ServerNames: []string{"b.example", "a.example"}}
+	loc := LocationConfig{Match: MatchConfig{Type: "prefix", Path: "/public.Service/"}}
+	id := NativeGRPCRouteID(srv, loc)
+	srv.ServerNames = []string{"a.example", "b.example"}
+	if reordered := NativeGRPCRouteID(srv, loc); reordered == "" || reordered != id {
+		t.Fatalf("route ID after reordering hosts = %q, want %q", reordered, id)
+	}
+	otherListener := srv
+	otherListener.Listen = ":8081"
+	if NativeGRPCRouteID(otherListener, loc) == id {
+		t.Fatal("same route match on a different listener reused the evidence scope")
+	}
+	loc.Match.Path = "/private.Service/"
+	if NativeGRPCRouteID(srv, loc) == id {
+		t.Fatal("different route match reused the evidence scope")
+	}
+	loc.RouteID = sp("native-rpc")
+	if got := NativeGRPCRouteID(srv, loc); got != *loc.RouteID {
+		t.Fatalf("explicit route ID = %q, want %q", got, *loc.RouteID)
+	}
+}
+
 func TestValidateRouteIDGrammar(t *testing.T) {
 	cases := []struct {
 		name    string
