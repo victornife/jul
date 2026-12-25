@@ -45,6 +45,37 @@ func BenchmarkWAF_NoRules(b *testing.B) {
 	}
 }
 
+func BenchmarkWAFVerificationParallel(b *testing.B) {
+	fw, err := New(context.Background(), config.WAFConfig{Enabled: true, InlineRules: `SecRuleEngine On`},
+		Options{Investigation: NewInvestigationStore(0, 0), Verification: &VerificationStore{}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = fw.Close() })
+	h := fw.RouteMiddleware(RouteAttribution{RouteID: "benchmark", Scope: "global"}, func() uint64 { return 1 })(http.HandlerFunc(healthHandler))
+	for _, test := range []struct {
+		name    string
+		observe bool
+	}{{"ordinary", false}, {"opt_in", true}} {
+		b.Run(test.name, func(b *testing.B) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			if test.observe {
+				req.Header.Set(HeaderWAFObservation, "1")
+			}
+			b.ReportAllocs()
+			b.RunParallel(func(pb *testing.PB) {
+				for pb.Next() {
+					rec := httptest.NewRecorder()
+					h.ServeHTTP(rec, req.Clone(req.Context()))
+					if rec.Code != http.StatusOK {
+						b.Errorf("unexpected status: %d", rec.Code)
+					}
+				}
+			})
+		})
+	}
+}
+
 // BenchmarkWAF_CRSBlock_Pass measures the overhead when the embedded CRS is
 // active in block mode for a benign request (no rule matches). This is the
 // steady-state cost of running the full rule set.

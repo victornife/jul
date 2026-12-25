@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"jul/internal/backendtls"
@@ -37,6 +38,7 @@ import (
 	"jul/internal/streamevidence"
 	"jul/internal/upstream"
 	"jul/internal/versionid"
+	"jul/internal/waf"
 )
 
 // ReloadSource identifies which mechanism requested a configuration reload.
@@ -302,6 +304,8 @@ type Server struct {
 	// WAFSourceDigests returns the engine-owned external source digests of the
 	// compiled global and per-location WAF policies for generation genID (#642, #563).
 	WAFSourceDigests func(genID uint64) (string, map[[2]int]string)
+	// WAFVerificationPublication projects the installed WAF identity for a newly published generation.
+	WAFVerificationPublication func(generation uint64, cfg *config.Config) *waf.InstalledVerification
 	// InspectionRequirement returns generation genID's route-aware minimum
 	// inspection budget and the route that needs it (ADR 0032 §7).
 	InspectionRequirement func(genID uint64) (minimum uint64, route string, ok bool)
@@ -362,6 +366,7 @@ type Server struct {
 	// reload runs concurrently (R10-02).
 	runtimeState  atomic.Pointer[runtimeState]
 	publicationMu sync.RWMutex
+	publishing    atomic.Bool
 
 	// redactMu guards redactGens, redactGenBases, and retiredRedaction. A generation is
 	// registered when its handlers are published and retired after its
@@ -401,7 +406,8 @@ type runtimeState struct {
 	// Treat as read-only.
 	RawConfig *config.Config
 	// Listeners is a copy of the bound listener metadata map.
-	Listeners map[string]BoundListenerInfo
+	Listeners         map[string]BoundListenerInfo
+	listenersChanging bool
 	// Generation is the current handler generation ID.
 	Generation uint64
 	// ActivatedAt is when this generation and effective version began serving.
@@ -412,14 +418,17 @@ type runtimeState struct {
 	newActivation bool
 	publishedAt   time.Time
 	previous      ServingPublication
+	wafInstalled  *waf.InstalledVerification
 }
 
 // ServingPublication identifies one installed activation, not a prepared
 // handler generation. A failed candidate never becomes a publication.
 type ServingPublication struct {
-	Generation   uint64
-	ActivationID uint64
-	At           time.Time
+	Generation       uint64
+	ActivationID     uint64
+	At               time.Time
+	EffectiveVersion string                     `json:"-"`
+	WAF              *waf.InstalledVerification `json:"-"`
 }
 
 // storeRuntimeState publishes state, stamping when it began serving. A
@@ -427,6 +436,11 @@ type ServingPublication struct {
 // listener-set refresh, keeps the earlier activation time.
 func (s *Server) storeRuntimeState(state *runtimeState) {
 	prev := s.runtimeState.Load()
+	if prev != nil && prev.Generation == state.Generation {
+		state.wafInstalled = prev.wafInstalled
+	} else if s.WAFVerificationPublication != nil {
+		state.wafInstalled = s.WAFVerificationPublication(state.Generation, state.EffectiveConfig)
+	}
 	same := prev != nil && !prev.ActivatedAt.IsZero() &&
 		prev.Generation == state.Generation && prev.EffectiveVersion == state.EffectiveVersion
 	if same {
@@ -443,7 +457,7 @@ func (s *Server) storeRuntimeState(state *runtimeState) {
 		if same {
 			state.publishedAt = time.Now()
 		}
-		state.previous = ServingPublication{Generation: prev.Generation, ActivationID: prev.ActivationID, At: prev.publishedAt}
+		state.previous = ServingPublication{Generation: prev.Generation, ActivationID: prev.ActivationID, At: prev.publishedAt, EffectiveVersion: prev.EffectiveVersion, WAF: prev.wafInstalled}
 	} else {
 		state.ActivationID = prev.ActivationID
 		state.publishedAt, state.previous = prev.publishedAt, prev.previous
@@ -646,18 +660,14 @@ type listenerEntry struct {
 	// (AltSvcNone) until startServing's Activate call succeeds, and is
 	// updated in place — never rebuilding the TCP/UDP listener — by a hot
 	// alt_svc_max_age change (updateAltSvcState) or a live activation/accept
-	// failure (h3Degraded).
+	// failure.
 	altSvc *DynamicAltSvc
 	// altSvcMaxAge is the max-age (seconds) computed at bind time, consulted
 	// only by startServing's initial successful-activation transition to
 	// AltSvcAdvertise; every later change goes through updateAltSvcState.
 	altSvcMaxAge int
-	// h3Degraded is set once if HTTP/3 activation fails, or the accept loop
-	// exits unexpectedly after activation succeeded. While set,
-	// updateAltSvcState leaves this address's Alt-Svc state at AltSvcClear
-	// regardless of candidate max-age; this issue does not attempt automatic
-	// recovery of a failed HTTP/3 listener.
-	h3Degraded atomic.Bool
+	h3Configured bool
+	protocols    *listenerProtocolHistory
 }
 
 // BoundListenerInfo is a read-only summary of a bound HTTP listener, used by
@@ -667,7 +677,7 @@ type BoundListenerInfo struct {
 	Addr        string
 	Fingerprint string
 	TLSEnabled  bool
-	// H3 is true when an HTTP/3 (QUIC) listener is configured on this address.
+	// H3 is true when a QUIC listener was installed on this address.
 	H3 bool
 	// H3Degraded is true when HTTP/3 was configured here but activation or
 	// the accept loop failed; Alt-Svc is cleared for this address until the
@@ -684,7 +694,9 @@ type BoundListenerInfo struct {
 	clientAuthHistory *clientAuthHistory
 	connLimiter       *dynamicConnLimiter
 	quic              h3Listener
-	quicDegraded      *atomic.Bool
+	altSvc            *DynamicAltSvc
+	h3Configured      bool
+	protocols         *listenerProtocolHistory
 }
 
 // LiveSnapshot is a point-in-time, read-only view of the running server's
@@ -717,6 +729,10 @@ type LiveSnapshot struct {
 	// Listeners maps bound address -> bound listener metadata. Only addresses
 	// currently accepting connections are present.
 	Listeners map[string]BoundListenerInfo
+
+	// ListenersChanging is true from publication of a changed address set
+	// until listener activation and retirement have been finalized.
+	ListenersChanging bool
 
 	// Generation is the server's current handler generation ID. It lets the
 	// admin layer detect whether an asynchronous reload occurred while the
@@ -787,6 +803,7 @@ func (s *Server) LiveSnapshot() LiveSnapshot {
 			EffectiveVersion:      rs.EffectiveVersion,
 			RawConfig:             rs.RawConfig,
 			Listeners:             copyListenerMap(rs.Listeners),
+			ListenersChanging:     rs.listenersChanging,
 			Generation:            rs.Generation,
 			NativeGRPC:            s.NativeGRPC,
 			Exchanges:             s.exchanges,
@@ -808,6 +825,15 @@ func (s *Server) TryPinServingPublication() (release func()) {
 	return s.publicationMu.RUnlock
 }
 
+func (s *Server) beginServingPublication() func() {
+	s.publicationMu.Lock()
+	s.publishing.Store(true)
+	return func() {
+		s.publishing.Store(false)
+		s.publicationMu.Unlock()
+	}
+}
+
 // RawConfigForGeneration returns the current immutable declaration only when
 // it still belongs to the supplied serving handler generation.
 func (s *Server) RawConfigForGeneration(generation uint64) *config.Config {
@@ -820,15 +846,20 @@ func (s *Server) RawConfigForGeneration(generation uint64) *config.Config {
 // publishRuntimeStateDirect atomically publishes a runtimeState from the
 // server's current fields. It is used by Run before serving begins.
 func (s *Server) publishRuntimeStateDirect(gen uint64) {
+	s.publishBoundRuntimeState(gen, false)
+}
+
+func (s *Server) publishBoundRuntimeState(gen uint64, listenersChanging bool) {
 	s.storeRuntimeState(&runtimeState{
-		PluginModules:    s.loadedPluginModuleDigests(),
-		handlerInputs:    s.loadedHandlerInputs(),
-		authEvidence:     s.loadedAuthEvidence(),
-		EffectiveConfig:  s.cfg,
-		EffectiveVersion: s.versions.Config(s.cfg),
-		RawConfig:        s.rawCfg,
-		Listeners:        s.boundListenerSnapshot(),
-		Generation:       gen,
+		PluginModules:     s.loadedPluginModuleDigests(),
+		handlerInputs:     s.loadedHandlerInputs(),
+		authEvidence:      s.loadedAuthEvidence(),
+		EffectiveConfig:   s.cfg,
+		EffectiveVersion:  s.versions.Config(s.cfg),
+		RawConfig:         s.rawCfg,
+		Listeners:         s.boundListenerSnapshot(),
+		listenersChanging: listenersChanging,
+		Generation:        gen,
 	})
 }
 
@@ -916,6 +947,10 @@ func (s *Server) loadedPluginModuleDigests() map[string]string {
 func copyListenerMap(src map[string]BoundListenerInfo) map[string]BoundListenerInfo {
 	out := make(map[string]BoundListenerInfo, len(src))
 	for addr, info := range src {
+		if info.altSvc != nil {
+			state := info.altSvc.snapshot()
+			info.AltSvcMode, info.H3Degraded = altSvcModeString(state.mode), state.failure != ""
+		}
 		out[addr] = info
 	}
 	return out
@@ -924,7 +959,7 @@ func copyListenerMap(src map[string]BoundListenerInfo) map[string]BoundListenerI
 func copyListenerMapFromEntries(src map[string]*listenerEntry) map[string]BoundListenerInfo {
 	out := make(map[string]BoundListenerInfo, len(src))
 	for addr, e := range src {
-		mode, _ := e.altSvc.Load()
+		state := e.altSvc.snapshot()
 		var certificate *certProviderHolder
 		var clientAuth *clientAuthBundle
 		if e.provider != nil {
@@ -938,11 +973,13 @@ func copyListenerMapFromEntries(src map[string]*listenerEntry) map[string]BoundL
 			Fingerprint:       e.boundFingerprint,
 			TLSEnabled:        e.provider != nil,
 			H3:                e.h3 != nil,
-			H3Degraded:        e.h3Degraded.Load(),
+			H3Degraded:        state.failure != "",
 			connLimiter:       e.connLimiter,
 			quic:              e.h3,
-			quicDegraded:      &e.h3Degraded,
-			AltSvcMode:        altSvcModeString(mode),
+			altSvc:            e.altSvc,
+			h3Configured:      e.h3Configured,
+			protocols:         e.protocols,
+			AltSvcMode:        altSvcModeString(state.mode),
 			certProvider:      certificate,
 			tlsCheckAddr:      e.tlsCheckAddr,
 			clientAuth:        clientAuth,
@@ -1050,7 +1087,7 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 	if len(addrs) == 0 {
 		return errors.New("no listen addresses configured")
 	}
-	for _, addr := range addrs {
+	for i, addr := range addrs {
 		if err := s.bind(addr); err != nil {
 			s.shutdownAll(context.Background())
 			s.wg.Wait()
@@ -1059,7 +1096,7 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 		// Publish an updated runtime snapshot after each bind so LiveSnapshot
 		// readers observe the listener set as it grows and the first generation
 		// is live before any admin/preflight request runs (R10-02).
-		s.publishRuntimeStateDirect(genID)
+		s.publishBoundRuntimeState(genID, i < len(addrs)-1)
 	}
 	s.mu.Lock()
 	if s.loadedAccessFiles != nil {
@@ -1067,10 +1104,8 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 	}
 	s.mu.Unlock()
 
-	// All startup listeners bound successfully and the initial generation is
-	// live. Fire the hook so the composition root can reconcile any recovery
-	// state (e.g. planned-restart sidecar files) that must only be cleared
-	// after the data plane has adopted the configuration.
+	// All startup TCP listeners are bound and the initial generation is live.
+	// The hook can inspect QUIC before reconciling restart recovery files.
 	s.reportCRLNextUpdates()
 	if s.OnInitialGenerationReady != nil {
 		s.OnInitialGenerationReady()
@@ -1096,14 +1131,9 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 	}
 }
 
-// bind starts serving on addr using the current config (s.cfg) for timeouts and TLS.
-func (s *Server) bind(addr string) error { return s.bindFrom(addr, s.cfg) }
-
-// bindFrom builds and immediately starts serving on addr. Used at startup and
-// for existing-address operations; for a staged reload, use buildListenerEntry
-// followed by startServing after the generation commit.
-func (s *Server) bindFrom(addr string, cfg *config.Config) error {
-	entry, err := s.buildListenerEntry(addr, cfg)
+// bind starts a cold listener. A local UDP bind failure leaves TCP serving.
+func (s *Server) bind(addr string) error {
+	entry, err := s.prepareListener(addr, s.cfg, true)
 	if err != nil {
 		return err
 	}
@@ -1125,6 +1155,10 @@ func serverConnContext(ctx context.Context, c net.Conn) context.Context {
 // is called. This separation lets doReload stage binds before committing the
 // generation, so no 503 responses are served on a new address during an abort.
 func (s *Server) buildListenerEntry(addr string, cfg *config.Config) (*listenerEntry, error) {
+	return s.prepareListener(addr, cfg, false)
+}
+
+func (s *Server) prepareListener(addr string, cfg *config.Config, coldStart bool) (*listenerEntry, error) {
 	// cv is a configuration view for this bind: a lightweight Server value whose
 	// only purpose is to let the config-reading helper methods (readHeaderTimeout,
 	// h2cEnabledForAddr, http3EnabledForAddr, etc.) resolve from cfg rather than
@@ -1159,6 +1193,7 @@ func (s *Server) buildListenerEntry(addr string, cfg *config.Config) (*listenerE
 
 	bindings, minVer, tlsOK := tlsBindingsForAddr(cfg.Servers, addr)
 	if tlsOK {
+		entry.protocols = &listenerProtocolHistory{}
 		if direct && !proxied && checkAddr.AddrPort().Addr().Unmap().IsLoopback() {
 			entry.tlsCheckAddr = checkAddr.AddrPort()
 		}
@@ -1213,24 +1248,34 @@ func (s *Server) buildListenerEntry(addr string, cfg *config.Config) (*listenerE
 		// startServing's Activate call succeeds (#161): Jul never advertises an
 		// H3 listener that has not actually started.
 		if cv.http3EnabledForAddr(addr) {
-			h3, err := newStagedHTTP3WithLimits(addr, tlsConf, s.dynamicHandler(addr), s.HTTP3ConnHook, s.log, h3Limits{
-				maxHeaderBytes: cv.maxHeaderBytes(addr),
-				idleTimeout:    cv.idleTimeout(addr),
-				connLimit:      effectiveConnectionCap(cfg),
-				clientAuth:     recorder,
-			})
-			if err != nil {
+			entry.h3Configured = true
+			entry.altSvc = &DynamicAltSvc{}
+			h3, err := newStagedHTTP3WithLimits(addr, tlsConf,
+				altSvcMiddleware(s.listenerHandler(addr, entry.protocols), entry.altSvc), s.HTTP3ConnHook, s.log, h3Limits{
+					maxHeaderBytes: cv.maxHeaderBytes(addr),
+					idleTimeout:    cv.idleTimeout(addr),
+					connLimit:      effectiveConnectionCap(cfg),
+					clientAuth:     recorder,
+				})
+			switch {
+			case err == nil:
+				entry.h3 = h3
+				entry.altSvcMaxAge = cv.http3MaxAgeForAddr(addr)
+				h3.SetOnExit(func(exitErr error) {
+					s.failHTTP3(entry.altSvc, HTTP3AcceptLoopFailed)
+					s.log.Warn("http3 accept loop ended unexpectedly; clearing Alt-Svc advertisement", "addr", addr, "error", exitErr)
+				})
+			case coldStart && errors.Is(err, errHTTP3UDPBind):
+				reason := HTTP3BindFailed
+				if errors.Is(err, syscall.EADDRINUSE) {
+					reason = HTTP3AddressInUse
+				}
+				s.failHTTP3(entry.altSvc, reason)
+				s.log.Error("http3 UDP bind failed; serving TCP only", "addr", addr, "error", err)
+			default:
 				_ = ln.Close()
 				return nil, fmt.Errorf("http3 %s: %w", addr, err)
 			}
-			entry.h3 = h3
-			entry.altSvc = &DynamicAltSvc{}
-			entry.altSvcMaxAge = cv.http3MaxAgeForAddr(addr)
-			h3.SetOnExit(func(exitErr error) {
-				s.log.Warn("http3 accept loop ended unexpectedly; clearing Alt-Svc advertisement", "addr", addr, "error", exitErr)
-				entry.h3Degraded.Store(true)
-				s.setAltSvc(entry.altSvc, AltSvcClear, "")
-			})
 		} else if http3Compiled {
 			// HTTP/3 is not enabled for this address in the current process, but
 			// this binary can serve it. A client may still be holding an Alt-Svc
@@ -1245,7 +1290,7 @@ func (s *Server) buildListenerEntry(addr string, cfg *config.Config) (*listenerE
 
 	httpd := &http.Server{
 		Addr:              addr,
-		Handler:           s.handlerForAddr(addr, entry.altSvc),
+		Handler:           altSvcMiddleware(s.listenerHandler(addr, entry.protocols), entry.altSvc),
 		ReadHeaderTimeout: cv.readHeaderTimeout(addr),
 		ReadTimeout:       cv.readTimeout(addr),
 		WriteTimeout:      cv.writeTimeout(addr),
@@ -1288,16 +1333,10 @@ func (s *Server) startServing(entry *listenerEntry) {
 	if entry.h3 != nil {
 		if err := entry.h3.Activate(); err != nil {
 			s.log.Error("http3 activation failed", "addr", entry.addr, "error", err)
-			entry.h3Degraded.Store(true)
-			s.setAltSvc(entry.altSvc, AltSvcClear, "")
-			select {
-			case s.serveErr <- fmt.Errorf("http3 %s: %w", entry.addr, err):
-			default:
-			}
-			// http3 is optional; continue serving TCP.
+			s.failHTTP3(entry.altSvc, HTTP3ActivationFailed)
 		} else {
 			// #161: only a successfully activated H3 listener is advertised.
-			s.setAltSvc(entry.altSvc, AltSvcAdvertise, altSvcHeaderValue(entry.addr, entry.altSvcMaxAge))
+			s.advertiseHTTP3(entry.altSvc, altSvcHeaderValue(entry.addr, entry.altSvcMaxAge))
 		}
 	}
 
@@ -1546,6 +1585,10 @@ func uploadCandidate(r *http.Request) bool {
 // request context so every request observes the backend set that was live when
 // its generation began (R7-03).
 func (s *Server) dynamicHandler(addr string) http.Handler {
+	return s.listenerHandler(addr, nil)
+}
+
+func (s *Server) listenerHandler(addr string, protocols *listenerProtocolHistory) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var (
 			g          *handlerGen
@@ -1553,6 +1596,10 @@ func (s *Server) dynamicHandler(addr string) http.Handler {
 			discarded  []*genAccessHolds
 			grpcSource streamevidence.Source
 		)
+		var before *runtimeState
+		if protocols != nil {
+			before = s.runtimeState.Load()
+		}
 		pin := func() {
 			g, holds = s.acquireGen(&discarded)
 			if s.NativeGRPC == nil || g == nil || r.ProtoMajor != 2 || r.Method != http.MethodPost {
@@ -1607,6 +1654,13 @@ func (s *Server) dynamicHandler(addr string) http.Handler {
 		if !ok || h == nil {
 			http.Error(w, "503 Service Unavailable", http.StatusServiceUnavailable)
 			return
+		}
+		var activation uint64
+		if before != nil && before.Generation == g.genID && !s.publishing.Load() &&
+			s.runtimeState.Load() == before {
+			// A generation containing the address also covers staged listeners
+			// that have just started accepting before the snapshot refresh.
+			activation = before.ActivationID
 		}
 		ctx := holds.attach(r.Context())
 		if len(g.snapshots) > 0 {
@@ -1676,6 +1730,13 @@ func (s *Server) dynamicHandler(addr string) http.Handler {
 
 		if ex := respwriter.ActiveExchangeFrom(ctx); ex != nil && ex.ShouldAbortStream() {
 			panic(http.ErrAbortHandler)
+		}
+		if activation != 0 && (r.ProtoMajor != 1 || r.ProtoMinor == 1) && r.Context().Err() == nil {
+			var connection uint64
+			if r.ProtoMajor == 3 {
+				connection = h3ConnectionActivation(r.Context())
+			}
+			protocols.observe(r.ProtoMajor, activation, connection, time.Now())
 		}
 	})
 }

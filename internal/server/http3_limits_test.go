@@ -16,7 +16,6 @@ import (
 	"net/netip"
 	"os"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,11 +71,11 @@ func okHandler() http.Handler {
 
 func TestHTTP3ConnGateBlocksAtLimitAndReleases(t *testing.T) {
 	g := newH3ConnGate(1)
-	if !g.acquire() {
+	if !g.acquire(t.Context()) {
 		t.Fatal("first acquire must succeed")
 	}
 	admitted := make(chan bool, 1)
-	go func() { admitted <- g.acquire() }()
+	go func() { admitted <- g.acquire(t.Context()) }()
 	select {
 	case <-admitted:
 		t.Fatal("second acquire must wait while the only slot is in use")
@@ -88,7 +87,7 @@ func TestHTTP3ConnGateBlocksAtLimitAndReleases(t *testing.T) {
 	}
 
 	g.setLimit(1)
-	go func() { admitted <- g.acquire() }()
+	go func() { admitted <- g.acquire(t.Context()) }()
 	time.Sleep(20 * time.Millisecond)
 	g.setLimit(0) // unlimited wakes the waiter
 	if !<-admitted {
@@ -99,7 +98,7 @@ func TestHTTP3ConnGateBlocksAtLimitAndReleases(t *testing.T) {
 	}
 
 	g.setLimit(1)
-	go func() { admitted <- g.acquire() }()
+	go func() { admitted <- g.acquire(t.Context()) }()
 	time.Sleep(20 * time.Millisecond)
 	g.close()
 	if <-admitted {
@@ -109,7 +108,7 @@ func TestHTTP3ConnGateBlocksAtLimitAndReleases(t *testing.T) {
 
 func TestHTTP3ConnGateWaitIdle(t *testing.T) {
 	g := newH3ConnGate(0)
-	if !g.acquire() {
+	if !g.acquire(t.Context()) {
 		t.Fatal("acquire must succeed")
 	}
 	g.close()
@@ -210,8 +209,8 @@ func TestHTTP3HonoursMaxConns(t *testing.T) {
 	if !ok || reset.Limit != 0 || reset.Queued != 0 || !reset.Since.After(queued.Since) {
 		t.Fatalf("reset QUIC owner: %+v, available=%t", reset, ok)
 	}
-	bound.quicDegraded = &atomic.Bool{}
-	bound.quicDegraded.Store(true)
+	bound.altSvc = &DynamicAltSvc{}
+	(&Server{}).failHTTP3(bound.altSvc, HTTP3AcceptLoopFailed)
 	if _, ok := bound.QUICAdmission(); ok || !bound.QUICAdmissionDegraded() {
 		t.Fatal("live QUIC degradation did not invalidate the listener sample")
 	}
@@ -245,6 +244,9 @@ func TestHTTP3AdmissionOperatorClient(t *testing.T) {
 	_ = res.Body.Close()
 	if res.ProtoMajor != 3 || res.StatusCode != http.StatusNoContent {
 		t.Fatalf("unexpected serving response: %s %d", res.Proto, res.StatusCode)
+	}
+	if res.Header.Get("Alt-Svc") != "" {
+		t.Fatal("a QUIC response carried a conflicting origin advertisement")
 	}
 	fmt.Println("fixture served HTTP/3 204")
 	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {

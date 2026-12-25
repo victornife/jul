@@ -58,5 +58,5 @@ func (info BoundListenerInfo) QUICAdmission() (ConnectionAdmission, bool) {
 }
 
 func (info BoundListenerInfo) QUICAdmissionDegraded() bool {
-	return info.H3Degraded || info.quicDegraded != nil && info.quicDegraded.Load()
+	return info.H3Degraded || info.altSvc.snapshot().failure != ""
 }

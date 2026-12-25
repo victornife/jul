@@ -97,6 +97,15 @@ Use `jul diagnose --question discovery --pool NAME --json` with
 TLS pool of that name. No request selector or `--ask` is accepted.
 See [Service discovery](service-discovery.md#diagnose-discovery).
 
+## Diagnose an HTTP/3 listener
+
+Use `jul diagnose --question http3` to discover bound listeners,
+`--host NAME` to narrow the list, and `--listen ADDRESS` to select an
+installed listener. The finding shows its local QUIC and Alt-Svc state,
+recent protocol completions, and the native TLS and admission evidence
+available to `status:read` and `observability:read`. See
+[Diagnose a listener](http3.md#diagnose-a-listener) for verification steps.
+
 ## Endpoint and profile resolution
 
 Precedence is:

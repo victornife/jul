@@ -100,9 +100,19 @@ func (r *Router) ExplainListener(addr, host string, req *http.Request) Explanati
 // ListenersForHost returns, sorted, every listen address that would accept a
 // request for host, by server_name or as the address's default server.
 func (r *Router) ListenersForHost(host string) []string {
+	return r.listenersForHost(host, false)
+}
+
+// NamedListenersForHost excludes default matches on other listeners, but does
+// not choose between multiple addresses that explicitly accept a name.
+func (r *Router) NamedListenersForHost(host string) []string {
+	return r.listenersForHost(host, true)
+}
+
+func (r *Router) listenersForHost(host string, requireName bool) []string {
 	var out []string
 	for addr, ar := range r.byAddr {
-		if srv, _ := ar.match(host); srv != nil {
+		if srv, named := ar.match(host); srv != nil && (!requireName || named) {
 			out = append(out, addr)
 		}
 	}

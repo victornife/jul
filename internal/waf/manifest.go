@@ -30,6 +30,8 @@ type ExternalAssetRecord struct {
 	Path      string `json:"path"`
 	SizeBytes int64  `json:"size_bytes"`
 	SHA256    string `json:"sha256"`
+
+	ResolvedPath string `json:"-"` // Deployment identity, kept only in memory.
 }
 
 // PolicyManifest is the reproducible identity and external-asset inventory for
@@ -54,6 +56,8 @@ type PolicyManifest struct {
 	ResponseBodyInspection    bool                  `json:"response_body_inspection"`
 	PolicyDigest              string                `json:"policy_digest,omitempty"`
 	ExternalDigest            string                `json:"external_digest,omitempty"`
+	AssetState                string                `json:"asset_state,omitempty"`
+	AssetSet                  string                `json:"asset_set,omitempty"`
 	RawPolicySHA256           string                `json:"raw_policy_sha256,omitempty"`
 	RawExternalSHA256         string                `json:"raw_external_sha256,omitempty"`
 	InlineRulesSHA256         string                `json:"inline_rules_sha256,omitempty"`
@@ -65,14 +69,18 @@ type PolicyManifest struct {
 // WAF configuration, and binary embedded engine/CRS match a saved
 // PolicyManifest (#630, #584).
 type AssetVerificationResult struct {
-	Verified            bool     `json:"verified"`
-	Status              string   `json:"status"` // "verified", "package_mismatch", "asset_missing", "asset_changed", "policy_mismatch", "compile_failed"
-	Scope               string   `json:"scope"`
-	EngineMatch         bool     `json:"engine_match"`
-	CRSMatch            bool     `json:"crs_match"`
-	PolicyMatch         bool     `json:"policy_match"`
-	ExternalAssetsMatch bool     `json:"external_assets_match"`
-	Mismatches          []string `json:"mismatches,omitempty"`
+	Verified              bool     `json:"verified"`
+	Status                string   `json:"status"` // "verified", "package_mismatch", "asset_missing", "asset_changed", "policy_mismatch", "compile_failed"
+	Scope                 string   `json:"scope"`
+	EngineMatch           bool     `json:"engine_match"`
+	CRSMatch              bool     `json:"crs_match"`
+	PolicyMatch           bool     `json:"policy_match"`
+	ExternalAssetsMatch   bool     `json:"external_assets_match"`
+	Mismatches            []string `json:"mismatches,omitempty"`
+	CurrentPolicyDigest   string   `json:"-"`
+	CurrentExternalDigest string   `json:"-"`
+	CurrentAssetState     string   `json:"-"`
+	CurrentAssetSet       string   `json:"-"`
 }
 
 // BuildPolicyManifest compiles cfg and returns its complete PolicyManifest and
@@ -124,6 +132,8 @@ func BuildPolicyManifest(ctx context.Context, scope string, cfg config.WAFConfig
 		ResponseBodyInspection:    info.ResponseBodyInspection,
 		PolicyDigest:              info.PolicyDigest,
 		ExternalDigest:            info.ExternalDigest,
+		AssetState:                info.AssetState,
+		AssetSet:                  info.AssetSet,
 		RawPolicySHA256:           fw.RawPolicyDigest(),
 		RawExternalSHA256:         fw.SourceDigest(),
 		InlineRulesSHA256:         inlineSHA,
@@ -221,6 +231,8 @@ func VerifyPolicyAssets(ctx context.Context, cfg config.WAFConfig, manifest *Pol
 		res.Mismatches = append(res.Mismatches, fmt.Sprintf("compilation failed: %v", err))
 		return res, nil
 	}
+	res.CurrentPolicyDigest, res.CurrentExternalDigest = curManifest.PolicyDigest, curManifest.ExternalDigest
+	res.CurrentAssetState, res.CurrentAssetSet = curManifest.AssetState, curManifest.AssetSet
 
 	// 4. Compare per-file external assets and aggregate raw external digest.
 	if curManifest.RawExternalSHA256 != manifest.RawExternalSHA256 || len(curManifest.ExternalAssets) != len(manifest.ExternalAssets) {

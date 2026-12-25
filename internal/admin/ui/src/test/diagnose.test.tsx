@@ -530,6 +530,54 @@ describe("diagnose panel", () => {
     expect(evidence.getByLabelText("quic", { exact: true }).textContent).not.toContain("0 queued");
   });
 
+  it("selects a bound HTTP/3 listener, then separates degradation from an earlier exchange", async () => {
+    const listen = "127.0.0.1:18443";
+    const at = "2026-12-25T10:20:00Z";
+    const inventory: Diagnosis = {
+      ...finding(), code: "http3.listeners",
+      scope: { question: "http3", method: "", host: "", path: "" },
+      http3: { compiled: true, activation_id: 4, listeners: [listen], more_listeners: true },
+    };
+    const degraded: Diagnosis = {
+      ...inventory, code: "http3.degraded",
+      scope: { ...inventory.scope, listen },
+      http3: {
+        compiled: true, activation_id: 4, listeners: [listen],
+        listener: {
+          source: "listener.quic", listen, tls: true, configured: true, quic_state: "degraded",
+          alt_svc: "clear", failure: "accept_loop_failed", failed_at: at, window_seconds: 60,
+          tcp_observation: "observed", http3_observation: "unavailable",
+          observations: [
+            { protocol: "h2", activation_id: 4, state: "current", time: at },
+            { protocol: "h3", activation_id: 3, state: "superseded", time: at },
+          ],
+        },
+      },
+    };
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      const body = requestBody(init);
+      if (body.listen === "") {
+        expect(body).toEqual({ question: "http3", listen: "", host: "" });
+        return Promise.resolve(json(inventory));
+      }
+      expect(body).toEqual({ question: "http3", listen, host: "" });
+      return Promise.resolve(json(degraded));
+    });
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("Is this listener serving HTTP/3?"));
+    const submit = screen.getByRole("button", { name: /^Diagnose$/ });
+    fireEvent.click(submit);
+    expect(await screen.findByText("Only the first 32 matching listeners are listed.", { exact: false })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: `Select ${listen}` }));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fireEvent.click(submit);
+    const evidence = within(await screen.findByLabelText("HTTP/3 listener evidence"));
+    expect(await evidence.findByText("QUIC degraded; Alt-Svc clear.", { exact: false })).toBeTruthy();
+    expect(evidence.getByText(/accept_loop_failed/)).toBeTruthy();
+    expect(evidence.getByText(/h3, activation 3 \(superseded\)/)).toBeTruthy();
+    expect(evidence.getByText(/TCP observed; HTTP\/3 unavailable/)).toBeTruthy();
+  });
+
   it.each([
     {
       eligibility: "full eligibility unavailable (sample truncated)", total: 17, truncated: true,
@@ -1786,6 +1834,8 @@ describe("diagnose panel", () => {
           event_id: eventId,
           outcome: "interrupted_request",
           mode: "block",
+          enforcement: "enforced",
+          decision: "policy_interruption",
           policy_digest: policyDigest,
           evaluation_scope: scope,
           phases_evaluated: ["request_headers"],
@@ -1823,6 +1873,7 @@ describe("diagnose panel", () => {
     fireEvent.change(screen.getByLabelText("WAF event ID"), { target: { value: eventId } });
     fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
     const exportButton = await screen.findByRole("button", { name: "Export WAF evaluation context" });
+    expect(screen.getByText(/transaction enforcement enforced; decision policy interruption/)).toBeVisible();
     const classify = screen.getByRole("checkbox", { name: /suspected false positive/ });
     expect(exportButton).toBeDisabled();
     expect(api).toHaveBeenCalledTimes(1);
@@ -1837,6 +1888,37 @@ describe("diagnose panel", () => {
     expect(await screen.findByText(/exported scope differs/)).toBeVisible();
     expect(screen.queryByLabelText("WAF evaluation context")).not.toBeInTheDocument();
     expect(api).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps an incomplete WAF live check separate from evaluation and refuses malformed review input", async () => {
+    const d = finding();
+    d.scope = { question: "waf_verify", method: "", host: "", path: "" };
+    d.code = "waf.verification_incomplete";
+    d.waf_verification = {
+      state: "unverified", authority: "managed", activation: 2, evaluation: "verified",
+      publication: "confirmed", installed_policy: "matched", assets: "not_required",
+      benign_exchange: "missing", protection_control: "expected_waf_interruption_missing", sibling_control: "not_checked",
+    };
+    const api = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(requestBody(init)).toEqual({
+        question: "waf_verify", waf_verification: { recovery: false, expected_benign_status: 200 },
+      });
+      return Promise.resolve(json(d));
+    });
+    globalThis.fetch = api;
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByRole("radio", { name: "Is the reviewed WAF policy change or recovery verified?" }));
+    const review = screen.getByLabelText("Signed WAF review JSON");
+    const submit = screen.getByRole("button", { name: "Diagnose" });
+    fireEvent.change(review, { target: { value: "not JSON" } });
+    fireEvent.click(submit);
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(api).not.toHaveBeenCalled();
+    fireEvent.change(review, { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Expected benign HTTP status"), { target: { value: "200" } });
+    fireEvent.click(submit);
+    expect(await screen.findByRole("heading", { name: "WAF verification: unverified" })).toBeVisible();
+    expect(screen.getByText("expected waf interruption missing")).toBeVisible();
   });
 
   it("requires a traffic request ID and renders only its authorized owner evidence", async () => {

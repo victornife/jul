@@ -20,6 +20,20 @@ import (
 	"jul/internal/upstream"
 )
 
+func TestLongLivedDiagnosisCredentialExpiry(t *testing.T) {
+	for _, question := range []string{adminapi.DiagnosisQuestionStream, adminapi.DiagnosisQuestionGRPCStream} {
+		t.Run(question, func(t *testing.T) { testNativeDiagnosisCredentialExpiry(t, question) })
+	}
+}
+
+func TestLongLivedDiagnosisOIDCLogoutDuringDisclosure(t *testing.T) {
+	for _, question := range []string{adminapi.DiagnosisQuestionStream, adminapi.DiagnosisQuestionGRPCStream} {
+		t.Run(question, func(t *testing.T) {
+			testOIDCAdminFlowRBACReloadAndAudit(t, question, `{"question":"`+question+`"}`)
+		})
+	}
+}
+
 func TestDiagnoseGRPCReportsCurrentWithdrawalSeparatelyFromOldCalls(t *testing.T) {
 	f := newDiagnoseFixture()
 	deps := f.deps()

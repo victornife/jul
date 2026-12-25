@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -225,6 +226,8 @@ func wafPolicySummary(info waf.PolicyInfo) *admin.WAFPolicySummary {
 		RuleFilesConfigured:          info.RuleFilesConfigured,
 		ExternalFiles:                info.ExternalFiles,
 		ExternalDigest:               info.ExternalDigest,
+		AssetState:                   info.AssetState,
+		AssetSet:                     info.AssetSet,
 		PolicyDigest:                 info.PolicyDigest,
 		InlineRules:                  info.InlineRules,
 		Rules: admin.WAFRuleCounts{
@@ -514,6 +517,7 @@ func classifyWAFProtectionTransition(prev, curr *admin.WAFEffectivePolicy) strin
 }
 
 func (f *HandlerFactory) publishWAFAssets(
+	generation uint64,
 	policySHA string,
 	assets []waf.ExternalAssetRecord,
 	overridePolicySHA map[string]string,
@@ -522,6 +526,7 @@ func (f *HandlerFactory) publishWAFAssets(
 ) {
 	f.moduleMu.Lock()
 	defer f.moduleMu.Unlock()
+	f.liveWAFAssetGen = generation
 	f.liveGlobalPolicySHA = policySHA
 	f.liveGlobalAssets = append([]waf.ExternalAssetRecord(nil), assets...)
 	f.liveOverridePolicySHA = make(map[string]string, len(overridePolicySHA))
@@ -1068,6 +1073,131 @@ func (f *HandlerFactory) WAFDiagnosisPolicy() *admin.WAFEffectivePolicy {
 	f.moduleMu.Lock()
 	defer f.moduleMu.Unlock()
 	return f.liveWAF
+}
+
+func (f *HandlerFactory) wafVerificationAssets(ctx context.Context, generation uint64, scope, routeID string,
+	maxRecords, maxBytes int,
+) (state string, records, bytes int) {
+	f.moduleMu.Lock()
+	var assets []waf.ExternalAssetRecord
+	if f.liveWAFAssetGen == generation && f.liveWAF != nil && f.liveWAF.Generation == generation {
+		switch scope {
+		case "global":
+			assets = f.liveGlobalAssets
+		case "override":
+			assets = f.liveOverrideAssets["id:"+routeID]
+		}
+	}
+	f.moduleMu.Unlock()
+	if len(assets) == 0 {
+		return "asset_check_unavailable", 0, 0
+	}
+	if len(assets) > maxRecords {
+		return "asset_check_budget_exceeded", 0, 0
+	}
+	// Check the full scope fits before opening any file. The bounded reader
+	// may read one extra byte to detect growth after its size check.
+	for _, asset := range assets {
+		if asset.ResolvedPath == "" || asset.SizeBytes < 0 {
+			return "asset_check_unavailable", 0, 0
+		}
+		if max(1, asset.SizeBytes) >= int64(maxBytes) {
+			return "asset_check_budget_exceeded", 0, 0
+		}
+		maxBytes -= max(1, int(asset.SizeBytes)) + 1
+	}
+	for _, asset := range assets {
+		if ctx.Err() != nil {
+			return "asset_check_unavailable", records, bytes
+		}
+		records++
+		path, err := filepath.Abs(asset.Path)
+		if err != nil || !wafVerificationAssetPathMatches(path, asset.ResolvedPath) {
+			return "asset_changed", records, bytes
+		}
+		limit := max(1, int(asset.SizeBytes))
+		data, err := config.ReadBoundedRegularFile(ctx, path, limit, false)
+		bytes += limit + 1
+		if ctx.Err() != nil {
+			return "asset_check_unavailable", records, bytes
+		}
+		if err != nil || int64(len(data)) != asset.SizeBytes {
+			return "asset_changed", records, bytes
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != asset.SHA256 || !wafVerificationAssetPathMatches(path, asset.ResolvedPath) {
+			return "asset_changed", records, bytes
+		}
+	}
+	return "verified", records, bytes
+}
+
+func wafVerificationAssetPathMatches(path, want string) bool {
+	resolved, err := filepath.EvalSymlinks(path)
+	return err == nil && resolved == want
+}
+
+func (f *HandlerFactory) wafVerificationPublication(generation uint64, cfg *config.Config) *waf.InstalledVerification {
+	p := f.WAFDiagnosisPolicy()
+	if cfg == nil || p == nil || p.Generation != generation ||
+		p.Global == nil && p.OverrideRoutes == 0 {
+		return nil
+	}
+	identity := func(summary *admin.WAFPolicySummary) waf.VerificationPolicy {
+		if summary == nil {
+			return waf.VerificationPolicy{}
+		}
+		return waf.VerificationPolicy{Mode: summary.Mode, Policy: summary.PolicyDigest, External: summary.ExternalDigest,
+			AssetState: summary.AssetState, AssetSet: summary.AssetSet}
+	}
+	overrides := make(map[[2]string]*admin.WAFPolicySummary, len(p.Overrides))
+	for _, ov := range p.Overrides {
+		if ov.RouteID == "" {
+			continue
+		}
+		key := [2]string{ov.RouteID, ov.Listen}
+		if _, duplicate := overrides[key]; duplicate {
+			return nil
+		}
+		if ov.Enabled {
+			overrides[key] = ov.Policy
+		} else {
+			overrides[key] = nil
+		}
+	}
+	out := &waf.InstalledVerification{Generation: p.Generation, Routes: make(map[string]waf.VerificationRoute)}
+	for i := range cfg.Servers {
+		srv := &cfg.Servers[i]
+		for j := range srv.Locations {
+			loc := &srv.Locations[j]
+			if loc.RouteID == nil || *loc.RouteID == "" {
+				continue
+			}
+			id := *loc.RouteID
+			mode := p.RouteProtection[wafRouteIdentityKey(*srv, *loc, 0)]
+			if mode != "block" && mode != "detect" {
+				continue
+			}
+			if _, duplicate := out.Routes[id]; duplicate {
+				return nil
+			}
+			if len(id) > waf.MaxVerificationRouteID || len(srv.Listen) > waf.MaxVerificationListen {
+				continue
+			}
+			scope, policy := "global", p.Global
+			if loc.WAF != nil {
+				scope, policy = "override", overrides[[2]string{id, srv.Listen}]
+			}
+			if policy == nil || policy.Mode != mode {
+				continue
+			}
+			out.Routes[id] = waf.VerificationRoute{
+				Listen: srv.Listen, Scope: scope, Policy: identity(policy),
+				Binding: waf.VerificationRouteBinding(f.Versions, *srv, *loc),
+			}
+		}
+	}
+	return out
 }
 
 func (f *HandlerFactory) wafEffectiveSnapshot(updateMetrics bool) *admin.WAFEffectivePolicy {

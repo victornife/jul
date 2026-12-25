@@ -166,7 +166,7 @@ func (s *Server) readWAFDiagnosis(ctx context.Context, live server.LiveSnapshot,
 		return d
 	}
 	d.Evidence = append(d.Evidence, adminapi.DiagnosisEvidence{
-		Type: "observed", Source: "waf.investigation", Generation: ev.Generation, Time: adminapi.Timestamp(ev.Time), WAF: projection,
+		Type: "observed", Source: "waf.investigation", Generation: ev.Generation, Time: ev.Time.UTC().Format(time.RFC3339Nano), WAF: projection,
 	})
 	if historical {
 		d.Code, d.Freshness.State = adminapi.DiagnosisStaleGeneration, "stale"
@@ -232,9 +232,16 @@ func projectWAFDiagnosisEvent(ev waf.TransactionEvent, historical bool) *adminap
 	}
 	p := &adminapi.DiagnosisWAFEvent{
 		EventID: ev.EventID, Outcome: ev.Outcome, Mode: ev.Mode, PolicyDigest: ev.PolicyDigest,
+		Enforcement: ev.Enforcement, Decision: ev.Decision, RuleBinding: ev.RuleBinding,
 		WouldInterrupt: ev.WouldInterrupt, OriginReached: ev.OriginReached, OriginStatus: ev.OriginStatus,
 		ClientStatus: ev.ClientStatus, PartialResponse: ev.PartialResponseDelivered, Historical: historical,
 		Phases: []string{},
+	}
+	if !ev.Route.IdentityTruncated && ev.Route.RouteID != "" {
+		p.RouteID, p.Listen = ev.Route.RouteID, ev.Route.Listen
+	}
+	if _, ok := versionid.Parse(ev.ExternalDigest); ok {
+		p.ExternalDigest = ev.ExternalDigest
 	}
 	switch ev.Outcome {
 	case waf.OutcomeMatchedObserved, waf.OutcomeInterruptedRequest, waf.OutcomeInterruptedResponse:

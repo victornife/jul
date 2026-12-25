@@ -172,6 +172,7 @@ type wafEvaluateFlags struct {
 	fixturesPath   string
 	scope          string
 	contextPath    string
+	reviewOut      string
 	versionKeyFile string
 	jsonOut        bool
 	timeout        time.Duration
@@ -203,6 +204,7 @@ func newWAFEvaluateFlagSet() (*flag.FlagSet, *wafEvaluateFlags) {
 	fs.StringVar(&opts.fixturesPath, "fixtures", "", "optional path to a custom JSON fixture pack (default: built-in pack)")
 	fs.StringVar(&opts.scope, "scope", "global", "policy scope: 'global', route_id, or location path")
 	fs.StringVar(&opts.contextPath, "diagnosis-context", "", "path to a WAF evaluation context exported from Diagnose")
+	fs.StringVar(&opts.reviewOut, "verification-review-out", "", "write a signed review for Diagnose; requires -diagnosis-context, -baseline and -fixtures")
 	fs.StringVar(&opts.versionKeyFile, "version-key-file", "", "optional path to the server's protected effective-version key file")
 	fs.BoolVar(&opts.jsonOut, "json", false, "emit machine-readable JSON evaluation report")
 	fs.DurationVar(&opts.timeout, "timeout", 30*time.Second, "evaluation timeout")
@@ -224,6 +226,9 @@ func cmdWAFEvaluate(args []string) int {
 	if fs.NArg() != 0 {
 		printWAFUsage()
 		return 2
+	}
+	if opts.reviewOut != "" && (opts.contextPath == "" || *baselinePath == "" || *fixturesPath == "") {
+		return writeWAFCLIError(*jsonOut, 2, "-verification-review-out requires -diagnosis-context, -baseline and -fixtures")
 	}
 
 	if !waf.Compiled {
@@ -248,6 +253,7 @@ func cmdWAFEvaluate(args []string) int {
 		return writeWAFCLIError(*jsonOut, 1, err.Error())
 	}
 	var expectedDigest string
+	var reviewContext *adminapi.WAFEvaluationContext
 	if opts.contextPath != "" {
 		var explicitScope bool
 		fs.Visit(func(f *flag.Flag) { explicitScope = explicitScope || f.Name == "scope" })
@@ -264,7 +270,17 @@ func cmdWAFEvaluate(args []string) int {
 			return writeWAFCLIError(*jsonOut, 1, "WAF evaluation context binding does not match; export a fresh context and use the node version key")
 		}
 
-		if vctx.Config(cand.Effective) != bound.Target.ServingVersion {
+		if opts.reviewOut != "" {
+			if bound.Before == nil {
+				return writeWAFCLIError(*jsonOut, 1, "the exported context does not bind an exact pre-origin interruption on a stable serving route")
+			}
+			before, beforeErr := bound.BeforeBindingBytes()
+			if beforeErr != nil ||
+				subtle.ConstantTimeCompare([]byte(vctx.Digest(adminapi.WAFBeforeBindingDomain, before)), []byte(bound.BeforeBinding)) != 1 {
+				return writeWAFCLIError(*jsonOut, 1, "the original policy binding does not match; export a fresh context")
+			}
+			reviewContext = &bound
+		} else if vctx.Config(cand.Effective) != bound.Target.ServingVersion {
 			return writeWAFCLIError(*jsonOut, 1, "local effective configuration does not match the reviewed serving target; use the exact source and node version key")
 		}
 		*scope, expectedDigest = bound.Scope, bound.PolicyDigest
@@ -289,6 +305,10 @@ func cmdWAFEvaluate(args []string) int {
 		if bErr != nil {
 			return writeWAFCLIError(*jsonOut, 1, redactErr(bErr.Error()))
 		}
+		if reviewContext != nil && (vctx.Config(baseCand.Effective) != reviewContext.Target.ServingVersion ||
+			vctx.Config(baseCand.Raw) != reviewContext.Before.RawVersion) {
+			return writeWAFCLIError(*jsonOut, 1, "the baseline config does not match the reviewed serving configuration")
+		}
 		bw, _, bErr := resolveWAFScopeConfig(baseCand.Effective, *scope)
 		if bErr != nil {
 			return writeWAFCLIError(*jsonOut, 1, redactErr(fmt.Sprintf("baseline scope: %v", bErr)))
@@ -298,7 +318,13 @@ func cmdWAFEvaluate(args []string) int {
 
 	var pack *waf.WAFFixturePack
 	if strings.TrimSpace(*fixturesPath) != "" {
-		rawPack, fErr := os.ReadFile(*fixturesPath)
+		var rawPack []byte
+		var fErr error
+		if reviewContext != nil {
+			rawPack, fErr = config.ReadBoundedRegularFile(ctx, *fixturesPath, 256<<10, false)
+		} else {
+			rawPack, fErr = os.ReadFile(*fixturesPath)
+		}
 		if fErr != nil {
 			return writeWAFCLIError(*jsonOut, 1, redactErr(fmt.Sprintf("read fixtures file: %v", fErr)))
 		}
@@ -308,9 +334,36 @@ func cmdWAFEvaluate(args []string) int {
 		}
 	}
 
-	rep, err := waf.EvaluatePolicyForDigest(ctx, resolvedScope, candWAF, baseWAF, pack, vctx, expectedDigest)
+	var rep *waf.WAFEvaluationReport
+	if reviewContext != nil {
+		rep, err = waf.EvaluatePolicyForReview(ctx, resolvedScope, candWAF, *baseWAF, pack, vctx,
+			reviewContext.PolicyDigest, reviewContext.Before.ExternalDigest, reviewContext.Before.AssetSet)
+	} else {
+		rep, err = waf.EvaluatePolicyForDigest(ctx, resolvedScope, candWAF, baseWAF, pack, vctx, expectedDigest)
+	}
 	if err != nil {
 		return writeWAFCLIError(*jsonOut, 1, redactErr(err.Error()))
+	}
+	if reviewContext != nil {
+		state, benign, protection := wafVerificationEvaluation(rep, *reviewContext)
+		at := time.Now().UTC()
+		review := adminapi.WAFVerificationReview{
+			Context: *reviewContext, CandidateVersion: vctx.Config(cand.Effective), CandidateRaw: vctx.Config(cand.Raw),
+			CandidatePolicy: rep.Summary.PolicyDigest, CandidateExternal: rep.Summary.ExternalDigest,
+			CandidateAssetState: rep.Summary.AssetState, CandidateAssetSet: rep.Summary.AssetSet,
+			BenignControl: benign, ProtectionControl: protection,
+			Evaluation: state, EvaluatedAt: at.Format(time.RFC3339Nano), ExpiresAt: at.Add(adminapi.WAFReviewLifetime).Format(time.RFC3339Nano),
+		}
+		review.Binding = review.Sign(vctx)
+		if err := writeWAFVerificationArtifact(opts.reviewOut, review); err != nil {
+			return writeWAFCLIError(*jsonOut, 1, redactErr(err.Error()))
+		}
+		if state != "verified" && rep.Summary.FailedCases == 0 {
+			if state == "incident_rule_mismatch" {
+				return writeWAFCLIError(*jsonOut, 1, "the baseline benign control was denied by a different rule than the original incident")
+			}
+			return writeWAFCLIError(*jsonOut, 1, "the review needs resolved asset provenance and distinct supported, enforced benign and still-interrupted protection controls")
+		}
 	}
 	rep.Summary.Scope = redactErr(rep.Summary.Scope)
 	for i := range rep.Summary.Warnings {
@@ -339,6 +392,56 @@ func cmdWAFEvaluate(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func wafVerificationEvaluation(rep *waf.WAFEvaluationReport, reviewed adminapi.WAFEvaluationContext) (state, benign, protection string) {
+	if rep.Summary.FailedCases != 0 {
+		return "failed", "", ""
+	}
+	if rep.Summary.AssetSet == "" {
+		return "asset_provenance_unavailable", "", ""
+	}
+	if reviewed.Before == nil || reviewed.Before.RuleBinding == "" || reviewed.Before.RouteBinding == "" {
+		return "incident_rule_unavailable", "", ""
+	}
+	differentRule := false
+	for _, c := range rep.Cases {
+		before, after := c.BaselineVerification, c.CandidateVerification
+		if before.ControlBinding == "" || before.ControlBinding != after.ControlBinding ||
+			before.Enforcement != "enforced" || after.Enforcement != "enforced" ||
+			before.Decision != "policy_interruption" {
+			continue
+		}
+		if benign == "" && c.Category == "legitimate" && c.BaselineOutcome == reviewed.Before.Outcome &&
+			c.BaselineStatus == reviewed.Before.Status && c.CandidateOriginReached &&
+			(c.CandidateOutcome == waf.OutcomeClean || c.CandidateOutcome == waf.OutcomeMatchedObserved) &&
+			c.CandidateStatus >= 200 && c.CandidateStatus < 400 {
+			if before.RuleBinding == reviewed.Before.RuleBinding {
+				benign = after.ControlBinding
+			} else if before.RuleBinding != "" {
+				differentRule = true
+			}
+		}
+		if protection == "" && c.Category == "malicious" && c.BaselineOutcome == waf.OutcomeInterruptedRequest &&
+			c.CandidateOutcome == waf.OutcomeInterruptedRequest && after.Decision == "policy_interruption" && !c.CandidateOriginReached {
+			protection = after.ControlBinding
+		}
+	}
+	if benign == "" && differentRule {
+		return "incident_rule_mismatch", "", ""
+	}
+	if benign == "" || protection == "" || benign == protection {
+		return "fixture_coverage_missing", "", ""
+	}
+	return "verified", benign, protection
+}
+
+func writeWAFVerificationArtifact(path string, artifact any) error {
+	data, err := json.MarshalIndent(artifact, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(path, append(data, '\n'), 0o600)
 }
 
 type wafManifestFlags struct {
@@ -433,6 +536,8 @@ type wafVerifyAssetsFlags struct {
 	versionKeyFile string
 	jsonOut        bool
 	timeout        time.Duration
+	reviewPath     string
+	proofOut       string
 }
 
 func newWAFVerifyAssetsFlagSet() (*flag.FlagSet, *wafVerifyAssetsFlags) {
@@ -440,6 +545,8 @@ func newWAFVerifyAssetsFlagSet() (*flag.FlagSet, *wafVerifyAssetsFlags) {
 	opts := &wafVerifyAssetsFlags{}
 	fs.StringVar(&opts.configPath, "config", "server.toml", "path to the TOML configuration file")
 	fs.StringVar(&opts.manifestPath, "manifest", "", "path to the saved WAF policy manifest JSON file")
+	fs.StringVar(&opts.reviewPath, "verification-review", "", "path to the signed candidate review")
+	fs.StringVar(&opts.proofOut, "verification-proof-out", "", "write a redacted signed asset proof for Diagnose recovery")
 	fs.StringVar(&opts.versionKeyFile, "version-key-file", "", "optional path to the server's protected effective-version key file")
 	fs.BoolVar(&opts.jsonOut, "json", false, "emit verification result as JSON")
 	fs.DurationVar(&opts.timeout, "timeout", 30*time.Second, "asset verification timeout")
@@ -460,6 +567,9 @@ func cmdWAFVerifyAssets(args []string) int {
 		printWAFUsage()
 		return 2
 	}
+	if (opts.reviewPath == "") != (opts.proofOut == "") {
+		return writeWAFCLIError(*jsonOut, 2, "-verification-review and -verification-proof-out must be used together")
+	}
 	if !waf.Compiled {
 		return writeWAFCLIError(*jsonOut, 1, "this binary was built without -tags waf; rebuild with -tags waf to verify WAF policy assets")
 	}
@@ -472,6 +582,7 @@ func cmdWAFVerifyAssets(args []string) int {
 		defer cancel()
 	}
 
+	started := time.Now().UTC()
 	vctx, err := resolveCLIVersionContext(*versionKeyFile)
 	if err != nil {
 		return writeWAFCLIError(*jsonOut, 1, err.Error())
@@ -498,6 +609,34 @@ func cmdWAFVerifyAssets(args []string) int {
 	res, err := waf.VerifyPolicyAssets(ctx, wcfg, manifest, vctx)
 	if err != nil {
 		return writeWAFCLIError(*jsonOut, 1, cand.Redaction.ApplyQuoted(err.Error()))
+	}
+	if opts.reviewPath != "" {
+		data, readErr := config.ReadBoundedRegularFile(ctx, opts.reviewPath, 8192, false)
+		var review adminapi.WAFVerificationReview
+		if readErr != nil || json.Unmarshal(data, &review) != nil || !review.Valid(vctx) || review.Context.Before == nil {
+			return writeWAFCLIError(*jsonOut, 1, "cannot authenticate the WAF verification review")
+		}
+		expires, timeErr := time.Parse(time.RFC3339Nano, review.ExpiresAt)
+		before := review.Context.Before
+		if timeErr != nil || !expires.After(time.Now()) || manifest.Scope != review.Context.Scope ||
+			manifest.PolicyDigest != review.Context.PolicyDigest || manifest.ExternalDigest != before.ExternalDigest ||
+			manifest.AssetSet != before.AssetSet || manifest.AssetState != before.AssetState || before.AssetSet == "" ||
+			vctx.Config(cand.Raw) != before.RawVersion || vctx.Config(cand.Effective) != review.Context.Target.ServingVersion {
+			return writeWAFCLIError(*jsonOut, 1, "the review expired or the manifest and restored config do not identify its original policy")
+		}
+		if res.Verified && (res.CurrentPolicyDigest != review.Context.PolicyDigest || res.CurrentExternalDigest != before.ExternalDigest) {
+			return writeWAFCLIError(*jsonOut, 1, "the compiled assets do not identify the reviewed original policy")
+		}
+		if res.Verified && (res.CurrentAssetSet == "" || res.CurrentAssetState != before.AssetState || res.CurrentAssetSet != before.AssetSet) {
+			res.Status, res.Verified = "deployment_asset_set_unverified", false
+		}
+		proof := adminapi.WAFAssetProof{ReviewBinding: review.Binding, StartedAt: started.Format(time.RFC3339Nano),
+			CheckedAt: time.Now().UTC().Format(time.RFC3339Nano), State: res.Status,
+			AssetState: res.CurrentAssetState, AssetSet: res.CurrentAssetSet}
+		proof.Binding = proof.Sign(vctx)
+		if err := writeWAFVerificationArtifact(opts.proofOut, proof); err != nil {
+			return writeWAFCLIError(*jsonOut, 1, cand.Redaction.ApplyQuoted(err.Error()))
+		}
 	}
 	res.Scope = cand.Redaction.ApplyQuoted(res.Scope)
 	for i := range res.Mismatches {

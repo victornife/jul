@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"runtime/debug"
 	"strings"
@@ -34,6 +36,8 @@ type sourceRecorder struct {
 	names     map[string]struct{}
 	assets    []ExternalAssetRecord
 	chain     bytes.Buffer
+	paths     bytes.Buffer
+	unbound   bool
 	customTun bool
 }
 
@@ -41,7 +45,7 @@ func newSourceRecorder(inner fs.FS) *sourceRecorder {
 	return &sourceRecorder{inner: inner, names: map[string]struct{}{}}
 }
 
-func (r *sourceRecorder) record(name string, data []byte) {
+func (r *sourceRecorder) record(name, resolved string, data []byte) {
 	sum := sha256.Sum256(data)
 	hexSum := hex.EncodeToString(sum[:])
 	text := string(data)
@@ -53,15 +57,34 @@ func (r *sourceRecorder) record(name string, data []byte) {
 	}
 	if _, seen := r.names[name]; !seen {
 		r.assets = append(r.assets, ExternalAssetRecord{
-			Path:      name,
-			SizeBytes: int64(len(data)),
-			SHA256:    hexSum,
+			Path:         name,
+			SizeBytes:    int64(len(data)),
+			SHA256:       hexSum,
+			ResolvedPath: resolved,
 		})
 	}
 	r.names[name] = struct{}{}
 	r.chain.WriteString("sha256:")
 	r.chain.WriteString(hexSum)
 	r.chain.WriteByte('\n')
+	if resolved == "" {
+		r.unbound = true
+	} else {
+		_, _ = fmt.Fprintf(&r.paths, "%q:%s\n", filepath.ToSlash(resolved), hexSum)
+	}
+}
+
+func (r *sourceRecorder) deploymentAssets(versions *versionid.Context) (string, string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case r.unbound:
+		return "unavailable", ""
+	case len(r.names) == 0:
+		return "none", versions.Digest("waf-resolved-assets-v1", nil)
+	default:
+		return "present", versions.Digest("waf-resolved-assets-v1", r.paths.Bytes())
+	}
 }
 
 func (r *sourceRecorder) hasCustomTuning() bool {
@@ -115,7 +138,15 @@ func (r *sourceRecorder) Open(name string) (fs.File, error) {
 	if len(data) > MaxExternalRuleFileBytes {
 		return nil, fmt.Errorf("waf: rule file %q exceeds %d bytes", name, MaxExternalRuleFileBytes)
 	}
-	r.record(name, data)
+	var resolved string
+	if absolute, absErr := filepath.Abs(name); absErr == nil {
+		if path, resolveErr := filepath.EvalSymlinks(absolute); resolveErr == nil {
+			if current, statErr := os.Stat(path); statErr == nil && os.SameFile(st, current) {
+				resolved = path
+			}
+		}
+	}
+	r.record(name, resolved, data)
 	return &memFile{Reader: bytes.NewReader(data), info: st}, nil
 }
 

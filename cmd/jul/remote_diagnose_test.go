@@ -156,6 +156,8 @@ func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 		{"--question", "admission"},
 		{"--question", "discovery"},
 		{"--question", "discovery", "--pool", "api", "--ask"},
+		{"--question", "http3", "--listen", "127.0.0.1:8443", "--tls-check"},
+		{"--question", "http3", "--ask"},
 		{"--question", "pressure", "--ask"},
 		{"--question", "upstream", "--pool", "api", "--ask"},
 		{"--question", "traffic", "--host", "test", "--path", "/"},
@@ -167,6 +169,37 @@ func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 				t.Fatalf("invalid arguments %v succeeded: %s %s", args, out, errOut)
 			}
 		})
+	}
+}
+
+func TestRenderHTTP3FindingSeparatesInventoryAndServingEvidence(t *testing.T) {
+	var out bytes.Buffer
+	const addr = "127.0.0.1:8443"
+	v := &adminapi.DiagnosisHTTP3{
+		Compiled: true, ActivationID: 3, Listeners: []string{addr}, MoreListeners: true,
+	}
+	renderHTTP3Finding(&out, v)
+	if !strings.Contains(out.String(), "Bound listeners: "+addr) ||
+		!strings.Contains(out.String(), "Use --listen to inspect a known address") {
+		t.Fatalf("truncated inventory has no actionable next step: %s", &out)
+	}
+	out.Reset()
+	v.Listener = &adminapi.DiagnosisHTTP3Listener{
+		Listen: addr, TLS: true, QUICState: "degraded", AltSvc: "clear",
+		Failure: "accept_loop_failed", CertificateVerdict: adminapi.DiagnosisTLSNameMismatch,
+		Observations: []adminapi.DiagnosisHTTP3ProtocolObservation{
+			{Protocol: "h3", State: "superseded", ActivationID: 2, ConnectionActivation: 2},
+		},
+	}
+	renderHTTP3Finding(&out, v)
+	for _, want := range []string{
+		"QUIC degraded; Alt-Svc clear", "Local QUIC failure: accept_loop_failed",
+		"Installed certificate verdict: " + adminapi.DiagnosisTLSNameMismatch,
+		"activation 2 (superseded); QUIC connection activation 2",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q from listener evidence: %s", want, &out)
+		}
 	}
 }
 
@@ -763,6 +796,8 @@ func TestRemoteDiagnoseReloadRejectsCrossQuestionArguments(t *testing.T) {
 		{"change needs a route ID", []string{"--question", "change", "--host", "example.test", "--path", "/"}, "--route-id is required for the change question"},
 		{"change references on another question", []string{"--question", "route", "--prior-activation", "3"}, "recovery references apply to the change question only"},
 		{"arbitrary change window", []string{"--question", "change", "--route-id", "api", "--window-seconds", "30"}, "--window-seconds applies to triage only"},
+		{"missing WAF verification input", []string{"--question", "waf_verify"}, "requires --waf-verification-file"},
+		{"WAF verification input on another question", []string{"--question", "route", "--host", "example.test", "--path", "/", "--waf-verification-file", "unused"}, "requires --waf-verification-file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withRemoteOutput(t, func(out, errOut *bytes.Buffer) {

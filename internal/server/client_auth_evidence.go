@@ -117,18 +117,26 @@ type clientAuthRecorder struct {
 // stamp and finish are short publication reads. Never pin a reload across a
 // network handshake or attribute a handshake spanning two activations.
 func (r clientAuthRecorder) stamp() uint64 {
+	activation, observesAuth := r.connectionStamp()
+	if !observesAuth {
+		return 0
+	}
+	return activation
+}
+
+func (r clientAuthRecorder) connectionStamp() (uint64, bool) {
 	release := r.server.TryPinServingPublication()
 	if release == nil {
-		return 0
+		return 0, false
 	}
 	defer release()
 	if s := r.server.runtimeState.Load(); s != nil {
 		b := s.Listeners[r.address]
-		if b.clientAuth != nil && b.clientAuthHistory == r.history {
-			return s.ActivationID
+		if b.clientAuthHistory == r.history {
+			return s.ActivationID, b.clientAuth != nil
 		}
 	}
-	return 0
+	return 0, false
 }
 
 func (r clientAuthRecorder) record(activation uint64, stage, transport string, sni [sha256.Size]byte, protocol, outcome string) {

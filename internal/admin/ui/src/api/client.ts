@@ -4973,6 +4973,7 @@ export interface DiagnoseInput {
   window_seconds?: number;
   transport?: "tcp" | "udp";
   stream_ref?: string;
+  waf_verification?: import("./diagnosis.ts").WAFVerificationInput;
   change?: {
     recovery_apply_id?: string;
     restored_source_version?: string;
