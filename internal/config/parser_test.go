@@ -4,6 +4,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +59,39 @@ func TestTOMLSourceLoad(t *testing.T) {
 			t.Errorf("listen = %q", cfg.Servers[0].Listen)
 		}
 	})
+}
+
+func TestTOMLSourceRetainsExactFileProvenance(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "provenance.toml")
+	original := []byte("[[servers]]\nlisten = \"127.0.0.1:8080\"\n")
+	replacement := append([]byte("# same configuration, different file bytes\n"), original...)
+	load := func(data []byte) *Config {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := NewTOMLSource(path).Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	startup := load(original)
+	latest := load(replacement)
+	if !SameValues(startup, latest) {
+		t.Fatal("a comment-only edit changed parsed configuration values")
+	}
+	before, after := sha256.Sum256(original), sha256.Sum256(replacement)
+	if startup.SourceSHA256() != hex.EncodeToString(before[:]) || latest.SourceSHA256() != hex.EncodeToString(after[:]) {
+		t.Fatal("startup and replacement did not retain the exact bytes each parsed")
+	}
+	clone, err := startup.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clone.SourceSHA256() != "" {
+		t.Fatal("clone must not claim provenance from a file it did not parse")
+	}
 }
 
 func TestTOMLSourceRejectsOversizedAndNonregularFiles(t *testing.T) {
