@@ -278,7 +278,7 @@ servers = [{ address = "${origin}" }]
 [upstreams.resilience]
 max_active_requests = 1
 [[upstreams]]
-name = "limited"
+name = "edge:read"
 servers = [{ address = "${tcpBackend}" }]
 [upstreams.resilience]
 max_active_requests = 1
@@ -290,7 +290,7 @@ fail_timeout = "60ms"
 [[stream]]
 listen = "${tcp}"
 protocol = "tcp"
-proxy_pass = "limited"
+proxy_pass = "edge:read"
 idle_timeout = "${idle}"
 [[stream]]
 listen = "${tcpFail}"
@@ -674,7 +674,9 @@ proxy_pass = "${lifecycleTarget}"
     await page.getByLabel("Native listener").fill("");
     await page.getByLabel("Native route ID").fill("");
     const previousOriginConnections = tcpOrigin.count();
-    await expect.poll(async () => (await read({ question: "stream", pool: "limited" })).long_lived?.installed[0]?.pool_state?.active).toBe(0);
+    const poolScope = { question: "stream", transport: "tcp", pool: "edge:read" } as const;
+    const poolFlags = ["--question", "stream", "--transport", "tcp", "--pool", poolScope.pool];
+    await expect.poll(async () => (await read(poolScope)).long_lived?.installed[0]?.pool_state?.active).toBe(0);
     const held = tcpExchange(tcp, "held");
     close.push(held.close);
     expect(await held.message).toBe("held");
@@ -683,15 +685,19 @@ proxy_pass = "${lifecycleTarget}"
     expect(await reject.message).toBe("");
     expect(tcpOrigin.count()).toBe(previousOriginConnections + 1);
     await page.getByLabel("L4 transport").selectOption("tcp");
-    await page.getByLabel("Native upstream pool").fill("limited");
-    const tcpFinding = await parity({ question: "stream", transport: "tcp", pool: "limited" }, ["--question", "stream", "--transport", "tcp", "--pool", "limited"]);
+    const installed = (await parity({ question: "stream", transport: "tcp" }, poolFlags.slice(0, 4)))
+      .long_lived?.installed.find((scope) => scope.pool === poolScope.pool);
+    if (!installed?.route_id) throw new Error("named TCP pool not discovered");
+    await page.getByRole("button", { name: "Select edge:read", exact: true }).press("Enter");
+    await expect(page.getByLabel("Native upstream pool")).toHaveValue(poolScope.pool);
+    const tcpFinding = await parity({ ...poolScope, listen: tcp, route_id: installed.route_id },
+      [...poolFlags, "--listen", tcp, "--route-id", installed.route_id]);
     expect(tcpFinding.long_lived?.population).toContainEqual(expect.objectContaining({ outcome: "admission_refused", dispatched: false }));
     await expect(page.getByRole("region", { name: "Native stream evidence" })).toContainText("admission_refused");
     held.halfClose();
-    await expect.poll(async () => (await read({ question: "stream", pool: "limited" })).long_lived?.installed[0]?.pool_state?.active).toBe(0);
-    expect((await parity({ question: "stream", transport: "tcp", pool: "limited" }, [
-      "--question", "stream", "--transport", "tcp", "--pool", "limited",
-    ])).long_lived?.population).toContainEqual(expect.objectContaining({
+    await expect.poll(async () => (await read(poolScope)).long_lived?.installed[0]?.pool_state?.active).toBe(0);
+    expect((await parity({ ...poolScope, listen: tcp, route_id: installed.route_id },
+      [...poolFlags, "--listen", tcp, "--route-id", installed.route_id])).long_lived?.population).toContainEqual(expect.objectContaining({
       outcome: "peer_read_eof", reason: "client_to_backend", selection: "default", up: 4, down: 4,
     }));
     const recovered = tcpExchange(tcp, "after-cap");
@@ -703,6 +709,8 @@ proxy_pass = "${lifecycleTarget}"
     const failed = tcpExchange(tcpFail, "failed-dial");
     close.push(failed.close);
     expect(await failed.message).toBe("");
+    await page.getByLabel("Native listener").fill("");
+    await page.getByLabel("Native route ID").fill("");
     await page.getByLabel("Native upstream pool").fill("dial-fixture");
     const failScope = { question: "stream", transport: "tcp", pool: "dial-fixture" } as const;
     const failFinding = await parity(failScope, ["--question", "stream", "--transport", "tcp", "--pool", "dial-fixture"]);
