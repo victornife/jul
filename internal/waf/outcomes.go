@@ -210,15 +210,18 @@ func verificationCRSBinding(versions *versionid.Context, policy string, finalize
 	fmt.Fprintf(&path, ":%d", score)
 	fieldKeyBudget := 16 << 10
 	for i, m := range matched {
-		if m == nil || m.Rule() == nil || len(m.MatchedDatas()) > 64 {
+		if m == nil || m.Rule() == nil {
 			return ""
 		}
 		rule := m.Rule()
-		if rule.ID() <= 0 || len(rule.File()) > 4096 {
+		data := m.MatchedDatas()
+		var fieldSlots [64]string
+		if rule.ID() <= 0 || len(rule.File()) > 4096 || len(data) > len(fieldSlots) {
 			return ""
 		}
 		fmt.Fprintf(&path, ":%d/%d/%d/%q", rule.ID(), rule.Phase(), rule.Line(), rule.File())
-		for _, md := range m.MatchedDatas() {
+		fields := fieldSlots[:len(data)]
+		for j, md := range data {
 			if md == nil {
 				return ""
 			}
@@ -227,8 +230,13 @@ func verificationCRSBinding(versions *versionid.Context, policy string, finalize
 				return ""
 			}
 			fieldKeyBudget -= len(key)
-			fmt.Fprintf(&path, "/%d/%d/%q", md.Variable(), md.ChainLevel(), key)
+			fields[j] = fmt.Sprintf("/%d/%d/%q", md.Variable(), md.ChainLevel(), key)
 			requestMatch = requestMatch || verificationRequestVariable(md.Variable())
+		}
+		// Coraza enumerates fields in input order, including Go's header map order.
+		slices.Sort(fields)
+		for _, field := range fields {
+			path.WriteString(field)
 		}
 		if rule.ID() == finalizer.Rule().ID() {
 			if i != len(matched)-1 || !requestMatch {

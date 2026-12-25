@@ -1,7 +1,7 @@
 name: Admin OIDC
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/diagnose-http3, feat/diagnose-waf-verification]
   push:
     branches: [main]
   workflow_dispatch:

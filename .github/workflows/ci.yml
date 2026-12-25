@@ -8,7 +8,8 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    # Run the same release gates on the two explicit Diagnose stack bases.
+    branches: [main, feat/diagnose-http3, feat/diagnose-waf-verification]
 
 # Cancel superseded runs on the same ref to save CI minutes.
 concurrency:
