@@ -231,7 +231,7 @@ func checkLegacyToken(r *http.Request, token string) bool {
 }
 
 // currentObservationCredential rechecks read access without renewing an OIDC session.
-func currentObservationCredential(r *http.Request, auth *authSnapshot) bool {
+func currentObservationCredential(r *http.Request, auth *authSnapshot, permissions ...rbac.Permission) bool {
 	switch auth.mode {
 	case authModeRBAC:
 		var id rbac.Identity
@@ -244,7 +244,15 @@ func currentObservationCredential(r *http.Request, auth *authSnapshot) bool {
 		} else {
 			id, err = auth.policy.Authenticate(adminAuthorization(r), time.Now())
 		}
-		return err == nil && id.Has(rbac.StatusRead) && id.Has(rbac.ObservabilityRead)
+		if err != nil {
+			return false
+		}
+		for _, p := range permissions {
+			if !id.Has(p) {
+				return false
+			}
+		}
+		return true
 	case authModeLegacy:
 		return checkLegacyToken(r, auth.cfg.Token)
 	default:

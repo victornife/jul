@@ -5,6 +5,7 @@ package admin
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,22 @@ func TestWAFVerificationCredentialExpiry(t *testing.T) {
 
 func TestWAFVerificationOIDCLogoutDuringDisclosure(t *testing.T) {
 	testOIDCAdminFlowRBACReloadAndAudit(t, adminapi.DiagnosisQuestionWAFVerify, `{"question":"waf_verify","waf_verification":{}}`)
+}
+
+func wafVerificationRouteBinding(cfg *config.Config, routeID string, versions *versionid.Context) string {
+	si, li, ok := proposalRouteIndex(cfg, routeID)
+	if !ok {
+		return ""
+	}
+	return waf.VerificationRouteBinding(versions, cfg.Servers[si], cfg.Servers[si].Locations[li])
+}
+
+func wafVerificationOrigin(cfg *config.Config, routeID string, versions *versionid.Context) wafVerificationOriginBinding {
+	si, li, ok := proposalRouteIndex(cfg, routeID)
+	if !ok {
+		return wafVerificationOriginBinding{}
+	}
+	return wafVerificationOriginForLocation(cfg, &cfg.Servers[si].Locations[li], versions)
 }
 
 func TestWAFVerificationRejectsReplayAndAmbiguousReferences(t *testing.T) {
@@ -96,10 +113,6 @@ func TestWAFVerificationDoesNotReadTrafficFromOtherInstalledPolicies(t *testing.
 			alter: func(r *adminapi.WAFVerificationReview, _ *WAFEffectivePolicy) {
 				r.CandidateRaw = versions.Digest("raw", nil)
 			}},
-		{name: "scope inventory exceeds bound", want: "scope_budget_exceeded", generation: 2, mode: "block", policy: "candidate",
-			alter: func(_ *adminapi.WAFVerificationReview, p *WAFEffectivePolicy) {
-				p.Overrides = make([]WAFRouteOverride, maxDiagnosisWAFOverrides+1)
-			}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			listen := cfg.Servers[0].Listen
@@ -123,6 +136,7 @@ func TestWAFVerificationDoesNotReadTrafficFromOtherInstalledPolicies(t *testing.
 			if test.alter != nil {
 				test.alter(&review, installed)
 			}
+			installed.IndexRouteIDs(cfg)
 			review.Binding = review.Sign(versions)
 			s := newTestServer(t, config.AdminConfig{}, Deps{
 				Authority:          func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: "file_owned"} },
@@ -366,14 +380,16 @@ func TestWAFVerificationRecoveryRequiresOriginalNativeRule(t *testing.T) {
 			}
 			review.Binding = review.Sign(versions)
 			reads := 0
+			installed := &WAFEffectivePolicy{Generation: 3, Global: &WAFPolicySummary{
+				Mode: "block", PolicyDigest: baseline, AssetState: "none", AssetSet: assetSet,
+			}}
+			installed.IndexRouteIDs(cfg)
 			s := newTestServer(t, config.AdminConfig{}, Deps{
 				Authority:         func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: "file_owned"} },
 				EffectiveVersions: versions,
 				WAFCompiled:       true,
 				WAFDiagnosisPolicy: func() *WAFEffectivePolicy {
-					return &WAFEffectivePolicy{Generation: 3, Global: &WAFPolicySummary{
-						Mode: "block", PolicyDigest: baseline, AssetState: "none", AssetSet: assetSet,
-					}}
+					return installed
 				},
 				WAFVerification: func(id string, _ time.Time) (waf.VerificationExchange, string) {
 					reads++
@@ -424,6 +440,7 @@ func TestWAFVerificationRequiresUnambiguousDirectOrigin(t *testing.T) {
 func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
 	const boot, promotion, rollback = "abcdef123456", "rl_abcdef123456_1", "rl_abcdef123456_2"
 	const route, sibling, baseline, candidate, assetSet = "affected", "sibling", "baseline-policy", "candidate-policy", "no-assets"
+	const unrelatedOverrides = 65
 	at := time.Now().UTC().Add(-time.Minute)
 	versions := versionid.Process()
 	fixtureConfig := func(blockStatus int) *config.Config {
@@ -431,6 +448,14 @@ func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
 		cfg.Servers[0].Locations[0].RouteID = ptr(route)
 		cfg.Servers[0].Locations[0].WAF = &config.WAFConfig{Enabled: true, Mode: "block", BlockStatus: blockStatus}
 		cfg.Servers[0].Locations[1].RouteID = ptr(sibling)
+		cfg.Servers[0].Locations[1].WAF = &config.WAFConfig{Enabled: true, Mode: "block"}
+		for i := range unrelatedOverrides {
+			id := "unrelated-" + strconv.Itoa(i)
+			cfg.Servers[0].Locations = append(cfg.Servers[0].Locations, config.LocationConfig{
+				RouteID: ptr(id), Match: config.MatchConfig{Type: "exact", Path: "/" + id},
+				WAF: &config.WAFConfig{Enabled: true, Mode: "block"},
+			})
+		}
 		return cfg
 	}
 	original, promoted := fixtureConfig(403), fixtureConfig(406)
@@ -570,15 +595,24 @@ func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
 			deps.LiveSnapshot = func() server.LiveSnapshot { return live }
 			deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: mode} }
 			deps.ManagedApplies, deps.EffectiveVersions, deps.WAFCompiled = registry, versions, true
-			deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy {
-				overrides := []WAFRouteOverride{{RouteID: route, Listen: listen, Enabled: true, Policy: &WAFPolicySummary{
-					Mode: "block", PolicyDigest: installedPolicy, AssetState: assetState, AssetSet: assetSet,
-				}}}
-				if tc.duplicate {
-					overrides = append(overrides, overrides[0])
-				}
-				return &WAFEffectivePolicy{Generation: live.Generation, Overrides: overrides, Global: &WAFPolicySummary{Mode: "block", PolicyDigest: "sibling-policy"}}
+			installed := &WAFEffectivePolicy{Generation: live.Generation}
+			locations := cfg.Servers[0].Locations
+			for _, loc := range locations[len(locations)-unrelatedOverrides:] {
+				installed.Overrides = append(installed.Overrides, WAFRouteOverride{RouteID: *loc.RouteID, Listen: listen, Enabled: true,
+					Policy: &WAFPolicySummary{Mode: "block", PolicyDigest: "unrelated"},
+				})
 			}
+			affected := WAFRouteOverride{RouteID: route, Listen: listen, Enabled: true, Policy: &WAFPolicySummary{
+				Mode: "block", PolicyDigest: installedPolicy, AssetState: assetState, AssetSet: assetSet,
+			}}
+			installed.Overrides = append(installed.Overrides, affected, WAFRouteOverride{RouteID: sibling, Listen: listen, Enabled: true,
+				Policy: &WAFPolicySummary{Mode: "block", PolicyDigest: "sibling-policy"},
+			})
+			if tc.duplicate {
+				installed.Overrides = append(installed.Overrides, affected)
+			}
+			installed.IndexRouteIDs(cfg)
+			deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy { return installed }
 			reads := 0
 			if !tc.noObservations {
 				deps.WAFVerification = func(id string, _ time.Time) (waf.VerificationExchange, string) {
@@ -591,7 +625,7 @@ func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
 					}
 					switch id {
 					case siblingID:
-						ev.RouteID, ev.Scope, ev.PolicyDigest = sibling, "global", "sibling-policy"
+						ev.RouteID, ev.PolicyDigest = sibling, "sibling-policy"
 						ev.ResponderBinding = wafVerificationOrigin(cfg, sibling, versions).direct
 					case protectionID:
 						ev.ControlBinding = review.ProtectionControl
@@ -625,6 +659,13 @@ func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
 			}
 			if reads != wantReads || (tc.code != "" && (v.Benign != "confirmed" || v.Protection != "confirmed" || v.Sibling != "confirmed")) {
 				t.Fatalf("incorrect control attribution, reads %d: %s", reads, got)
+			}
+			wantRecords := 2 + 3*waf.MaxVerificationExchanges + 1
+			if tc.recovery {
+				wantRecords++
+			}
+			if tc.code != "" && d.Provenance.RecordsRead != wantRecords {
+				t.Fatalf("verification charged more than the exact routes, controls and receipts: %s", got)
 			}
 		})
 	}
@@ -667,8 +708,10 @@ func TestWAFVerificationRejectsPublicationDuringObservation(t *testing.T) {
 	deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: mode} }
 	deps.EffectiveVersions = versions
 	deps.WAFCompiled = true
+	installed := &WAFEffectivePolicy{Generation: 2, Global: &WAFPolicySummary{Mode: "block", PolicyDigest: policy, ExternalDigest: external, AssetState: "present", AssetSet: "set"}}
+	installed.IndexRouteIDs(cfg)
 	deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy {
-		return &WAFEffectivePolicy{Generation: 2, Global: &WAFPolicySummary{Mode: "block", PolicyDigest: policy, ExternalDigest: external, AssetState: "present", AssetSet: "set"}}
+		return installed
 	}
 	reads := 0
 	changeDuringRead := func() { live.ActivationID++ }

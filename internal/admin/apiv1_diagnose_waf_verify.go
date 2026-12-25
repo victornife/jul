@@ -166,16 +166,16 @@ func (s *Server) readWAFVerification(ctx context.Context, r *http.Request, live 
 		v.Policy = "unavailable"
 		return d
 	}
-	if len(installed.Overrides) > maxDiagnosisWAFOverrides {
-		v.Policy = "scope_budget_exceeded"
-		return d
+	lookup := func(routeID string) wafVerificationRouteScope {
+		d.Provenance.RecordsRead++
+		d.Provenance.BytesRead += diagnosisWAFOverrideBytes
+		return wafVerificationScope(live.EffectiveConfig, installed, routeID)
 	}
-	d.Provenance.RecordsRead += len(installed.Overrides)
-	d.Provenance.BytesRead += len(installed.Overrides) * diagnosisWAFOverrideBytes
-	scope, listen, policy := wafVerificationPolicy(live, installed, before.RouteID)
+	affected := lookup(before.RouteID)
+	policy := affected.policy
 	switch {
-	case listen != before.Listen, scope != wantScope, before.RouteBinding == "",
-		wafVerificationRouteBinding(live.EffectiveConfig, before.RouteID, versions) != before.RouteBinding:
+	case affected.listen != before.Listen, affected.scope != wantScope, before.RouteBinding == "",
+		affected.binding(versions) != before.RouteBinding:
 		v.Policy = "scope_changed"
 	case policy == nil:
 		v.Policy = "uninstalled"
@@ -195,6 +195,11 @@ func (s *Server) readWAFVerification(ctx context.Context, r *http.Request, live 
 	if v.Policy != "matched" || v.Publication != "confirmed" {
 		return d
 	}
+	var siblingScope wafVerificationRouteScope
+	if req.SiblingObservation != "" && req.SiblingRouteID != "" && req.SiblingRouteID != before.RouteID &&
+		ctx.Err() == nil && authorized() {
+		siblingScope = lookup(req.SiblingRouteID)
+	}
 	if req.Recovery {
 		v.PriorPolicy = wafPreviousVerificationPolicy(live.PreviousPublication, *review)
 		if v.PriorPolicy != "matched" {
@@ -208,7 +213,7 @@ func (s *Server) readWAFVerification(ctx context.Context, r *http.Request, live 
 				// Leave room for the three independent observation lookups.
 				records := diagnose.MaxRecords - d.Provenance.RecordsRead - 3*waf.MaxVerificationExchanges
 				bytes := diagnose.MaxBytes - d.Provenance.BytesRead - 3*wafVerificationExchangeReadBytes
-				state, checked, readBytes := s.deps.WAFVerificationAssets(ctx, live.Generation, scope, before.RouteID, records, bytes)
+				state, checked, readBytes := s.deps.WAFVerificationAssets(ctx, live.Generation, affected.scope, before.RouteID, records, bytes)
 				v.Assets = state
 				d.Provenance.EvidenceReads++
 				d.Provenance.RecordsRead += checked
@@ -241,16 +246,19 @@ func (s *Server) readWAFVerification(ctx context.Context, r *http.Request, live 
 		if state != "observed" {
 			return state
 		}
-		evScope, evListen, evPolicy := wafVerificationPolicy(live, installed, routeID)
-		if sibling && evPolicy == nil && installed.RouteProtection["id:"+routeID] == waf.VerificationUnprotected &&
-			wafVerificationUnprotected(live.EffectiveConfig, routeID) {
-			evPolicy = &WAFPolicySummary{Mode: waf.VerificationUnprotected}
+		route := affected
+		if sibling {
+			route = siblingScope
+			if route.policy == nil && route.unprotected &&
+				installed.RouteProtection["id:"+routeID] == waf.VerificationUnprotected {
+				route.policy = &WAFPolicySummary{Mode: waf.VerificationUnprotected}
+			}
 		}
 		var origin wafVerificationOriginBinding
 		if !interruption {
-			origin = wafVerificationOrigin(live.EffectiveConfig, routeID, versions)
+			origin = wafVerificationOriginForLocation(live.EffectiveConfig, route.location, versions)
 		}
-		result := checkWAFVerificationExchange(ev, id, routeID, evScope, evListen, evPolicy, live, now, expect, interruption, origin, controlBinding)
+		result := checkWAFVerificationExchange(ev, id, routeID, route.scope, route.listen, route.policy, live, now, expect, interruption, origin, controlBinding)
 		if result == "confirmed" && ruleBinding != "" && ev.RuleBinding != ruleBinding {
 			return "incident_rule_mismatch_or_unavailable"
 		}
@@ -427,53 +435,44 @@ func verifiedWAFAssets(state string) bool {
 	return state == "verified" || state == "no_external_assets"
 }
 
-func wafVerificationRouteBinding(cfg *config.Config, routeID string, versions *versionid.Context) string {
-	si, li, unique := proposalRouteIndex(cfg, routeID)
-	if !unique {
-		return ""
-	}
-	srv := cfg.Servers[si]
-	if srv.Locations[li].Withdrawn {
-		return ""
-	}
-	return waf.VerificationRouteBinding(versions, srv, srv.Locations[li])
+type wafVerificationRouteScope struct {
+	scope, listen string
+	server        *config.ServerConfig
+	location      *config.LocationConfig
+	policy        *WAFPolicySummary
+	unprotected   bool
 }
 
-func wafVerificationPolicy(live server.LiveSnapshot, installed *WAFEffectivePolicy, routeID string) (string, string, *WAFPolicySummary) {
-	si, li, unique := proposalRouteIndex(live.EffectiveConfig, routeID)
-	if !unique {
-		return "", "", nil
+func (r wafVerificationRouteScope) binding(versions *versionid.Context) string {
+	if r.location == nil {
+		return ""
 	}
-	srv := live.EffectiveConfig.Servers[si]
-	if srv.Locations[li].Withdrawn {
-		return "", "", nil
+	return waf.VerificationRouteBinding(versions, *r.server, *r.location)
+}
+
+func wafVerificationScope(cfg *config.Config, installed *WAFEffectivePolicy, routeID string) wafVerificationRouteScope {
+	position, ok := installed.routeIDs[routeID]
+	if !ok || cfg == nil || position[0] < 0 || position[0] >= len(cfg.Servers) {
+		return wafVerificationRouteScope{}
 	}
-	if srv.Locations[li].WAF == nil {
-		return "global", srv.Listen, installed.Global
+	srv := &cfg.Servers[position[0]]
+	if position[1] < 0 || position[1] >= len(srv.Locations) {
+		return wafVerificationRouteScope{}
 	}
-	var match *WAFRouteOverride
-	for i := range installed.Overrides {
-		ov := &installed.Overrides[i]
-		if ov.RouteID == routeID && ov.Listen == srv.Listen {
-			if match != nil {
-				return "override", srv.Listen, nil
-			}
-			match = ov
+	loc := &srv.Locations[position[1]]
+	if loc.Withdrawn || loc.RouteID == nil || *loc.RouteID != routeID {
+		return wafVerificationRouteScope{}
+	}
+	out := wafVerificationRouteScope{scope: "global", listen: srv.Listen, server: srv, location: loc}
+	if loc.WAF == nil {
+		out.policy, out.unprotected = installed.Global, !cfg.WAF.Enabled
+	} else {
+		out.scope, out.unprotected = "override", !loc.WAF.Enabled
+		if ov := installed.overrideIDs[routeID]; ov != nil && ov.Listen == srv.Listen && ov.Enabled {
+			out.policy = ov.Policy
 		}
 	}
-	if match != nil && match.Enabled {
-		return "override", srv.Listen, match.Policy
-	}
-	return "override", srv.Listen, nil
-}
-
-func wafVerificationUnprotected(cfg *config.Config, routeID string) bool {
-	si, li, ok := proposalRouteIndex(cfg, routeID)
-	if !ok {
-		return false
-	}
-	loc := cfg.Servers[si].Locations[li]
-	return !loc.Withdrawn && (loc.WAF != nil && !loc.WAF.Enabled || loc.WAF == nil && !cfg.WAF.Enabled)
+	return out
 }
 
 func checkWAFVerificationExchange(ev waf.VerificationExchange, id, route, scope, listen string, policy *WAFPolicySummary,
@@ -543,13 +542,11 @@ const maxWAFVerificationPoolMembers = 64
 
 // A named static pool is the logical origin. Require its native identity and
 // the concrete responding member, not merely that some request got a response.
-func wafVerificationOrigin(cfg *config.Config, routeID string, versions *versionid.Context) wafVerificationOriginBinding {
-	si, li, ok := proposalRouteIndex(cfg, routeID)
-	if !ok || versions == nil {
+func wafVerificationOriginForLocation(cfg *config.Config, loc *config.LocationConfig, versions *versionid.Context) wafVerificationOriginBinding {
+	if loc == nil || versions == nil {
 		return wafVerificationOriginBinding{}
 	}
-	loc := cfg.Servers[si].Locations[li]
-	action, err := router.ActionOf(loc)
+	action, err := router.ActionOf(*loc)
 	if err != nil || action != router.ActionProxy || loc.GRPC || loc.Withdrawn {
 		return wafVerificationOriginBinding{}
 	}

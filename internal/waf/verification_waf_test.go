@@ -106,6 +106,7 @@ func TestWAFVerificationEmbeddedCRSAnomalyDecision(t *testing.T) {
 	cfg := config.WAFConfig{Enabled: true, Mode: "block", CRSEnabled: true, InlineRules: `
 			SecRule REQUEST_HEADERS:X-Fixture "@streq apricot" "id:100101,phase:1,pass,log,setvar:'tx.inbound_anomaly_score_pl1=+5'"
 			SecRule REQUEST_HEADERS:X-Fixture "@streq nectarine" "id:100102,phase:1,pass,log,setvar:'tx.inbound_anomaly_score_pl1=+5'"
+			SecRule REQUEST_HEADERS:X-Orchard|REQUEST_HEADERS:X-Basket "@beginsWith fruit-" "id:100103,phase:1,pass,log,setvar:'tx.inbound_anomaly_score_pl1=+5'"
 			`}
 	applyTestDefaults(&cfg)
 	fw, err := New(t.Context(), cfg, Options{Versions: versions})
@@ -113,20 +114,26 @@ func TestWAFVerificationEmbeddedCRSAnomalyDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = fw.Close() })
-	evaluate := func(marker string) VerificationExchange {
+	evaluate := func(field, marker string) VerificationExchange {
 		t.Helper()
 		var proof VerificationExchange
 		outcome, status, reached, matched := runFixture(fw, WAFFixtureCase{
-			Method: "GET", Host: "fixture.example.test", Path: "/fruit", Headers: map[string]string{"X-Fixture": marker},
+			Method: "GET", Host: "fixture.example.test", Path: "/fruit", Headers: map[string]string{field: marker},
 		}, &proof)
 		if outcome != OutcomeInterruptedRequest || status != 403 || reached || proof.RuleBinding == "" {
 			t.Fatalf("fixture was not bound to a real CRS interruption: status=%d reached=%t rules=%v proof=%+v", status, reached, matched, proof)
 		}
 		return proof
 	}
-	apricot, repeated, nectarine := evaluate("apricot"), evaluate("apricot"), evaluate("nectarine")
+	apricot, repeated, nectarine := evaluate("X-Fixture", "apricot"), evaluate("X-Fixture", "apricot"), evaluate("X-Fixture", "nectarine")
 	if apricot.RuleBinding != repeated.RuleBinding || apricot.RuleBinding == nectarine.RuleBinding {
 		t.Fatal("same CRS finalizer and score must not conflate different matched scoring rules")
+	}
+	orchard := evaluate("X-Orchard", "fruit-apricot")
+	anotherFruit := evaluate("X-Orchard", "fruit-nectarine")
+	basket := evaluate("X-Basket", "fruit-apricot")
+	if orchard.RuleBinding != anotherFruit.RuleBinding || orchard.RuleBinding == basket.RuleBinding {
+		t.Fatal("same rule and score must bind the matched field, not its value")
 	}
 }
 

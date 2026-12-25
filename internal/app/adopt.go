@@ -221,6 +221,9 @@ func (c *ConfigApplyCoordinator) AdoptExternal(reqCtx admin.ApplyRequestContext,
 
 	c.applyMu.Lock()
 	defer c.applyMu.Unlock()
+	if c.startupReconciling {
+		return ApplyResult{Mode: mode, Message: startupReconciliationPending}, nil
+	}
 
 	// A hot apply releases applyMu once its candidate is persisted and its
 	// reload is enqueued, relying on inFlightState — not applyMu — to refuse

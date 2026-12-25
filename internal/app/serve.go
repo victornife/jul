@@ -758,6 +758,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 			PlannedRestart:           sharedStore,
 			Authority:                authority,
 			ManagedBaseline:          managedBaseline,
+			startupReconciling:       true,
 		}
 		// Drain the drift-assessment requests scheduled by the watcher/SIGHUP
 		// consumers now that the coordinator exists to service them.
@@ -825,6 +826,9 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 					log.Info("file-owned startup closed a leftover managed-baseline epoch", "config", configPath)
 				}
 			}
+			coordinator.applyMu.Lock()
+			coordinator.startupReconciling = false
+			coordinator.applyMu.Unlock()
 		}
 
 		coordinator.RefreshState = func() error {

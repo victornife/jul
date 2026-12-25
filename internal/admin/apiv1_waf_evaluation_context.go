@@ -18,7 +18,8 @@ func (s *Server) handleV1WAFEvaluationContext(w http.ResponseWriter, r *http.Req
 	if !requireExternalMethod(w, r, http.MethodPost) {
 		return
 	}
-	for _, p := range []rbac.Permission{rbac.StatusRead, rbac.ObservabilityRead, rbac.ConfigWrite} {
+	permissions := []rbac.Permission{rbac.StatusRead, rbac.ObservabilityRead, rbac.ConfigWrite}
+	for _, p := range permissions {
 		if !callerHas(r, p) {
 			writeAPIError(w, r, adminapi.New(adminapi.CodeForbidden).WithDetails(adminapi.Details{RequiredPermission: string(p)}))
 			return
@@ -46,6 +47,13 @@ func (s *Server) handleV1WAFEvaluationContext(w http.ResponseWriter, r *http.Req
 		return
 	}
 	auth := s.requestAdminSnapshot(r)
+	authorized := func() bool {
+		return s.currentAuth() == auth && currentObservationCredential(r, auth, permissions...) && s.currentAuth() == auth
+	}
+	if !authorized() {
+		writeAPIError(w, r, adminapi.New(adminapi.CodeForbidden))
+		return
+	}
 	start := s.liveSnapshot()
 	authority := s.currentAuthority()
 	ctx, cancel := context.WithTimeout(r.Context(), diagnoseBudget)
@@ -72,9 +80,13 @@ func (s *Server) handleV1WAFEvaluationContext(w http.ResponseWriter, r *http.Req
 		defer release()
 	}
 	end := s.liveSnapshot()
+	if !authorized() {
+		writeAPIError(w, r, adminapi.New(adminapi.CodeForbidden))
+		return
+	}
 	if ev.WAF == nil || ev.WAF.EventID != req.EventID || ev.WAF.PolicyDigest != req.PolicyDigest ||
 		ev.WAF.EvaluationScope == "" || ev.WAF.Historical || timeErr != nil ||
-		at.After(now) || !expires.After(now) || s.currentAuth() != auth || s.diagnosisTarget(end) != req.Target ||
+		at.After(now) || !expires.After(now) || s.diagnosisTarget(end) != req.Target ||
 		start.ActivationID != end.ActivationID || s.currentAuthority() != authority {
 		writeAPIError(w, r, proposalStale("The event lacks a current evaluation scope or its evidence changed."))
 		return
@@ -89,16 +101,16 @@ func (s *Server) handleV1WAFEvaluationContext(w http.ResponseWriter, r *http.Req
 		len(policy.RouteID) <= 128 && end.RawConfig != nil &&
 		end.ActivationID != 0 && !end.PublishedAt.IsZero() && !at.Before(end.PublishedAt) && s.deps.WAFDiagnosisPolicy != nil {
 		installed := s.deps.WAFDiagnosisPolicy()
-		if installed != nil && installed.Generation == end.Generation && len(installed.Overrides) <= maxDiagnosisWAFOverrides {
-			scope, listen, summary := wafVerificationPolicy(end, installed, policy.RouteID)
-			routeBinding := wafVerificationRouteBinding(end.EffectiveConfig, policy.RouteID, s.deps.EffectiveVersions)
-			if (scope == "global") == (out.Scope == "global") && summary != nil &&
-				listen == policy.Listen && summary.PolicyDigest == policy.PolicyDigest && summary.AssetSet != "" && routeBinding != "" {
+		if installed != nil && installed.Generation == end.Generation {
+			route := wafVerificationScope(end.EffectiveConfig, installed, policy.RouteID)
+			routeBinding := route.binding(s.deps.EffectiveVersions)
+			if (route.scope == "global") == (out.Scope == "global") && route.policy != nil &&
+				route.listen == policy.Listen && route.policy.PolicyDigest == policy.PolicyDigest && route.policy.AssetSet != "" && routeBinding != "" {
 				out.Before = &adminapi.WAFVerificationBefore{
 					Activation: end.ActivationID, Authority: authority.Mode,
 					RouteID: policy.RouteID, Listen: policy.Listen, RawVersion: s.deps.EffectiveVersions.Config(end.RawConfig),
 					RouteBinding: routeBinding, RuleBinding: policy.RuleBinding,
-					ExternalDigest: summary.ExternalDigest, AssetState: summary.AssetState, AssetSet: summary.AssetSet,
+					ExternalDigest: route.policy.ExternalDigest, AssetState: route.policy.AssetState, AssetSet: route.policy.AssetSet,
 					Outcome: policy.Outcome, Status: policy.ClientStatus,
 				}
 			}
@@ -118,8 +130,12 @@ func (s *Server) handleV1WAFEvaluationContext(w http.ResponseWriter, r *http.Req
 		}
 		out.BeforeBinding = s.deps.EffectiveVersions.Digest(adminapi.WAFBeforeBindingDomain, expected)
 	}
-	if ctx.Err() != nil || s.currentAuth() != auth || s.diagnosisTarget(s.liveSnapshot()) != req.Target {
-		writeAPIError(w, r, proposalStale("The target or authorization changed before exporting."))
+	if ctx.Err() != nil || s.diagnosisTarget(s.liveSnapshot()) != req.Target {
+		writeAPIError(w, r, proposalStale("The target changed before exporting."))
+		return
+	}
+	if !authorized() {
+		writeAPIError(w, r, adminapi.New(adminapi.CodeForbidden))
 		return
 	}
 	writeAPIJSON(w, http.StatusOK, out)

@@ -181,7 +181,7 @@ func verificationRequestVariable(v variables.RuleVariable) bool {
 
 // The embedded CRS finalizer alone is shared by unrelated interruptions.
 // Bind the bounded native path to it, including the score it actually matched
-// and the ordered request-rule matches (not any request values).
+// and the ordered request-rule matches, including field keys but not values.
 func verificationCRSBinding(versions *versionid.Context, policy string, finalizer types.MatchedRule, matched []types.MatchedRule) string {
 	var score int
 	seenScore, requestMatch := false, false
@@ -208,6 +208,7 @@ func verificationCRSBinding(versions *versionid.Context, policy string, finalize
 	var path strings.Builder
 	path.WriteString(policy)
 	fmt.Fprintf(&path, ":%d", score)
+	fieldKeyBudget := 16 << 10
 	for i, m := range matched {
 		if m == nil || m.Rule() == nil || len(m.MatchedDatas()) > 64 {
 			return ""
@@ -221,14 +222,19 @@ func verificationCRSBinding(versions *versionid.Context, policy string, finalize
 			if md == nil {
 				return ""
 			}
-			fmt.Fprintf(&path, "/%d/%d", md.Variable(), md.ChainLevel())
+			key := md.Key()
+			if len(key) > 4096 || len(key) > fieldKeyBudget {
+				return ""
+			}
+			fieldKeyBudget -= len(key)
+			fmt.Fprintf(&path, "/%d/%d/%q", md.Variable(), md.ChainLevel(), key)
 			requestMatch = requestMatch || verificationRequestVariable(md.Variable())
 		}
 		if rule.ID() == finalizer.Rule().ID() {
 			if i != len(matched)-1 || !requestMatch {
 				return ""
 			}
-			return versions.Digest("waf-verification-crs-interruption-v1", []byte(path.String()))
+			return versions.Digest("waf-verification-crs-interruption-v2", []byte(path.String()))
 		}
 	}
 	return ""

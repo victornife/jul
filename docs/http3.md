@@ -164,6 +164,8 @@ the aggregate protocol samples.
   restart if it loaded the exact staged file. In managed mode, a degraded
   boot serving the staged configuration blocks replacements of that stage,
   so the authorized native discard can still restore the verified backup.
+  If a managed write is refused while startup reconciliation is in progress,
+  retry once startup completes.
   Discard restores disk only; restart Jul to activate the restored config.
 
 From the affected network, independently request a known benign endpoint
