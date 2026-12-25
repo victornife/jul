@@ -556,6 +556,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	// candidate.
 	deps.WAFEffective = f.WAFEffective
 	deps.WAFDiagnosisPolicy = f.WAFDiagnosisPolicy
+	deps.WAFVerificationAssets = f.wafVerificationAssets
 	if f.wafVerification != nil {
 		deps.WAFVerification = f.wafVerification.Lookup
 	}

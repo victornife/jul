@@ -57,9 +57,10 @@ func (r *sourceRecorder) record(name, resolved string, data []byte) {
 	}
 	if _, seen := r.names[name]; !seen {
 		r.assets = append(r.assets, ExternalAssetRecord{
-			Path:      name,
-			SizeBytes: int64(len(data)),
-			SHA256:    hexSum,
+			Path:         name,
+			SizeBytes:    int64(len(data)),
+			SHA256:       hexSum,
+			ResolvedPath: resolved,
 		})
 	}
 	r.names[name] = struct{}{}

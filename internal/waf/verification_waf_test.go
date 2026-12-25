@@ -8,6 +8,7 @@ package waf
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,11 +38,11 @@ func TestWAFVerificationDoesNotBindAmbiguousNativeRuleMetadata(t *testing.T) {
 		t.Fatal("missing native fixture denial")
 	}
 	matches := tx.MatchedRules()
-	if verificationRuleBinding(versions, fw.Info().PolicyDigest, denial, types.PhaseRequestHeaders, matches) == "" {
+	if verificationRuleBinding(versions, fw.Info().PolicyDigest, false, denial, types.PhaseRequestHeaders, matches) == "" {
 		t.Fatal("the native rule did not establish a fixture identity")
 	}
 	duplicate := append(append([]types.MatchedRule(nil), matches...), matches...)
-	if verificationRuleBinding(versions, fw.Info().PolicyDigest, denial, types.PhaseRequestHeaders, duplicate) != "" {
+	if verificationRuleBinding(versions, fw.Info().PolicyDigest, false, denial, types.PhaseRequestHeaders, duplicate) != "" {
 		t.Fatal("ambiguous native rule evidence established a fixture identity")
 	}
 }
@@ -60,6 +61,10 @@ func TestWAFVerificationNativeDecisionAndEnforcement(t *testing.T) {
 		{name: "aggregate decision has no direct match", mode: "block", rules: `
 SecRule REQUEST_HEADERS:X-Fixture "@streq test-marker" "id:100104,phase:1,pass,setvar:tx.fixture_score=1"
 SecRule TX:fixture_score "@eq 1" "id:100105,phase:1,deny,status:403"
+`, enforcement: "enforced", decision: "policy_interruption", status: 403},
+		{name: "local rule cannot impersonate embedded CRS", mode: "block", rules: `
+SecRule REQUEST_HEADERS:X-Fixture "@streq test-marker" "id:100104,phase:1,pass,setvar:tx.blocking_inbound_anomaly_score=5"
+SecRule TX:blocking_inbound_anomaly_score "@ge 5" "id:949110,phase:2,deny,status:403"
 `, enforcement: "enforced", decision: "policy_interruption", status: 403},
 		{name: "observe not enforce", mode: "detect", rules: protection, enforcement: "detect", status: 200},
 		{name: "size guard", mode: "block", rules: "SecRequestBodyLimitAction Reject", limit: 16,
@@ -91,6 +96,115 @@ SecRule TX:fixture_score "@eq 1" "id:100105,phase:1,deny,status:403"
 				observed.Decision != tc.decision || (observed.RuleBinding != "") != tc.bound {
 				t.Fatalf("status=%d lookup=%s observed=%+v; want status=%d enforcement=%s decision=%s",
 					rr.Code, state, observed, tc.status, tc.enforcement, tc.decision)
+			}
+		})
+	}
+}
+
+func TestWAFVerificationEmbeddedCRSAnomalyDecision(t *testing.T) {
+	versions := versionid.Process()
+	cfg := config.WAFConfig{Enabled: true, Mode: "block", CRSEnabled: true, InlineRules: `
+			SecRule REQUEST_HEADERS:X-Fixture "@streq apricot" "id:100101,phase:1,pass,log,setvar:'tx.inbound_anomaly_score_pl1=+5'"
+			SecRule REQUEST_HEADERS:X-Fixture "@streq nectarine" "id:100102,phase:1,pass,log,setvar:'tx.inbound_anomaly_score_pl1=+5'"
+			`}
+	applyTestDefaults(&cfg)
+	fw, err := New(t.Context(), cfg, Options{Versions: versions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fw.Close() })
+	evaluate := func(marker string) VerificationExchange {
+		t.Helper()
+		var proof VerificationExchange
+		outcome, status, reached, matched := runFixture(fw, WAFFixtureCase{
+			Method: "GET", Host: "fixture.example.test", Path: "/fruit", Headers: map[string]string{"X-Fixture": marker},
+		}, &proof)
+		if outcome != OutcomeInterruptedRequest || status != 403 || reached || proof.RuleBinding == "" {
+			t.Fatalf("fixture was not bound to a real CRS interruption: status=%d reached=%t rules=%v proof=%+v", status, reached, matched, proof)
+		}
+		return proof
+	}
+	apricot, repeated, nectarine := evaluate("apricot"), evaluate("apricot"), evaluate("nectarine")
+	if apricot.RuleBinding != repeated.RuleBinding || apricot.RuleBinding == nectarine.RuleBinding {
+		t.Fatal("same CRS finalizer and score must not conflate different matched scoring rules")
+	}
+}
+
+func TestWAFVerificationBodyControlRequiresCompleteInspectedBytes(t *testing.T) {
+	const first, second = "fruit=apricot", "fruit=applesx"
+	cfg := config.WAFConfig{Enabled: true, Mode: "block", RequestBodyLimit: 32, InlineRules: `
+			SecRequestBodyLimitAction ProcessPartial
+			SecRule ARGS_POST:fruit "@streq apricot" "id:100101,phase:2,deny,status:403"
+			`}
+	applyTestDefaults(&cfg)
+	var store VerificationStore
+	fw, err := New(t.Context(), cfg, Options{Versions: versionid.Process(), Verification: &store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fw.Close() })
+	mw := fw.RouteMiddleware(RouteAttribution{RouteID: "body"}, func() uint64 { return 1 })(newOKHandler())
+	fixture := WAFFixtureCase{
+		Method: "POST", Host: "fixture.example.test", Path: "/fruit", Body: first,
+		Headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+	}
+	var review VerificationExchange
+	runFixture(fw, fixture, &review)
+	if review.ControlBinding == "" || review.RuleBinding == "" {
+		t.Fatalf("fixture did not prove the body match: %+v", review)
+	}
+	t.Run("wire request", func(t *testing.T) {
+		server := httptest.NewServer(mw)
+		defer server.Close()
+		client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+		defer client.CloseIdleConnections()
+		req, err := http.NewRequestWithContext(t.Context(), fixture.Method, server.URL+fixture.Path, strings.NewReader(fixture.Body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = fixture.Host
+		req.Header.Set("User-Agent", "")
+		req.Header.Set("Content-Type", fixture.Headers["Content-Type"])
+		req.Header.Set(HeaderWAFObservation, "1")
+		rsp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rsp.Body.Close()
+		got, state := store.Lookup(rsp.Header.Get(HeaderWAFObservation), time.Now())
+		if rsp.StatusCode != 403 || state != "observed" || got.ControlBinding != review.ControlBinding {
+			t.Fatalf("wire status=%d state=%s proof=%+v", rsp.StatusCode, state, got)
+		}
+	})
+	for _, tc := range []struct {
+		name, body string
+		length     int
+		chunked    bool
+		bound      bool
+		status     int
+	}{
+		{name: "exact", body: first, length: len(first), bound: true, status: 403},
+		{name: "different bytes", body: second, length: len(first), bound: true, status: 200},
+		{name: "chunked", body: first, length: -1, chunked: true, status: 403},
+		{name: "incomplete", body: first, length: len(first) + 1, status: 403},
+		{name: "partial", body: first + strings.Repeat("a", 32), length: len(first) + 32, status: 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(fixture.Method, "http://"+fixture.Host+fixture.Path, strings.NewReader(tc.body))
+			req.ContentLength = int64(tc.length)
+			req.Header.Set("Content-Type", fixture.Headers["Content-Type"])
+			if tc.chunked {
+				req.TransferEncoding = []string{"chunked"}
+			} else {
+				req.Header.Set("Content-Length", strconv.Itoa(tc.length))
+			}
+			req.Header.Set(HeaderWAFObservation, "1")
+			rec := httptest.NewRecorder()
+			mw.ServeHTTP(rec, req)
+			got, state := store.Lookup(rec.Header().Get(HeaderWAFObservation), time.Now())
+			if state != "observed" || got.Status != tc.status || (got.ControlBinding != "") != tc.bound ||
+				(got.ControlBinding == review.ControlBinding) != (tc.name == "exact") {
+				t.Fatalf("state=%s proof=%+v", state, got)
 			}
 		})
 	}

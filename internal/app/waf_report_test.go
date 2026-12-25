@@ -6,15 +6,70 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"jul/internal/admin"
 	"jul/internal/config"
+	"jul/internal/diagnose"
 	"jul/internal/versionid"
 	"jul/internal/waf"
 )
+
+func TestWAFVerificationPublicationRetainsProofForLargeRouteSet(t *testing.T) {
+	const generation = 3
+	srv := config.ServerConfig{Listen: ":8080"}
+	for i := range 65 {
+		name := "protected-" + strconv.Itoa(i)
+		srv.Locations = append(srv.Locations, config.LocationConfig{
+			RouteID: &name, Match: config.MatchConfig{Type: "exact", Path: "/" + name},
+		})
+	}
+	cfg := &config.Config{WAF: config.WAFConfig{Enabled: true}, Servers: []config.ServerConfig{srv}}
+	r := newWAFReport(cfg)
+	for _, loc := range srv.Locations {
+		r.protected(srv, loc, waf.PolicyInfo{Mode: "block", PolicyDigest: "compiled"})
+	}
+	p := r.finish(time.Now())
+	p.Generation = generation
+	f := &HandlerFactory{Versions: versionid.Process(), liveWAF: p}
+	got := f.wafVerificationPublication(generation, cfg)
+	if got == nil || len(got.Routes) != len(srv.Locations) ||
+		got.Routes["protected-0"].Binding == "" || got.Routes["protected-64"].Binding == "" {
+		t.Fatalf("protected routes lost exact predecessor proof: %+v", got)
+	}
+}
+
+func TestWAFVerificationAssetReadBudgetAndGeneration(t *testing.T) {
+	const generation = 3
+	f := &HandlerFactory{
+		liveWAF: &admin.WAFEffectivePolicy{Generation: generation},
+		// These nonexistent paths should never be opened by these checks.
+		liveWAFAssetGen: generation,
+		liveGlobalAssets: []waf.ExternalAssetRecord{
+			{Path: "not-read.conf", ResolvedPath: "/not-read.conf", SizeBytes: 1},
+			{Path: "not-read-either.conf", ResolvedPath: "/not-read-either.conf", SizeBytes: diagnose.MaxBytes - 2},
+		},
+	}
+	for _, tc := range []struct {
+		name, want           string
+		generation           uint64
+		maxRecords, maxBytes int
+	}{
+		{"record budget", "asset_check_budget_exceeded", generation, 1, diagnose.MaxBytes},
+		{"byte budget includes growth checks", "asset_check_budget_exceeded", generation, 2, diagnose.MaxBytes},
+		{"wrong generation", "asset_check_unavailable", generation - 1, 2, diagnose.MaxBytes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, records, bytes := f.wafVerificationAssets(t.Context(), tc.generation, "global", "", tc.maxRecords, tc.maxBytes)
+			if got != tc.want || records != 0 || bytes != 0 {
+				t.Fatalf("got %s (%d records, %d bytes), want %s without file reads", got, records, bytes, tc.want)
+			}
+		})
+	}
+}
 
 func TestWAFVerificationPublicationRequiresNativeRouteProtection(t *testing.T) {
 	const generation = 3

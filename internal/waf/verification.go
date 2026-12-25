@@ -14,22 +14,25 @@ import (
 
 	"jul/internal/config"
 	"jul/internal/middleware"
+	"jul/internal/respwriter"
 	"jul/internal/versionid"
 )
 
 const (
 	HeaderWAFObservation     = "X-Jul-Waf-Observation"
 	VerificationOriginDomain = "waf-verification-origin-v1"
+	VerificationUnprotected  = "unprotected"
 	MaxVerificationExchanges = 64
 	VerificationExchangeTTL  = 2 * time.Minute
-	MaxVerificationRoutes    = 64
 	MaxVerificationRouteID   = 128
 	MaxVerificationListen    = 261
+	maxVerificationBody      = 64 << 10
 )
 
 // InstalledVerification is immutable and retained for only the current and
-// immediately previous native activations. Route keys and asset paths are not
-// returned by the verification endpoint.
+// immediately previous native activations, with one fixed-size proof per
+// configured protected route. Route keys and asset paths are not returned by
+// the verification endpoint.
 type InstalledVerification struct {
 	Generation uint64
 	Routes     map[string]VerificationRoute
@@ -60,7 +63,7 @@ func VerificationRouteBinding(versions *versionid.Context, srv config.ServerConf
 // exchange. It contains no request or response content or client identifier.
 type VerificationExchange struct {
 	ID, RouteID, Listen, Scope, Mode, PolicyDigest, ExternalDigest, Outcome string
-	ResponderBinding                                                        string
+	ResponderBinding, PoolBinding                                           string
 	ControlBinding, RuleBinding, Enforcement, Decision                      string
 	Time                                                                    time.Time
 	Generation                                                              uint64
@@ -68,13 +71,18 @@ type VerificationExchange struct {
 	EnteredHandler, UpstreamResponse, PartialOrHijacked, Incomplete         bool
 }
 
-// verificationControl binds the complete supported synthetic request
-// projection, before Coraza or an inner handler can change it. Neither values
-// nor an unkeyed digest survive. We do not compare peer identity, generated Jul
-// correlation headers, or bodies; ambiguous/over-budget inputs have no binding.
 func verificationControl(r *http.Request, versions *versionid.Context) string {
-	if r.URL == nil || r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.Body != nil && r.Body != http.NoBody ||
-		len(r.Header) > 32 || versions == nil {
+	if r.ContentLength != 0 || r.Body != nil && r.Body != http.NoBody {
+		return ""
+	}
+	return verificationControlHead(r, versions)
+}
+
+// Bind the supported synthetic request projection before inner handlers can
+// change it. A body-bearing control additionally requires a complete body read.
+func verificationControlHead(r *http.Request, versions *versionid.Context) string {
+	if r.URL == nil || r.ContentLength < 0 || r.ContentLength > maxVerificationBody ||
+		len(r.TransferEncoding) != 0 || len(r.Trailer) != 0 || len(r.Header) > 32 || versions == nil {
 		return ""
 	}
 	var headers [][2]string
@@ -118,6 +126,96 @@ func verificationControl(r *http.Request, versions *versionid.Context) string {
 		last = field[0]
 	}
 	return versions.Digest("waf-reviewed-control-v1", buf)
+}
+
+func verificationResponder(r *http.Request, versions *versionid.Context) (responder, pool string, status int) {
+	backend, name, scheme, status := middleware.ObservedHTTPUpstreamResponse(r.Context())
+	if backend != "" && versions != nil {
+		responder = versions.Digest(VerificationOriginDomain, []byte(backend))
+		pool = VerificationPoolBinding(versions, name, scheme)
+	}
+	return responder, pool, status
+}
+
+// VerificationPoolBinding identifies the configured logical HTTP upstream.
+func VerificationPoolBinding(versions *versionid.Context, name, scheme string) string {
+	if versions == nil || name == "" || scheme == "" {
+		return ""
+	}
+	return versions.Digest("waf-verification-pool-v1", []byte(scheme+"\x00"+name))
+}
+
+// UnprotectedVerificationMiddleware observes ordinary origin responses where
+// the installed route intentionally has no policy. These are sibling-only
+// evidence, never an enforced control or a policy decision.
+func UnprotectedVerificationMiddleware(store *VerificationStore, versions *versionid.Context, route RouteAttribution, generation func() uint64) middleware.Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			values := r.Header.Values(HeaderWAFObservation)
+			if len(values) == 0 {
+				next.ServeHTTP(w, r)
+				return
+			}
+			r.Header.Del(HeaderWAFObservation)
+			if len(values) != 1 || values[0] != "1" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			start, gen := time.Now().UTC(), generation()
+			id := "wob_" + strings.TrimPrefix((*InvestigationStore)(nil).NewEventID(), "wev_")
+			r = middleware.EnableUpstreamResponseObservation(r)
+			r.Header.Del(HeaderWAFEvent)
+			rec := &verificationResponse{Recorder: middleware.NewRecorder(w), id: id}
+			next.ServeHTTP(respwriter.Wrap(rec, w), r)
+			rec.stamp(true)
+			responder, pool, status := verificationResponder(r, versions)
+			store.Record(VerificationExchange{
+				ID: id, Time: start, Generation: gen, RouteID: route.RouteID, Listen: route.Listen, Scope: route.Scope,
+				Mode: VerificationUnprotected, Enforcement: VerificationUnprotected, Outcome: OutcomeClean,
+				EnteredHandler: true, Status: rec.Status(), OriginStatus: status, ResponderBinding: responder,
+				PoolBinding: pool, UpstreamResponse: responder != "", PartialOrHijacked: rec.Hijacked() || rec.failed || r.Context().Err() != nil,
+			})
+		})
+	}
+}
+
+type verificationResponse struct {
+	*middleware.Recorder
+	id                string
+	committed, failed bool
+}
+
+func (r *verificationResponse) stamp(final bool) {
+	if !r.committed {
+		r.Header().Del(HeaderWAFEvent)
+		if final {
+			r.Header().Set(HeaderWAFObservation, r.id)
+		} else {
+			r.Header().Del(HeaderWAFObservation)
+		}
+		r.committed = final
+	}
+}
+
+func (r *verificationResponse) WriteHeader(status int) {
+	r.stamp(status == http.StatusSwitchingProtocols || status >= 200)
+	r.Recorder.WriteHeader(status)
+}
+
+func (r *verificationResponse) Write(p []byte) (int, error) {
+	r.stamp(true)
+	n, err := r.Recorder.Write(p)
+	r.failed = r.failed || err != nil || n != len(p)
+	return n, err
+}
+
+func (r *verificationResponse) Flush() { _ = r.FlushError() }
+
+func (r *verificationResponse) FlushError() error {
+	r.stamp(true)
+	err := r.Recorder.FlushError()
+	r.failed = r.failed || err != nil
+	return err
 }
 
 // VerificationStore is separate from the incident ring: opt-in traffic cannot

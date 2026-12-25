@@ -7,18 +7,22 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"jul/internal/adminapi"
 	"jul/internal/config"
+	"jul/internal/diagnose"
 	"jul/internal/router"
 	"jul/internal/server"
 	"jul/internal/upstream"
 	"jul/internal/versionid"
 	"jul/internal/waf"
 )
+
+const wafVerificationExchangeReadBytes = waf.MaxVerificationExchanges * 768
 
 func validateWAFVerification(req adminapi.WAFVerificationRequest) string {
 	ids := make(map[string]bool, 3)
@@ -72,8 +76,8 @@ func (s *Server) readWAFVerification(ctx context.Context, r *http.Request, live 
 	d.Limitations = []string{
 		"Observations are per-boot and retained in a separate 64-exchange ring for up to two minutes. Missing evidence may have been evicted.",
 		"A bound proxy response identifies the configured logical origin, not physical DNS targets, response-body delivery or what happened outside Jul. Confirm at the origin separately.",
-		"This read does not send traffic, evaluate fixtures, read assets from disk, or publish configuration.",
-		"Control bindings compare bodyless method, authority, request target and bounded headers at WAF, not peer identity or generated correlation IDs. Sibling selection is the operator's independent control.",
+		"This read does not send traffic, evaluate fixtures, or publish configuration. Recovery rechecks only the restored policy's recorded assets within the diagnosis budget.",
+		"Control bindings compare method, HTTP version, authority, request target, bounded headers and supported complete bodies at WAF, not peer identity or generated correlation IDs. Sibling selection is the operator's independent control.",
 	}
 	d.NextCheck = adminapi.DiagnosisNextCheck{
 		Confirm: "Export the benign interruption context and run the native evaluator to produce a signed review.",
@@ -198,6 +202,19 @@ func (s *Server) readWAFVerification(ctx context.Context, r *http.Request, live 
 			return d
 		}
 		v.Assets = s.wafVerificationAssets(req, live, now)
+		if v.Assets == "verified" {
+			v.Assets = "asset_check_unavailable"
+			if s.deps.WAFVerificationAssets != nil && ctx.Err() == nil && authorized() {
+				// Leave room for the three independent observation lookups.
+				records := diagnose.MaxRecords - d.Provenance.RecordsRead - 3*waf.MaxVerificationExchanges
+				bytes := diagnose.MaxBytes - d.Provenance.BytesRead - 3*wafVerificationExchangeReadBytes
+				state, checked, readBytes := s.deps.WAFVerificationAssets(ctx, live.Generation, scope, before.RouteID, records, bytes)
+				v.Assets = state
+				d.Provenance.EvidenceReads++
+				d.Provenance.RecordsRead += checked
+				d.Provenance.BytesRead += readBytes
+			}
+		}
 		if !verifiedWAFAssets(v.Assets) {
 			d.NextCheck.Confirm = "Restore the original external assets and run native asset verification after publication."
 			d.NextCheck.Jul = append(d.NextCheck.Jul, adminapi.DiagnosisNativeCheck{CLI: "jul waf verify-assets --help", Permission: "local operator with the protected manifest and node version key", Purpose: "Produce fresh, redacted proof of the original assets."})
@@ -210,7 +227,7 @@ func (s *Server) readWAFVerification(ctx context.Context, r *http.Request, live 
 		v.Benign, v.Protection, v.Sibling = "unavailable", "unavailable", "unavailable"
 		return d
 	}
-	read := func(id, routeID string, expect int, interruption bool, controlBinding, ruleBinding string) string {
+	read := func(id, routeID string, expect int, interruption, sibling bool, controlBinding, ruleBinding string) string {
 		if id == "" {
 			return "missing"
 		}
@@ -219,13 +236,17 @@ func (s *Server) readWAFVerification(ctx context.Context, r *http.Request, live 
 		}
 		d.Provenance.EvidenceReads++
 		d.Provenance.RecordsRead += waf.MaxVerificationExchanges
-		d.Provenance.BytesRead += waf.MaxVerificationExchanges * 640
+		d.Provenance.BytesRead += wafVerificationExchangeReadBytes
 		ev, state := s.deps.WAFVerification(id, now)
 		if state != "observed" {
 			return state
 		}
 		evScope, evListen, evPolicy := wafVerificationPolicy(live, installed, routeID)
-		origin := ""
+		if sibling && evPolicy == nil && installed.RouteProtection["id:"+routeID] == waf.VerificationUnprotected &&
+			wafVerificationUnprotected(live.EffectiveConfig, routeID) {
+			evPolicy = &WAFPolicySummary{Mode: waf.VerificationUnprotected}
+		}
+		var origin wafVerificationOriginBinding
 		if !interruption {
 			origin = wafVerificationOrigin(live.EffectiveConfig, routeID, versions)
 		}
@@ -241,12 +262,12 @@ func (s *Server) readWAFVerification(ctx context.Context, r *http.Request, live 
 		expected = before.Status
 		recoveredRule = before.RuleBinding
 	}
-	v.Benign = read(req.BenignObservation, before.RouteID, expected, req.Recovery, review.BenignControl, recoveredRule)
-	v.Protection = read(req.ProtectionObservation, before.RouteID, 0, true, review.ProtectionControl, "")
+	v.Benign = read(req.BenignObservation, before.RouteID, expected, req.Recovery, false, review.BenignControl, recoveredRule)
+	v.Protection = read(req.ProtectionObservation, before.RouteID, 0, true, false, review.ProtectionControl, "")
 	if req.SiblingRouteID == "" || req.SiblingRouteID == before.RouteID {
 		v.Sibling = "distinct_route_required"
 	} else {
-		v.Sibling = read(req.SiblingObservation, req.SiblingRouteID, req.ExpectedSiblingStatus, false, "", "")
+		v.Sibling = read(req.SiblingObservation, req.SiblingRouteID, req.ExpectedSiblingStatus, false, true, "", "")
 	}
 	if s.currentAuthority() != authority {
 		d.WAFVerification = nil
@@ -424,6 +445,9 @@ func wafVerificationPolicy(live server.LiveSnapshot, installed *WAFEffectivePoli
 		return "", "", nil
 	}
 	srv := live.EffectiveConfig.Servers[si]
+	if srv.Locations[li].Withdrawn {
+		return "", "", nil
+	}
 	if srv.Locations[li].WAF == nil {
 		return "global", srv.Listen, installed.Global
 	}
@@ -443,9 +467,22 @@ func wafVerificationPolicy(live server.LiveSnapshot, installed *WAFEffectivePoli
 	return "override", srv.Listen, nil
 }
 
+func wafVerificationUnprotected(cfg *config.Config, routeID string) bool {
+	si, li, ok := proposalRouteIndex(cfg, routeID)
+	if !ok {
+		return false
+	}
+	loc := cfg.Servers[si].Locations[li]
+	return !loc.Withdrawn && (loc.WAF != nil && !loc.WAF.Enabled || loc.WAF == nil && !cfg.WAF.Enabled)
+}
+
 func checkWAFVerificationExchange(ev waf.VerificationExchange, id, route, scope, listen string, policy *WAFPolicySummary,
-	live server.LiveSnapshot, now time.Time, expected int, interruption bool, origin, controlBinding string,
+	live server.LiveSnapshot, now time.Time, expected int, interruption bool, origin wafVerificationOriginBinding, controlBinding string,
 ) string {
+	enforcement := "enforced"
+	if policy != nil && policy.Mode == waf.VerificationUnprotected && !interruption && controlBinding == "" {
+		enforcement = waf.VerificationUnprotected
+	}
 	switch {
 	case ev.ID != id || ev.Incomplete || ev.PartialOrHijacked || ev.Time.IsZero() || ev.Time.After(now):
 		return "incomplete"
@@ -459,7 +496,7 @@ func checkWAFVerificationExchange(ev waf.VerificationExchange, id, route, scope,
 		return "policy_mismatch"
 	case ev.Decision != "" && ev.Decision != "policy_interruption":
 		return ev.Decision
-	case ev.Enforcement != "enforced":
+	case ev.Enforcement != enforcement:
 		return "inspection_not_enforced"
 	}
 	if interruption {
@@ -474,10 +511,11 @@ func checkWAFVerificationExchange(ev waf.VerificationExchange, id, route, scope,
 		if !ev.EnteredHandler || !ev.UpstreamResponse {
 			return "upstream_response_missing"
 		}
-		if origin == "" {
+		if origin.direct == "" && origin.pool == "" {
 			return "origin_not_pinned"
 		}
-		if origin != ev.ResponderBinding {
+		if origin.direct != "" && origin.direct != ev.ResponderBinding ||
+			origin.pool != "" && (origin.pool != ev.PoolBinding || !slices.Contains(origin.members, ev.ResponderBinding)) {
 			return "wrong_origin"
 		}
 		if (ev.Outcome != waf.OutcomeClean && ev.Outcome != waf.OutcomeMatchedObserved) ||
@@ -496,27 +534,41 @@ func checkWAFVerificationExchange(ev waf.VerificationExchange, id, route, scope,
 	return "confirmed"
 }
 
-// The concrete proxy URL compiles to a pool of one. A named pool does not
-// identify which member the operator intended, so do not substitute a status
-// or a membership check for an exact origin.
-func wafVerificationOrigin(cfg *config.Config, routeID string, versions *versionid.Context) string {
+type wafVerificationOriginBinding struct {
+	direct, pool string
+	members      []string
+}
+
+const maxWAFVerificationPoolMembers = 64
+
+// A named static pool is the logical origin. Require its native identity and
+// the concrete responding member, not merely that some request got a response.
+func wafVerificationOrigin(cfg *config.Config, routeID string, versions *versionid.Context) wafVerificationOriginBinding {
 	si, li, ok := proposalRouteIndex(cfg, routeID)
-	if !ok {
-		return ""
+	if !ok || versions == nil {
+		return wafVerificationOriginBinding{}
 	}
 	loc := cfg.Servers[si].Locations[li]
 	action, err := router.ActionOf(loc)
-	if err != nil || action != router.ActionProxy || loc.GRPC {
-		return ""
+	if err != nil || action != router.ActionProxy || loc.GRPC || loc.Withdrawn {
+		return wafVerificationOriginBinding{}
 	}
 	target, err := url.Parse(loc.ProxyPass)
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
-		return ""
+		return wafVerificationOriginBinding{}
 	}
 	for _, pool := range cfg.Upstreams {
 		if pool.Name == target.Host {
-			return ""
+			if len(pool.Servers) == 0 || len(pool.Servers) > maxWAFVerificationPoolMembers ||
+				pool.Discovery != nil && pool.Discovery.Type != "" && pool.Discovery.Type != "static" {
+				return wafVerificationOriginBinding{}
+			}
+			binding := wafVerificationOriginBinding{pool: waf.VerificationPoolBinding(versions, pool.Name, target.Scheme)}
+			for _, member := range pool.Servers {
+				binding.members = append(binding.members, versions.Digest(waf.VerificationOriginDomain, []byte(upstream.ServerLabel(member.Address, target.Scheme))))
+			}
+			return binding
 		}
 	}
-	return versions.Digest(waf.VerificationOriginDomain, []byte(upstream.ServerLabel(target.Host, target.Scheme)))
+	return wafVerificationOriginBinding{direct: versions.Digest(waf.VerificationOriginDomain, []byte(upstream.ServerLabel(target.Host, target.Scheme)))}
 }

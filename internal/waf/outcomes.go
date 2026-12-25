@@ -8,8 +8,10 @@ package waf
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"net/http"
@@ -126,9 +128,9 @@ func requestVerificationDecision(tx types.Transaction, it *types.Interruption) s
 	return "policy_interruption"
 }
 
-func verificationRuleBinding(versions *versionid.Context, policy string, it *types.Interruption, phase types.RulePhase, matched []types.MatchedRule) string {
-	// Only attribute a unique, direct request-rule denial. Unconditional,
-	// chained and aggregate (e.g. anomaly-score) matches lack that evidence.
+func verificationRuleBinding(versions *versionid.Context, policy string, crsEnabled bool, it *types.Interruption, phase types.RulePhase, matched []types.MatchedRule) string {
+	// Require a unique direct rule denial or positive native evidence for one
+	// of the two supported embedded inbound CRS finalizers.
 	if versions == nil || policy == "" || it == nil || it.RuleID <= 0 || it.Action != "deny" || len(matched) > 64 {
 		return ""
 	}
@@ -145,6 +147,10 @@ func verificationRuleBinding(versions *versionid.Context, policy string, it *typ
 	if match == nil || !match.Disruptive() || match.Rule().Phase() != phase {
 		return ""
 	}
+	if crsEnabled && match.Rule().File() == "@owasp_crs/REQUEST-949-BLOCKING-EVALUATION.conf" &&
+		(it.RuleID == 949110 && phase == types.PhaseRequestBody || it.RuleID == 949111 && phase == types.PhaseRequestHeaders) {
+		return verificationCRSBinding(versions, policy, match, matched)
+	}
 	data := match.MatchedDatas()
 	if len(data) == 0 || len(data) > 64 {
 		return ""
@@ -153,17 +159,79 @@ func verificationRuleBinding(versions *versionid.Context, policy string, it *typ
 		if md == nil || md.ChainLevel() != 0 {
 			return ""
 		}
-		switch md.Variable() {
-		case variables.RequestHeaders, variables.RequestHeadersNames, variables.RequestURI, variables.RequestURIRaw,
-			variables.RequestFilename, variables.RequestMethod, variables.QueryString, variables.Args, variables.ArgsGet,
-			variables.ArgsPost, variables.ArgsNames, variables.ArgsGetNames, variables.ArgsPostNames, variables.RequestBody:
-		default:
+		if !verificationRequestVariable(md.Variable()) {
 			return ""
 		}
 	}
 	// The already-keyed exact compiled policy binds the rule definition; no
 	// raw rule text, file name, matched values or rule number is exposed here.
 	return versions.Digest("waf-verification-interruption-v1", []byte(policy+":"+strconv.Itoa(it.RuleID)+":"+strconv.Itoa(int(phase))))
+}
+
+func verificationRequestVariable(v variables.RuleVariable) bool {
+	switch v {
+	case variables.RequestHeaders, variables.RequestHeadersNames, variables.RequestURI, variables.RequestURIRaw,
+		variables.RequestFilename, variables.RequestMethod, variables.QueryString, variables.Args, variables.ArgsGet,
+		variables.ArgsPost, variables.ArgsNames, variables.ArgsGetNames, variables.ArgsPostNames, variables.RequestBody:
+		return true
+	default:
+		return false
+	}
+}
+
+// The embedded CRS finalizer alone is shared by unrelated interruptions.
+// Bind the bounded native path to it, including the score it actually matched
+// and the ordered request-rule matches (not any request values).
+func verificationCRSBinding(versions *versionid.Context, policy string, finalizer types.MatchedRule, matched []types.MatchedRule) string {
+	var score int
+	seenScore, requestMatch := false, false
+	for _, md := range finalizer.MatchedDatas() {
+		if md == nil || md.Variable() != variables.TX || md.ChainLevel() > 1 {
+			return ""
+		}
+		if md.ChainLevel() == 1 && strings.EqualFold(md.Key(), "early_blocking") {
+			continue
+		}
+		if seenScore || md.ChainLevel() != 0 || !strings.EqualFold(md.Key(), "blocking_inbound_anomaly_score") {
+			return ""
+		}
+		var err error
+		score, err = strconv.Atoi(md.Value())
+		if err != nil || score <= 0 {
+			return ""
+		}
+		seenScore = true
+	}
+	if !seenScore {
+		return ""
+	}
+	var path strings.Builder
+	path.WriteString(policy)
+	fmt.Fprintf(&path, ":%d", score)
+	for i, m := range matched {
+		if m == nil || m.Rule() == nil || len(m.MatchedDatas()) > 64 {
+			return ""
+		}
+		rule := m.Rule()
+		if rule.ID() <= 0 || len(rule.File()) > 4096 {
+			return ""
+		}
+		fmt.Fprintf(&path, ":%d/%d/%d/%q", rule.ID(), rule.Phase(), rule.Line(), rule.File())
+		for _, md := range m.MatchedDatas() {
+			if md == nil {
+				return ""
+			}
+			fmt.Fprintf(&path, "/%d/%d", md.Variable(), md.ChainLevel())
+			requestMatch = requestMatch || verificationRequestVariable(md.Variable())
+		}
+		if rule.ID() == finalizer.Rule().ID() {
+			if i != len(matched)-1 || !requestMatch {
+				return ""
+			}
+			return versions.Digest("waf-verification-crs-interruption-v1", []byte(path.String()))
+		}
+	}
+	return ""
 }
 
 func classifyRuleSource(id int, file string) string {
@@ -318,10 +386,13 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 	endLease := sync.OnceFunc(admitted)
 	defer endLease()
 
-	var observationID, controlBinding string
+	var observationID, controlBinding, controlHead string
 	if observe && f.opts.Verification != nil && route.RouteID != "" {
 		observationID = "wob_" + strings.TrimPrefix(f.opts.Investigation.NewEventID(), "wev_")
 		controlBinding = verificationControl(r, f.opts.Versions)
+		if r.ContentLength > 0 {
+			controlHead = verificationControlHead(r, f.opts.Versions)
+		}
 		w.Header().Set(HeaderWAFObservation, observationID)
 		r = middleware.EnableUpstreamResponseObservation(r)
 	}
@@ -340,7 +411,7 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 		decision = requestVerificationDecision(tx, it)
 		if decision == "policy_interruption" && enforcement == "enforced" &&
 			(observationID != "" || f.opts.Investigation != nil && f.opts.Investigation.Enabled()) {
-			ruleBinding = verificationRuleBinding(f.opts.Versions, f.info.PolicyDigest, it, phase, tx.MatchedRules())
+			ruleBinding = verificationRuleBinding(f.opts.Versions, f.info.PolicyDigest, f.info.CRSEnabled, it, phase, tx.MatchedRules())
 		}
 	}
 	if a.governed() && f.audit.writer.hasOutput() {
@@ -513,18 +584,14 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 				if genFn != nil {
 					generation = genFn()
 				}
-				var responderBinding string
-				responder, upstreamStatus := middleware.ObservedHTTPUpstreamResponse(r.Context())
-				if responder != "" {
-					responderBinding = f.opts.Versions.Digest(VerificationOriginDomain, []byte(responder))
-				}
+				responderBinding, poolBinding, upstreamStatus := verificationResponder(r, f.opts.Versions)
 				f.opts.Verification.Record(VerificationExchange{
 					ID: observationID, Time: startTime, Generation: generation,
 					RouteID: route.RouteID, Listen: route.Listen, Scope: route.Scope, Mode: f.info.Mode,
 					PolicyDigest: f.info.PolicyDigest, ExternalDigest: f.info.ExternalDigest, Outcome: outcome,
 					Status: clientStatus, OriginStatus: upstreamStatus, EnteredHandler: originReached,
-					ResponderBinding: responderBinding,
-					ControlBinding:   controlBinding, RuleBinding: ruleBinding, Enforcement: enforcement, Decision: decision,
+					ResponderBinding: responderBinding, PoolBinding: poolBinding,
+					ControlBinding: controlBinding, RuleBinding: ruleBinding, Enforcement: enforcement, Decision: decision,
 					UpstreamResponse:  responderBinding != "",
 					PartialOrHijacked: partialResponseDelivered || hijacked,
 					Incomplete:        !slices.Contains(phases, "request_headers"),
@@ -674,12 +741,19 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 			return
 		}
 		origBody := r.Body
-		res, ran := f.readRequestBody(w, r, tx, a, limit)
+		var controlHash hash.Hash
+		if controlHead != "" {
+			controlHash = sha256.New()
+		}
+		res, ran := f.readRequestBody(w, r, tx, a, limit, controlHash)
 		phase2 = ran
 		a.bodyBytes = uint64(max(res.written, 0))
 		if res.admission != nil {
 			refuse(res.admission)
 			return
+		}
+		if controlHash != nil && res.complete && res.written == r.ContentLength && len(r.Trailer) == 0 {
+			controlBinding = f.opts.Versions.Digest("waf-reviewed-body-control-v1", controlHash.Sum([]byte(controlHead)))
 		}
 		if err := errors.Join(res.readErr, res.writeErr); err != nil {
 			var maxBytesErr *http.MaxBytesError

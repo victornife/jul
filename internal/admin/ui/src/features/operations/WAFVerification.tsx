@@ -37,7 +37,7 @@ export function WAFVerificationFields({
       {form.recovery ? field("assets", "Signed native asset proof JSON", 3) : null}
       <p className="col-span-2 text-xs text-jul-muted">
         Independently send benign, protection and sibling requests with X-Jul-WAF-Observation: 1.
-        The benign and protection requests must match the reviewed bodyless fixture inputs.
+        The benign and protection requests must match the reviewed fixture inputs, including any inspected request body.
         Supply the returned observation IDs and check the intended origins separately.
       </p>
       {referenceFields.map(([key, name]) => field(key, name))}

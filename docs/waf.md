@@ -651,23 +651,27 @@ events can still use the separate evaluation handoff above.
 Diagnose distinguishes policy decisions from parse, size and inspection
 guards and records the engine mode at the transaction's native phase
 boundaries, not just the declared policy mode. Review requires a uniquely
-attributed direct request-rule denial. Ambiguous matches, unsupported or
-aggregate decisions such as anomaly-score finalizers, and missing native
-rule evidence can still be investigated but cannot prove exact verification.
+attributed direct request-rule denial or a bound embedded CRS inbound
+anomaly-score decision. A CRS binding includes the ordered native match path
+and final score under the exact policy, not just the shared blocking rule.
+Ambiguous matches, other aggregate decisions, and missing native evidence
+cannot prove exact verification.
 
 1. Keep a protected copy of the original TOML and external rule/data files.
    Save a native manifest for the context's evaluation scope. Keep the
    manifest local; it includes paths and raw file hashes.
 2. Author a separate candidate and your own synthetic fixture pack. Include
-   a benign case that is interrupted by the same rule under the exact baseline
+   a benign case that is interrupted by the same rule or CRS match path under the exact baseline
    and passes under the candidate, and a separate protection case
    interrupted before dispatch by both. Use harmless test-only markers,
    not captured application traffic. Review fixture files are limited to 256 KiB.
-   For the live verification handoff, use distinct bodyless controls where
+   For the live verification handoff, use distinct controls where
    the engine remains enforcing. Jul compares their method, HTTP version
    (the evaluator uses HTTP/1.1), Host, evaluated request target (including
    query) and single-valued headers at the WAF boundary using the node's
-   private key. Generated Jul correlation and WAF
+   private key. For body-dependent controls, Jul also compares the exact
+   bytes of the fully buffered body, up to 64 KiB with a known content length.
+   Chunked, partial, or uninspected bodies cannot be compared. Generated Jul correlation and WAF
    support headers and peer metadata are not compared; no captured inputs
    appear in the artifact. Keep client-added headers consistent with the
    fixtures, including headers like `Connection` for HTTP/1.1. An unsupported
@@ -697,16 +701,20 @@ rule evidence can still be investigated but cannot prove exact verification.
    requests after publication; add `X-Jul-WAF-Observation: 1` to each. Inspect
    their actual responses and confirm independently which origins received
    them. The protection control must not reach the origin. The sibling must
-   have a different stable route ID and its own current WAF observation.
+   have a different stable route ID and its own current observation. It can
+   have no WAF policy (for example, when only the affected route has an
+   override), but this never substitutes for enforced affected-route controls.
    The operator selects the sibling separately; the signed evaluator review
    binds only the benign and protection inputs.
    Copy the opaque `wob_…` reference from each response's
    `X-Jul-WAF-Observation` header. The opted-in WAF strips the selector before
    inspection and forwarding; the observation does not influence policy.
-   For positive origin proof, both success routes need a concrete HTTP(S)
-   proxy origin. A named pool may have several possible responders, and a
-   cache hit, local response or uninspected exchange cannot prove a response
-   from the intended origin. A header alone does not prove evidence was retained.
+   For positive origin proof, both success routes need a direct HTTP(S)
+   backend or a static named upstream pool with up to 64 members. Jul checks the exact
+   configured logical pool and that the responding backend is one of its
+   configured members. This does not pin a specific pool member or a physical
+   DNS destination. Cache hits or local responses do not prove an origin
+   response, and a header alone does not prove evidence was retained.
 5. In **Operations → Diagnose**, select **Is the reviewed WAF policy change
    or recovery verified?** Paste the signed review, publication receipt or
    file activation, and the three observations with their expected statuses.
@@ -763,9 +771,12 @@ byte-identical copy at a different resolved path cannot certify deployment
 assets. A compiled policy with positively no external assets instead reports
 `no_external_assets`; missing provenance is not equivalent. The asset proof
 requires the entire check, including its first read, to occur after restoration.
-It expires two minutes after the check began and does not cover later edits.
-`waf.recovery_verified` requires
-the exact installed original policy and config as well as asset and live proofs.
+It expires two minutes after the check began. Diagnose rechecks the restored
+policy's recorded external files against the installed paths and bytes, so a
+later edit at the same path invalidates recovery even while the proof is fresh.
+If this read cannot finish within the diagnosis budget, recovery remains
+unverified. `waf.recovery_verified` requires the exact installed original
+policy and config as well as asset and live proofs.
 
 Verification is same-boot. The observation ring stores up to 64 opted-in
 exchanges for two minutes, separately from the WAF incident ring. If a

@@ -30,6 +30,8 @@ type ExternalAssetRecord struct {
 	Path      string `json:"path"`
 	SizeBytes int64  `json:"size_bytes"`
 	SHA256    string `json:"sha256"`
+
+	ResolvedPath string `json:"-"` // Deployment identity, kept only in memory.
 }
 
 // PolicyManifest is the reproducible identity and external-asset inventory for

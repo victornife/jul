@@ -47,8 +47,11 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		return unknown(adminapi.DiagnosisTargetMismatch, "The supplied target is not serving. No evidence was read.")
 	}
 	auth := s.requestAdminSnapshot(r)
-	authorized := func() bool { return s.currentAuth() == auth }
-	if !authorized() || !callerHas(r, rbac.StatusRead) {
+	credentialRequired := scope.Question == adminapi.DiagnosisQuestionWAFVerify
+	authorized := func() bool {
+		return s.currentAuth() == auth && (!credentialRequired || currentObservationCredential(r, auth))
+	}
+	if s.currentAuth() != auth || !callerHas(r, rbac.StatusRead) {
 		return unknown(adminapi.DiagnosisPermissionDenied, "Evidence requires current status:read permission.")
 	}
 	if scope.Question != adminapi.DiagnosisQuestionTLS && scope.Question != adminapi.DiagnosisQuestionBackendTLS &&
@@ -58,6 +61,9 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	}
 	if snapshotScope && diagnose.TargetMismatch(req.Target, d.Target) {
 		return unknown(adminapi.DiagnosisTargetMismatch, "The supplied target is not serving. No evidence was read.")
+	}
+	if credentialRequired && !authorized() {
+		return unknown(adminapi.DiagnosisPermissionDenied, "This evidence requires a current credential.")
 	}
 	if diagnose.TargetMismatch(req.SentUnder, d.Target) {
 		return unknown(adminapi.DiagnosisStaleGeneration, "The supplied reference belongs to a superseded serving target.")

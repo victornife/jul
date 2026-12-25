@@ -271,14 +271,21 @@ func TestWAFVerificationRequiresNativeOutcomeAndPin(t *testing.T) {
 	benign.Decision = ""
 	benign.Status, benign.OriginStatus, benign.Outcome = 200, 200, waf.OutcomeClean
 	benign.UpstreamResponse, benign.EnteredHandler, benign.ResponderBinding = true, true, "pinned-origin"
+	pooled := benign
+	pooled.PoolBinding = "pinned-pool"
 	for _, test := range []struct {
 		name, want, origin string
+		pool               string
 		base               waf.VerificationExchange
 		status             int
 		block              bool
 		edit               func(*waf.VerificationExchange)
 	}{
 		{name: "scoped origin", want: "confirmed", origin: "pinned-origin", base: benign, status: 200},
+		{name: "selected member in exact pool", want: "confirmed", pool: "pinned-pool", base: pooled, status: 200},
+		{name: "same member from different pool", want: "wrong_origin", pool: "other-pool", base: pooled, status: 200},
+		{name: "unrelated responder from same pool", want: "wrong_origin", pool: "pinned-pool", base: pooled, status: 200,
+			edit: func(ev *waf.VerificationExchange) { ev.ResponderBinding = "unconfigured" }},
 		{name: "no unique origin", want: "origin_not_pinned", base: benign, status: 200},
 		{name: "other origin", want: "wrong_origin", origin: "other", base: benign, status: 200},
 		{name: "cache served", want: "upstream_response_missing", base: benign, status: 200, edit: func(ev *waf.VerificationExchange) { ev.UpstreamResponse = false }},
@@ -300,7 +307,8 @@ func TestWAFVerificationRequiresNativeOutcomeAndPin(t *testing.T) {
 			if test.edit != nil {
 				test.edit(&ev)
 			}
-			got := checkWAFVerificationExchange(ev, "exact", "route", "global", "listen", policy, live, now, test.status, test.block, test.origin, "reviewed")
+			origin := wafVerificationOriginBinding{direct: test.origin, pool: test.pool, members: []string{"other-member", "pinned-origin"}}
+			got := checkWAFVerificationExchange(ev, "exact", "route", "global", "listen", policy, live, now, test.status, test.block, origin, "reviewed")
 			if got != test.want {
 				t.Fatalf("got %s; want %s", got, test.want)
 			}
@@ -383,19 +391,24 @@ func TestWAFVerificationRequiresUnambiguousDirectOrigin(t *testing.T) {
 	versions := versionid.Process()
 	loc := config.LocationConfig{RouteID: &route, ProxyPass: "http://fixture-backend"}
 	cfg := &config.Config{Servers: []config.ServerConfig{{Locations: []config.LocationConfig{loc}}}}
-	if got := wafVerificationOrigin(cfg, route, versions); got == "" {
+	if got := wafVerificationOrigin(cfg, route, versions); got.direct == "" {
 		t.Fatal("could not bind the direct fixture origin")
 	}
-	if got := wafVerificationOrigin(cfg, "absent-route", versions); got != "" {
+	if got := wafVerificationOrigin(cfg, "absent-route", versions); got.direct != "" || got.pool != "" {
 		t.Fatal("bound an origin for a route that was not installed")
 	}
-	cfg.Upstreams = []config.UpstreamConfig{{Name: "fixture-backend"}}
-	if got := wafVerificationOrigin(cfg, route, versions); got != "" {
-		t.Fatal("treated a named pool as a concrete origin")
+	cfg.Upstreams = []config.UpstreamConfig{{Name: "fixture-backend", Servers: []config.UpstreamServer{{Address: "member1:8080"}, {Address: "member2:8080"}}}}
+	got := wafVerificationOrigin(cfg, route, versions)
+	if got.direct != "" || got.pool == "" || len(got.members) != 2 || got.members[0] == got.members[1] {
+		t.Fatal("named upstream did not bind both distinct members to the logical pool")
+	}
+	cfg.Upstreams[0].Discovery = &config.DiscoveryConfig{Type: "dns"}
+	if dynamic := wafVerificationOrigin(cfg, route, versions); dynamic.direct != "" || dynamic.pool != "" {
+		t.Fatal("a static seed list is not an exact pin for a dynamic pool")
 	}
 	cfg.Upstreams = nil
 	cfg.Servers[0].Locations[0].GRPC = true
-	if got := wafVerificationOrigin(cfg, route, versions); got != "" {
+	if got := wafVerificationOrigin(cfg, route, versions); got.direct != "" || got.pool != "" {
 		t.Fatal("treated a gRPC route as a supported HTTP origin")
 	}
 }
@@ -566,12 +579,12 @@ func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
 						ID: id, Time: live.PublishedAt.Add(time.Second), Generation: live.Generation, RouteID: route,
 						Listen: listen, Scope: "override", PolicyDigest: installedPolicy, Mode: "block", Enforcement: "enforced",
 						Outcome: waf.OutcomeClean, Status: 200, OriginStatus: 200, EnteredHandler: true, UpstreamResponse: true,
-						ResponderBinding: wafVerificationOrigin(cfg, route, versions), ControlBinding: review.BenignControl,
+						ResponderBinding: wafVerificationOrigin(cfg, route, versions).direct, ControlBinding: review.BenignControl,
 					}
 					switch id {
 					case siblingID:
 						ev.RouteID, ev.Scope, ev.PolicyDigest = sibling, "global", "sibling-policy"
-						ev.ResponderBinding = wafVerificationOrigin(cfg, sibling, versions)
+						ev.ResponderBinding = wafVerificationOrigin(cfg, sibling, versions).direct
 					case protectionID:
 						ev.ControlBinding = review.ProtectionControl
 					}

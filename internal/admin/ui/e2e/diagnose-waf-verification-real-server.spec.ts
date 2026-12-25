@@ -72,7 +72,9 @@ for (const scenario of noWAF ? ["file_owned"] : ["managed", "file_owned", "manag
       else finish();
     });
     const siblingOrigin = createServer((req, res) => {
+      expect(req.headers[observationHeader.toLowerCase()]).toBeUndefined();
       sibling.push(String(req.headers[markerHeader.toLowerCase()] ?? ""));
+      res.setHeader(observationHeader, "origin-supplied-this-header");
       res.end("separate-sibling-origin");
     });
     const front = createServer(), control = createServer();
@@ -185,18 +187,25 @@ permissions = ["status:read"]
 name = "waf-status"
 role = "waf_status"
 token = "\${env:JUL_WAF_REVIEW_STATUS}"
-${noWAF ? "" : policy("waf", !over && before)}
+${over && !noWAF ? `[[upstreams]]
+name = "affected-pool"
+servers = ["${backend}"]
+[[upstreams]]
+name = "sibling-pool"
+servers = ["${siblingBackend}"]
+` : ""}
+${noWAF || over ? "" : policy("waf", before)}
 [[servers]]
 listen = "${listen}"
 [[servers.locations]]
 route_id = "${affectedRoute}"
 match = { type = "exact", path = "/affected" }
-proxy_pass = "http://${backend}"
+proxy_pass = "http://${over && !noWAF ? "affected-pool" : backend}"
 ${!noWAF && over ? policy("servers.locations.waf", before) : ""}
 [[servers.locations]]
 route_id = "${siblingRoute}"
 match = { type = "exact", path = "/sibling" }
-proxy_pass = "http://${siblingBackend}"
+proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
 `;
       await Promise.all([
         writeFile(tokenPath, env.JUL_WAF_REVIEW_TOKEN, { mode: 0o600 }),
@@ -410,6 +419,21 @@ proxy_pass = "http://${siblingBackend}"
         code: "waf.recovery_verified",
         waf_verification: { previous_policy: "matched", assets: inline ? "no_external_assets" : "verified" },
       });
+      if (!inline) {
+        // Leave the restored activation and its valid signed proof in place.
+        const driftedRules = protectionRules.replace("id:100002,", "id:100004,");
+        expect(driftedRules).not.toBe(protectionRules);
+        await writeFile(asset, driftedRules, { mode: 0o600 });
+        const drift = await parity({ ...recovery, assets });
+        expect(drift).toMatchObject({
+          code: "waf.verification_incomplete",
+          waf_verification: {
+            state: "unverified", publication: "confirmed", installed_policy: "matched", previous_policy: "matched",
+            assets: "asset_changed", benign_exchange: "confirmed", protection_control: "confirmed", sibling_control: "confirmed",
+          },
+        });
+        await writeFile(asset, protectionRules, { mode: 0o600 });
+      }
       await page.getByLabel("Verify exact recovery").press("Space");
       if (over) await page.getByLabel("File-owner activation").fill(String(recovery.activation));
       else {
