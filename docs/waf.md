@@ -672,7 +672,11 @@ cannot prove exact verification.
    query) and single-valued headers at the WAF boundary using the node's
    private key. For body-dependent controls, Jul also compares the exact
    bytes of the fully buffered body, up to 64 KiB with a known content length.
-   Chunked, partial, or uninspected bodies cannot be compared. Generated Jul correlation and WAF
+   A policy denial during request headers binds only the request head and
+   declared length; Jul does not read the body to prove that denial.
+   The passing exchange must independently match the full inspected body.
+   Use a protection fixture with the same inspected input under both policies.
+   Chunked, partial, or uninspected bodies cannot prove a full match. Generated Jul correlation and WAF
    support headers and peer metadata are not compared; no captured inputs
    appear in the artifact. Keep client-added headers consistent with the
    fixtures, including headers like `Connection` for HTTP/1.1. An unsupported
@@ -764,8 +768,8 @@ reviewed baseline to the signed candidate and then the restored policy.
 The previous native activation must have installed the reviewed route at the
 same listener and effective selector under the reviewed WAF scope, with the
 compiled candidate and deployment-resolved asset set. A matching source or
-global policy alone does not prove the route was served under it. The native
-prior-policy evidence is limited to 64 protected stable routes per activation.
+global policy alone does not prove the route was served under it. Jul retains
+one predecessor proof per configured protected stable route.
 Run the verifier in the deployment's asset resolution context, including its
 working directory for relative paths. A
 byte-identical copy at a different resolved path cannot certify deployment
@@ -775,9 +779,16 @@ requires the entire check, including its first read, to occur after restoration.
 It expires two minutes after the check began. Diagnose rechecks the restored
 policy's recorded external files against the installed paths and bytes, so a
 later edit at the same path invalidates recovery even while the proof is fresh.
-If this read cannot finish within the diagnosis budget, recovery remains
-unverified. `waf.recovery_verified` requires the exact installed original
-policy and config as well as asset and live proofs.
+Diagnose streams the files through SHA-256 without retaining their contents.
+This check permits the native 16 MiB file limit plus one growth-check byte per
+file. The remaining diagnosis record slots bound the number of files, and
+the scan shares the two-second diagnosis deadline. At most four bounded
+filesystem workers run concurrently across the process. File I/O is
+separate from `provenance.bytes_read`, which counts diagnosis evidence bytes;
+checked files still count toward the record budget. If the asset check
+cannot finish within these limits or the diagnosis deadline, recovery remains
+unverified. `waf.recovery_verified` requires the exact installed original policy
+and config as well as asset and live proofs.
 
 Verification is same-boot. The observation ring stores up to 64 opted-in
 exchanges for two minutes, separately from the WAF incident ring. If a

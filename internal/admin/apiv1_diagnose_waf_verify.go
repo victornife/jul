@@ -76,7 +76,7 @@ func (s *Server) readWAFVerification(ctx context.Context, r *http.Request, live 
 	d.Limitations = []string{
 		"Observations are per-boot and retained in a separate 64-exchange ring for up to two minutes. Missing evidence may have been evicted.",
 		"A bound proxy response identifies the configured logical origin, not physical DNS targets, response-body delivery or what happened outside Jul. Confirm at the origin separately.",
-		"This read does not send traffic, evaluate fixtures, or publish configuration. Recovery rechecks only the restored policy's recorded assets within the diagnosis budget.",
+		"This read does not send traffic, evaluate fixtures, or publish configuration. Recovery streams the restored policy's recorded assets within the record and time limits, at most 16 MiB plus one growth probe byte per file. Those filesystem reads are not counted in provenance.bytes_read.",
 		"Control bindings compare method, HTTP version, authority, request target, bounded headers and supported complete bodies at WAF, not peer identity or generated correlation IDs. Sibling selection is the operator's independent control.",
 	}
 	d.NextCheck = adminapi.DiagnosisNextCheck{
@@ -106,7 +106,8 @@ func (s *Server) readWAFVerification(ctx context.Context, r *http.Request, live 
 	if v.Evaluation != "verified" {
 		return d
 	}
-	if review.BenignControl == "" || review.ProtectionControl == "" || review.BenignControl == review.ProtectionControl {
+	if review.BenignControl == "" || review.ProtectionControl == "" || review.BenignControl == review.ProtectionControl ||
+		review.RestoredBenignControl == review.ProtectionControl {
 		v.Evaluation = "control_binding_unavailable"
 		return d
 	}
@@ -210,14 +211,12 @@ func (s *Server) readWAFVerification(ctx context.Context, r *http.Request, live 
 		if v.Assets == "verified" {
 			v.Assets = "asset_check_unavailable"
 			if s.deps.WAFVerificationAssets != nil && ctx.Err() == nil && authorized() {
-				// Leave room for the three independent observation lookups.
+				// Leave room for the three independent observation lookups in the record budget.
 				records := diagnose.MaxRecords - d.Provenance.RecordsRead - 3*waf.MaxVerificationExchanges
-				bytes := diagnose.MaxBytes - d.Provenance.BytesRead - 3*wafVerificationExchangeReadBytes
-				state, checked, readBytes := s.deps.WAFVerificationAssets(ctx, live.Generation, affected.scope, before.RouteID, records, bytes)
+				state, checked := s.deps.WAFVerificationAssets(ctx, live.Generation, affected.scope, before.RouteID, records)
 				v.Assets = state
 				d.Provenance.EvidenceReads++
 				d.Provenance.RecordsRead += checked
-				d.Provenance.BytesRead += readBytes
 			}
 		}
 		if !verifiedWAFAssets(v.Assets) {
@@ -265,12 +264,16 @@ func (s *Server) readWAFVerification(ctx context.Context, r *http.Request, live 
 		return result
 	}
 	expected := req.ExpectedBenignStatus
+	benignControl := review.BenignControl
 	recoveredRule := ""
 	if req.Recovery {
 		expected = before.Status
 		recoveredRule = before.RuleBinding
+		if review.RestoredBenignControl != "" {
+			benignControl = review.RestoredBenignControl
+		}
 	}
-	v.Benign = read(req.BenignObservation, before.RouteID, expected, req.Recovery, false, review.BenignControl, recoveredRule)
+	v.Benign = read(req.BenignObservation, before.RouteID, expected, req.Recovery, false, benignControl, recoveredRule)
 	v.Protection = read(req.ProtectionObservation, before.RouteID, 0, true, false, review.ProtectionControl, "")
 	if req.SiblingRouteID == "" || req.SiblingRouteID == before.RouteID {
 		v.Sibling = "distinct_route_required"

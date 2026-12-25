@@ -400,12 +400,15 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 	endLease := sync.OnceFunc(admitted)
 	defer endLease()
 
-	var observationID, controlBinding, controlHead string
+	var observationID, controlBinding, controlHead, requestHeadBinding string
 	if observe && f.opts.Verification != nil && route.RouteID != "" {
 		observationID = "wob_" + strings.TrimPrefix(f.opts.Investigation.NewEventID(), "wev_")
 		controlBinding = verificationControl(r, f.opts.Versions)
 		if r.ContentLength > 0 {
 			controlHead = verificationControlHead(r, f.opts.Versions)
+			if controlHead != "" {
+				requestHeadBinding = verificationBodyRequestHead(controlHead, r.ContentLength, f.opts.Versions)
+			}
 		}
 		w.Header().Set(HeaderWAFObservation, observationID)
 		r = middleware.EnableUpstreamResponseObservation(r)
@@ -605,7 +608,8 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 					PolicyDigest: f.info.PolicyDigest, ExternalDigest: f.info.ExternalDigest, Outcome: outcome,
 					Status: clientStatus, OriginStatus: upstreamStatus, EnteredHandler: originReached,
 					ResponderBinding: responderBinding, PoolBinding: poolBinding,
-					ControlBinding: controlBinding, RuleBinding: ruleBinding, Enforcement: enforcement, Decision: decision,
+					RequestHeadBinding: requestHeadBinding,
+					ControlBinding:     controlBinding, RuleBinding: ruleBinding, Enforcement: enforcement, Decision: decision,
 					UpstreamResponse:  responderBinding != "",
 					PartialOrHijacked: partialResponseDelivered || hijacked,
 					Incomplete:        !slices.Contains(phases, "request_headers"),
@@ -722,6 +726,9 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 	}
 	if it := phase1; it != nil {
 		captureDenial(it, types.PhaseRequestHeaders)
+		if decision == "policy_interruption" && enforcement == "enforced" && requestHeadBinding != "" {
+			controlBinding = requestHeadBinding
+		}
 		outcome = OutcomeInterruptedRequest
 		clientStatus = interruptionStatus(it, f.info.BlockStatus)
 		mintSupportHeader(w.Header())

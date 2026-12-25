@@ -345,13 +345,13 @@ func cmdWAFEvaluate(args []string) int {
 		return writeWAFCLIError(*jsonOut, 1, redactErr(err.Error()))
 	}
 	if reviewContext != nil {
-		state, benign, protection := wafVerificationEvaluation(rep, *reviewContext)
+		state, benign, restoredBenign, protection := wafVerificationEvaluation(rep, *reviewContext)
 		at := time.Now().UTC()
 		review := adminapi.WAFVerificationReview{
 			Context: *reviewContext, CandidateVersion: vctx.Config(cand.Effective), CandidateRaw: vctx.Config(cand.Raw),
 			CandidatePolicy: rep.Summary.PolicyDigest, CandidateExternal: rep.Summary.ExternalDigest,
 			CandidateAssetState: rep.Summary.AssetState, CandidateAssetSet: rep.Summary.AssetSet,
-			BenignControl: benign, ProtectionControl: protection,
+			BenignControl: benign, RestoredBenignControl: restoredBenign, ProtectionControl: protection,
 			Evaluation: state, EvaluatedAt: at.Format(time.RFC3339Nano), ExpiresAt: at.Add(adminapi.WAFReviewLifetime).Format(time.RFC3339Nano),
 		}
 		review.Binding = review.Sign(vctx)
@@ -394,20 +394,20 @@ func cmdWAFEvaluate(args []string) int {
 	return 0
 }
 
-func wafVerificationEvaluation(rep *waf.WAFEvaluationReport, reviewed adminapi.WAFEvaluationContext) (state, benign, protection string) {
+func wafVerificationEvaluation(rep *waf.WAFEvaluationReport, reviewed adminapi.WAFEvaluationContext) (state, benign, restoredBenign, protection string) {
 	if rep.Summary.FailedCases != 0 {
-		return "failed", "", ""
+		return "failed", "", "", ""
 	}
 	if rep.Summary.AssetSet == "" {
-		return "asset_provenance_unavailable", "", ""
+		return "asset_provenance_unavailable", "", "", ""
 	}
 	if reviewed.Before == nil || reviewed.Before.RuleBinding == "" || reviewed.Before.RouteBinding == "" {
-		return "incident_rule_unavailable", "", ""
+		return "incident_rule_unavailable", "", "", ""
 	}
 	differentRule := false
 	for _, c := range rep.Cases {
 		before, after := c.BaselineVerification, c.CandidateVerification
-		if before.ControlBinding == "" || before.ControlBinding != after.ControlBinding ||
+		if before.ControlBinding == "" || after.ControlBinding == "" ||
 			before.Enforcement != "enforced" || after.Enforcement != "enforced" ||
 			before.Decision != "policy_interruption" {
 			continue
@@ -415,25 +415,30 @@ func wafVerificationEvaluation(rep *waf.WAFEvaluationReport, reviewed adminapi.W
 		if benign == "" && c.Category == "legitimate" && c.BaselineOutcome == reviewed.Before.Outcome &&
 			c.BaselineStatus == reviewed.Before.Status && c.CandidateOriginReached &&
 			(c.CandidateOutcome == waf.OutcomeClean || c.CandidateOutcome == waf.OutcomeMatchedObserved) &&
+			(before.ControlBinding == after.ControlBinding || before.ControlBinding == after.RequestHeadBinding) &&
 			c.CandidateStatus >= 200 && c.CandidateStatus < 400 {
 			if before.RuleBinding == reviewed.Before.RuleBinding {
 				benign = after.ControlBinding
+				if before.ControlBinding != benign {
+					restoredBenign = before.ControlBinding
+				}
 			} else if before.RuleBinding != "" {
 				differentRule = true
 			}
 		}
-		if protection == "" && c.Category == "malicious" && c.BaselineOutcome == waf.OutcomeInterruptedRequest &&
+		if protection == "" && before.ControlBinding == after.ControlBinding &&
+			c.Category == "malicious" && c.BaselineOutcome == waf.OutcomeInterruptedRequest &&
 			c.CandidateOutcome == waf.OutcomeInterruptedRequest && after.Decision == "policy_interruption" && !c.CandidateOriginReached {
 			protection = after.ControlBinding
 		}
 	}
 	if benign == "" && differentRule {
-		return "incident_rule_mismatch", "", ""
+		return "incident_rule_mismatch", "", "", ""
 	}
-	if benign == "" || protection == "" || benign == protection {
-		return "fixture_coverage_missing", "", ""
+	if benign == "" || protection == "" || benign == protection || restoredBenign == protection {
+		return "fixture_coverage_missing", "", "", ""
 	}
-	return "verified", benign, protection
+	return "verified", benign, restoredBenign, protection
 }
 
 func writeWAFVerificationArtifact(path string, artifact any) error {

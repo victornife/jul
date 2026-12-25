@@ -8,10 +8,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -1076,8 +1076,8 @@ func (f *HandlerFactory) WAFDiagnosisPolicy() *admin.WAFEffectivePolicy {
 }
 
 func (f *HandlerFactory) wafVerificationAssets(ctx context.Context, generation uint64, scope, routeID string,
-	maxRecords, maxBytes int,
-) (state string, records, bytes int) {
+	maxRecords int,
+) (state string, records int) {
 	f.moduleMu.Lock()
 	var assets []waf.ExternalAssetRecord
 	if f.liveWAFAssetGen == generation && f.liveWAF != nil && f.liveWAF.Generation == generation {
@@ -1090,51 +1090,35 @@ func (f *HandlerFactory) wafVerificationAssets(ctx context.Context, generation u
 	}
 	f.moduleMu.Unlock()
 	if len(assets) == 0 {
-		return "asset_check_unavailable", 0, 0
+		return "asset_check_unavailable", 0
 	}
 	if len(assets) > maxRecords {
-		return "asset_check_budget_exceeded", 0, 0
+		return "asset_check_budget_exceeded", 0
 	}
-	// Check the full scope fits before opening any file. The bounded reader
-	// may read one extra byte to detect growth after its size check.
+	// Bound aggregate I/O by the remaining record slots times the native
+	// per-file limit, with one growth probe byte per file.
 	for _, asset := range assets {
 		if asset.ResolvedPath == "" || asset.SizeBytes < 0 {
-			return "asset_check_unavailable", 0, 0
+			return "asset_check_unavailable", 0
 		}
-		if max(1, asset.SizeBytes) >= int64(maxBytes) {
-			return "asset_check_budget_exceeded", 0, 0
+		if asset.SizeBytes > waf.MaxExternalRuleFileBytes {
+			return "asset_check_budget_exceeded", 0
 		}
-		maxBytes -= max(1, int(asset.SizeBytes)) + 1
 	}
 	for _, asset := range assets {
 		if ctx.Err() != nil {
-			return "asset_check_unavailable", records, bytes
+			return "asset_check_unavailable", records
 		}
 		records++
-		path, err := filepath.Abs(asset.Path)
-		if err != nil || !wafVerificationAssetPathMatches(path, asset.ResolvedPath) {
-			return "asset_changed", records, bytes
+		sum, err := config.SHA256BoundedRegularFile(ctx, asset.Path, asset.ResolvedPath, asset.SizeBytes)
+		if errors.Is(err, config.ErrBoundedFileReaderBusy) || ctx.Err() != nil {
+			return "asset_check_unavailable", records
 		}
-		limit := max(1, int(asset.SizeBytes))
-		data, err := config.ReadBoundedRegularFile(ctx, path, limit, false)
-		bytes += limit + 1
-		if ctx.Err() != nil {
-			return "asset_check_unavailable", records, bytes
-		}
-		if err != nil || int64(len(data)) != asset.SizeBytes {
-			return "asset_changed", records, bytes
-		}
-		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != asset.SHA256 || !wafVerificationAssetPathMatches(path, asset.ResolvedPath) {
-			return "asset_changed", records, bytes
+		if err != nil || hex.EncodeToString(sum) != asset.SHA256 {
+			return "asset_changed", records
 		}
 	}
-	return "verified", records, bytes
-}
-
-func wafVerificationAssetPathMatches(path, want string) bool {
-	resolved, err := filepath.EvalSymlinks(path)
-	return err == nil && resolved == want
+	return "verified", records
 }
 
 func (f *HandlerFactory) wafVerificationPublication(generation uint64, cfg *config.Config) *waf.InstalledVerification {

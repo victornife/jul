@@ -48,6 +48,7 @@ export const WAFVerificationReviewSchema = z.object({
   candidate_asset_state: z.string(),
   candidate_asset_set: z.string(),
   benign_control: z.string(),
+  restored_benign_control: z.string().optional(),
   protection_control: z.string(),
   evaluation: z.string(),
   evaluated_at: z.string(),

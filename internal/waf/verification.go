@@ -64,6 +64,7 @@ func VerificationRouteBinding(versions *versionid.Context, srv config.ServerConf
 type VerificationExchange struct {
 	ID, RouteID, Listen, Scope, Mode, PolicyDigest, ExternalDigest, Outcome string
 	ResponderBinding, PoolBinding                                           string
+	RequestHeadBinding                                                      string
 	ControlBinding, RuleBinding, Enforcement, Decision                      string
 	Time                                                                    time.Time
 	Generation                                                              uint64
@@ -76,6 +77,10 @@ func verificationControl(r *http.Request, versions *versionid.Context) string {
 		return ""
 	}
 	return verificationControlHead(r, versions)
+}
+
+func verificationBodyRequestHead(controlHead string, length int64, versions *versionid.Context) string {
+	return versions.Digest("waf-reviewed-body-head-v1", binary.BigEndian.AppendUint64([]byte(controlHead), uint64(length)))
 }
 
 // Bind the supported synthetic request projection before inner handlers can

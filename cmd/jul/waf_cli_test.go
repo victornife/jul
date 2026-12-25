@@ -19,6 +19,41 @@ import (
 	"jul/internal/waf"
 )
 
+func TestCLIWAFVerificationEvaluationRequiresFullPassingBodyAfterHeaderDenial(t *testing.T) {
+	before := waf.VerificationExchange{Enforcement: "enforced", Decision: "policy_interruption", ControlBinding: "post-head", RuleBinding: "incident"}
+	protection := waf.VerificationExchange{Enforcement: "enforced", Decision: "policy_interruption", ControlBinding: "protection"}
+	reviewed := adminapi.WAFEvaluationContext{Before: &adminapi.WAFVerificationBefore{
+		RouteBinding: "route", RuleBinding: "incident", Outcome: waf.OutcomeInterruptedRequest, Status: http.StatusForbidden,
+	}}
+	for _, tc := range []struct {
+		name, head, full, want string
+	}{
+		{"matching inspected head and full passing body", "post-head", "post-body", "verified"},
+		{"passing body not fully inspected", "post-head", "", "fixture_coverage_missing"},
+		{"different inspected head", "different-head", "post-body", "fixture_coverage_missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := &waf.WAFEvaluationReport{Cases: []waf.WAFFixtureCaseResult{
+				{Category: "legitimate", BaselineOutcome: waf.OutcomeInterruptedRequest, BaselineStatus: http.StatusForbidden,
+					CandidateOutcome: waf.OutcomeClean, CandidateStatus: http.StatusCreated, CandidateOriginReached: true,
+					BaselineVerification: before, CandidateVerification: waf.VerificationExchange{
+						Enforcement: "enforced", RequestHeadBinding: tc.head, ControlBinding: tc.full,
+					}},
+				{Category: "malicious", BaselineOutcome: waf.OutcomeInterruptedRequest, CandidateOutcome: waf.OutcomeInterruptedRequest,
+					BaselineVerification: protection, CandidateVerification: protection},
+			}}
+			rep.Summary.AssetSet = "installed-assets"
+			state, passing, restored, protective := wafVerificationEvaluation(rep, reviewed)
+			if state != tc.want {
+				t.Fatalf("evaluation = %s, want %s", state, tc.want)
+			}
+			if state == "verified" && (passing != tc.full || restored != before.ControlBinding || protective != protection.ControlBinding) {
+				t.Fatalf("passing=%q restored=%q protective=%q", passing, restored, protective)
+			}
+		})
+	}
+}
+
 func TestResolveWAFScopeConfigPrecedenceAndAmbiguity(t *testing.T) {
 	idApp2 := "rt-app2-api"
 	idNamedSlash := "/api" // durable route_id on server 2 that matches server 1's path

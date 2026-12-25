@@ -632,18 +632,16 @@ func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
 			installed.IndexRouteIDs(cfg)
 			deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy { return installed }
 			reads := 0
-			const assetBytes = 19
 			assetReads := 0
 			if tc.assetReaderState != "" || tc.assets == "missing" {
-				deps.WAFVerificationAssets = func(ctx context.Context, generation uint64, scope, id string, records, bytes int) (string, int, int) {
+				deps.WAFVerificationAssets = func(ctx context.Context, generation uint64, scope, id string, records int) (string, int) {
 					assetReads++
 					if ctx.Err() != nil || generation != live.Generation || scope != "override" || id != route ||
-						records != diagnose.MaxRecords-4-3*waf.MaxVerificationExchanges ||
-						bytes <= assetBytes || bytes >= diagnose.MaxBytes-3*wafVerificationExchangeReadBytes {
-						t.Errorf("incorrect live asset scope or budget: generation=%d scope=%s route=%s records=%d bytes=%d ctx=%v",
-							generation, scope, id, records, bytes, ctx.Err())
+						records != diagnose.MaxRecords-4-3*waf.MaxVerificationExchanges {
+						t.Errorf("incorrect live asset scope or budget: generation=%d scope=%s route=%s records=%d ctx=%v",
+							generation, scope, id, records, ctx.Err())
 					}
-					return tc.assetReaderState, 1, assetBytes
+					return tc.assetReaderState, 1
 				}
 			}
 			if !tc.noObservations {
@@ -705,6 +703,9 @@ func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
 			}
 			if (tc.code != "" || tc.signedAssets) && d.Provenance.RecordsRead != wantRecords+wantAssetReads {
 				t.Fatalf("verification charged more than the exact routes, controls and receipts: %s", got)
+			}
+			if assetReads != 0 && d.Provenance.BytesRead > diagnose.MaxBytes {
+				t.Fatalf("filesystem hash was charged to the observation evidence budget: %s", got)
 			}
 			if tc.signedAssets && (v.Benign != "confirmed" || v.Protection != "confirmed" || v.Sibling != "confirmed") {
 				t.Fatalf("asset result must be independent of the traffic controls: %s", got)
