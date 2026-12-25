@@ -107,6 +107,7 @@ func TestWAFVerificationEmbeddedCRSAnomalyDecision(t *testing.T) {
 			SecRule REQUEST_HEADERS:X-Fixture "@streq apricot" "id:100101,phase:1,pass,log,setvar:'tx.inbound_anomaly_score_pl1=+5'"
 			SecRule REQUEST_HEADERS:X-Fixture "@streq nectarine" "id:100102,phase:1,pass,log,setvar:'tx.inbound_anomaly_score_pl1=+5'"
 			SecRule REQUEST_HEADERS:X-Orchard|REQUEST_HEADERS:X-Basket "@beginsWith fruit-" "id:100103,phase:1,pass,log,setvar:'tx.inbound_anomaly_score_pl1=+5'"
+			SecRule REQUEST_HEADERS "@beginsWith flower-" "id:100104,phase:1,pass,log,setvar:'tx.inbound_anomaly_score_pl1=+5'"
 			`}
 	applyTestDefaults(&cfg)
 	fw, err := New(t.Context(), cfg, Options{Versions: versions})
@@ -134,6 +135,42 @@ func TestWAFVerificationEmbeddedCRSAnomalyDecision(t *testing.T) {
 	basket := evaluate("X-Basket", "fruit-apricot")
 	if orchard.RuleBinding != anotherFruit.RuleBinding || orchard.RuleBinding == basket.RuleBinding {
 		t.Fatal("same rule and score must bind the matched field, not its value")
+	}
+	bindFields := func(first, second string) string {
+		t.Helper()
+		tx := fw.newTransaction()
+		defer func() { _ = tx.Close() }()
+		tx.ProcessURI("/flowers", http.MethodGet, "HTTP/1.1")
+		tx.AddRequestHeader("Host", "fixture.example.test")
+		tx.AddRequestHeader(first, "flower-lily")
+		tx.AddRequestHeader(second, "flower-lily")
+		denial := tx.ProcessRequestHeaders()
+		phase := types.PhaseRequestHeaders
+		if denial == nil {
+			denial, err = tx.ProcessRequestBody()
+			if err != nil {
+				t.Fatal(err)
+			}
+			phase = types.PhaseRequestBody
+		}
+		if denial == nil {
+			t.Fatal("missing native CRS denial")
+		}
+		matches := tx.MatchedRules()
+		for _, rule := range matches {
+			if rule.Rule().ID() == 100104 {
+				if len(rule.MatchedDatas()) != 2 || !strings.EqualFold(rule.MatchedDatas()[0].Key(), first) {
+					t.Fatalf("fixture did not record both matching fields in input order: %v", rule.MatchedDatas())
+				}
+				return verificationRuleBinding(versions, fw.Info().PolicyDigest, true, denial, phase, matches)
+			}
+		}
+		t.Fatal("missing native fixture scoring rule")
+		return ""
+	}
+	forward, reverse := bindFields("X-Flower-A", "X-Flower-B"), bindFields("X-Flower-B", "X-Flower-A")
+	if forward == "" || forward != reverse {
+		t.Fatal("same matched fields must bind independent of header insertion order")
 	}
 }
 
