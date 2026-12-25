@@ -113,6 +113,16 @@ func TestDiagnoseHTTP3ListenerSelectionAndFences(t *testing.T) {
 			t.Fatal(raw)
 		}
 	})
+	t.Run("a configured host without a bound listener is unavailable", func(t *testing.T) {
+		bound := live.Listeners
+		live.Listeners = nil
+		defer func() { live.Listeners = bound }()
+		_, d, raw := diagnoseRequest(t, s, `{"question":"http3","host":"two.test.example"}`, t.Context())
+		if d.Code != adminapi.DiagnosisObservationUnavailable || d.HTTP3 == nil || d.HTTP3.Listener != nil ||
+			len(d.HTTP3.Listeners) != 0 {
+			t.Fatal(raw)
+		}
+	})
 	t.Run("racing publication discards all listener evidence", func(t *testing.T) {
 		canPin = false
 		_, d, raw := diagnoseRequest(t, s, `{"question":"http3","listen":"`+first+`"}`, t.Context())
@@ -128,6 +138,27 @@ func TestDiagnoseHTTP3ListenerSelectionAndFences(t *testing.T) {
 			t.Fatal(raw)
 		}
 	})
+}
+
+func TestHTTP3CurrentFaultAndAdmissionBeatProtocolSample(t *testing.T) {
+	state := server.ListenerHTTP3State{Configured: true, Active: true}
+	finding := adminapi.DiagnosisHTTP3Listener{TLS: true, HTTP3Observation: "observed"}
+	admission := &adminapi.DiagnosisAdmission{Transports: []adminapi.DiagnosisTransportGate{
+		{Transport: "tcp", Queue: &adminapi.DiagnosisConnectionQueue{Waiting: 1}},
+		{Transport: "quic", Queue: &adminapi.DiagnosisConnectionQueue{}},
+	}}
+	if code, _ := classifyHTTP3(&finding, true, state, admission, nil); code != adminapi.DiagnosisHTTP3Observed {
+		t.Fatalf("a TCP wait displaced a current HTTP/3 sample: %s", code)
+	}
+	admission.Transports[1].Queue.Waiting = 1
+	if code, _ := classifyHTTP3(&finding, true, state, admission, nil); code != adminapi.DiagnosisHTTP3Queued {
+		t.Fatalf("a current QUIC wait was hidden by a prior completion: %s", code)
+	}
+	state.Active, state.Failure = false, server.HTTP3AcceptLoopFailed
+	if code, _ := classifyHTTP3(&finding, true, state, admission, nil); code != adminapi.DiagnosisHTTP3Degraded ||
+		finding.HTTP3Observation != "unavailable" {
+		t.Fatalf("a QUIC wait or completion hid the accept-loop loss: %s, %+v", code, finding)
+	}
 }
 
 func TestHTTP3QuietEvidenceCannotVerifyANewConnection(t *testing.T) {

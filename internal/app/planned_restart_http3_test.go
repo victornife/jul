@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
+
 	"jul/internal/adminapi"
 	"jul/internal/config"
 	"jul/internal/server"
@@ -49,6 +51,8 @@ func TestPlannedRestartPreservesBackupWhenUDPBindFails(t *testing.T) {
 	write(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
 	addr := freePort(t)
 	cfg := config.ProxyTarget("http://127.0.0.1:9000", addr)
+	host := static.Certificate().DNSNames[0]
+	cfg.Servers[0].ServerNames = []string{host}
 	cfg.Global.ConfigAuthority = "managed"
 	cfg.Servers[0].TLS = &config.TLSConfig{Enabled: true, Cert: certPath, Key: keyPath}
 	cfg.Servers[0].Locations[0].ProxyPass = ""
@@ -104,7 +108,7 @@ func TestPlannedRestartPreservesBackupWhenUDPBindFails(t *testing.T) {
 	defer func() { _ = udp.Close() }()
 	roots := x509.NewCertPool()
 	roots.AddCert(static.Certificate())
-	serve := func(wantAltSvc string, after func()) {
+	serve := func(wantAltSvc, wantDiagnosis string, after func()) {
 		t.Helper()
 		source := config.NewTOMLSource(path)
 		loaded, err := source.Load()
@@ -137,17 +141,55 @@ func TestPlannedRestartPreservesBackupWhenUDPBindFails(t *testing.T) {
 				if resp.ProtoMajor != 2 || resp.StatusCode != http.StatusNoContent || resp.Header.Get("Alt-Svc") != wantAltSvc {
 					t.Fatalf("unexpected negotiated response: %s %d Alt-Svc %q", resp.Proto, resp.StatusCode, resp.Header.Get("Alt-Svc"))
 				}
-				if after != nil {
-					after()
-				}
-				return
+				break
 			}
 			if time.Now().After(deadline) {
 				t.Fatalf("TCP listener never became ready: %v", err)
 			}
 		}
+		if wantDiagnosis == adminapi.DiagnosisHTTP3Observed {
+			h3 := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}
+			defer func() { _ = h3.Close() }()
+			client := &http.Client{Transport: h3, Timeout: 3 * time.Second}
+			resp, err := client.Get("https://" + addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.ProtoMajor != 3 || resp.StatusCode != http.StatusNoContent {
+				t.Fatalf("restored QUIC listener returned %s %d", resp.Proto, resp.StatusCode)
+			}
+		}
+		admin := &http.Client{Timeout: time.Second}
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			resp, err := admin.Post("http://"+cfg.Admin.Listen+"/api/v1/diagnose", "application/json",
+				bytes.NewBufferString(`{"question":"http3","listen":"`+addr+`","host":"`+host+`"}`))
+			if err != nil {
+				if time.Now().After(deadline) {
+					t.Fatalf("admin Diagnose never became ready: %v", err)
+				}
+				continue
+			}
+			raw, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			var got adminapi.Diagnosis
+			if err != nil || resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &got) != nil {
+				t.Fatalf("unexpected HTTP/3 diagnosis: %d %s (%v)", resp.StatusCode, raw, err)
+			}
+			if got.Code == wantDiagnosis && got.HTTP3 != nil && got.HTTP3.Listener != nil &&
+				got.HTTP3.Listener.TCPObservation == "observed" &&
+				got.HTTP3.Listener.CertificateVerdict == adminapi.DiagnosisTLSMaterialObserved {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("wanted %s with verified TCP and installed TLS, got %s", wantDiagnosis, raw)
+			}
+		}
+		if after != nil {
+			after()
+		}
 	}
-	serve("clear", nil)
+	serve("clear", adminapi.DiagnosisHTTP3BindFailed, nil)
 	if got, err := os.ReadFile(store.backupPath()); err != nil || !bytes.Equal(got, before) || !NewFilePlannedRestartStore(path).IsPending() {
 		t.Fatalf("degraded startup lost the staged rollback: %v", err)
 	}
@@ -158,7 +200,7 @@ func TestPlannedRestartPreservesBackupWhenUDPBindFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serve(`h3=":`+port+`"; ma=120`, nil)
+	serve(`h3=":`+port+`"; ma=120`, adminapi.DiagnosisHTTP3Observed, nil)
 	for _, sidecar := range []string{store.backupPath(), store.markerPath()} {
 		if _, err := os.Stat(sidecar); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("successful boot did not reconcile %s: %v", filepath.Base(sidecar), err)
@@ -170,7 +212,7 @@ func TestPlannedRestartPreservesBackupWhenUDPBindFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = conflict.Close() }()
-	serve("clear", func() {
+	serve("clear", adminapi.DiagnosisHTTP3BindFailed, func() {
 		admin := &http.Client{Timeout: time.Second}
 		parsed, err := config.Parse(staged)
 		if err != nil {
@@ -199,5 +241,5 @@ func TestPlannedRestartPreservesBackupWhenUDPBindFails(t *testing.T) {
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, before) {
 		t.Fatalf("native recovery did not restore exact configuration: %v", err)
 	}
-	serve("clear", nil)
+	serve("clear", adminapi.DiagnosisHTTP3Disabled, nil)
 }
