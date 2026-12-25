@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -157,8 +158,10 @@ func TestHTTP3OccupiedUDPBindKeepsTCPAndRecoversAfterRestart(t *testing.T) {
 	}
 	defer func() { _ = conflict.Close() }()
 	failed, stop := startHTTP3ObservationFixture(t, cfg, http3Marker("tcp-before-restart"))
-	if state := failed.LiveSnapshot().Listeners[addr].HTTP3State(); !state.Configured || state.Active ||
-		state.Failure != HTTP3AddressInUse || state.AltSvcMode != "clear" || state.FailedAt.IsZero() {
+	state := failed.LiveSnapshot().Listeners[addr].HTTP3State()
+	// Winsock can refuse a duplicate bind with access denied instead of address in use.
+	bindFailure := state.Failure == HTTP3AddressInUse || runtime.GOOS == "windows" && state.Failure == HTTP3BindFailed
+	if !state.Configured || state.Active || !bindFailure || state.AltSvcMode != "clear" || state.FailedAt.IsZero() {
 		t.Fatalf("wanted a local bind failure, got %+v", state)
 	}
 	checkHTTP3FixtureExchange(t, tcp, addr, "tcp-before-restart", "clear", 2)
