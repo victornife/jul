@@ -141,6 +141,12 @@ func (s *Server) readLongLivedDiagnosis(ctx context.Context, live server.LiveSna
 	}
 	l.Activation, l.ActiveOmitted, l.RecentRingWrapped = inv.Activation, inv.ActiveOmitted, inv.RecentFull
 	l.ScopeLimitReached = inv.Truncated
+	if inv.ActiveOmitted > 0 {
+		d.Limitations = append(d.Limitations, "The owner omitted active units at capacity; their scopes are not known.")
+	}
+	if inv.RecentOverwritten {
+		d.Limitations = append(d.Limitations, "The owner overwrote terminal observations within the retention window; their scopes are not known.")
+	}
 	d.Provenance.EvidenceReads, d.Provenance.RecordsRead = 1, len(inv.Records)
 	for _, inst := range inv.Installed {
 		scope := projectStreamScope(inst.Scope)
@@ -165,6 +171,9 @@ func (s *Server) readLongLivedDiagnosis(ctx context.Context, live server.LiveSna
 	d.Freshness.State = "current"
 	if len(l.Installed) == 0 {
 		l.State, d.Code, d.Summary = "uninstalled", "stream.not_installed", "No current installed scope matches the selection."
+	} else if len(inv.Records) == 0 && (inv.ActiveOmitted > 0 || inv.RecentOverwritten) {
+		l.State, d.Code, d.Summary, d.Freshness.State = "unverified", adminapi.DiagnosisObservationUnavailable,
+			"No retained observations match this scope, but capacity limits may have hidden matching work.", "unknown"
 	}
 	if d.Scope.StreamRef != "" && !inv.ReferenceLocal {
 		l.State, d.Code, d.Summary, d.Freshness.State = "superseded", adminapi.DiagnosisStaleGeneration, "The native reference was not issued by this boot.", "stale"

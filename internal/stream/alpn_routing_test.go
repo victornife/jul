@@ -27,10 +27,11 @@ import (
 
 func TestALPNRuleSelection(t *testing.T) {
 	pools := make([]upstream.Pool, 6)
-	r := route{defaultPool: &pools[0], sniPools: map[string]*upstream.Pool{"*": &pools[1], "shared.example": &pools[2]}, alpnRoutes: []alpnRoute{
-		{serverName: "*", protocols: map[string]struct{}{"h2": {}}, pool: &pools[3]},
-		{serverName: "shared.example", protocols: map[string]struct{}{"http/1.1": {}}, pool: &pools[4]},
-		{serverName: "shared.example", protocols: map[string]struct{}{"h2": {}}, pool: &pools[5]},
+	bind := func(i int) poolBinding { return poolBinding{Pool: &pools[i]} }
+	r := route{defaultPool: bind(0), sniPools: map[string]poolBinding{"*": bind(1), "shared.example": bind(2)}, alpnRoutes: []alpnRoute{
+		{serverName: "*", protocols: map[string]struct{}{"h2": {}}, pool: bind(3)},
+		{serverName: "shared.example", protocols: map[string]struct{}{"http/1.1": {}}, pool: bind(4)},
+		{serverName: "shared.example", protocols: map[string]struct{}{"h2": {}}, pool: bind(5)},
 	}}
 	for _, tt := range []struct {
 		host   string
@@ -47,16 +48,16 @@ func TestALPNRuleSelection(t *testing.T) {
 		{"other.example", []string{"unknown"}, 1},
 		{"", nil, 1},
 	} {
-		if got := r.selectPool(clientHelloInfo{serverName: tt.host, protocols: tt.offers}); got != &pools[tt.want] {
+		if got, _, _ := r.selectObservedPool(clientHelloInfo{serverName: tt.host, protocols: tt.offers}); got.Pool != &pools[tt.want] {
 			t.Fatalf("host %q offers %q: incorrect pool", tt.host, tt.offers)
 		}
 	}
 	r.sniPools = nil
-	if r.selectPool(clientHelloInfo{}) != &pools[0] {
+	if got, _, _ := r.selectObservedPool(clientHelloInfo{}); got.Pool != &pools[0] {
 		t.Fatal("missing default fallback")
 	}
-	r.defaultPool = nil
-	if r.selectPool(clientHelloInfo{}) != nil {
+	r.defaultPool = poolBinding{}
+	if got, _, _ := r.selectObservedPool(clientHelloInfo{}); got.Pool != nil {
 		t.Fatal("no-match should have no target")
 	}
 }
@@ -141,16 +142,18 @@ func TestNativeTCPExactSelectorsOnSharedListener(t *testing.T) {
 	}
 	addr := freeTCPAddr(t)
 	s := newTestServer(t, Hooks{})
+	const sniPool = "_stream:edge"
 	st := config.StreamServer{
-		Listen: addr, ProxyPass: fallback, SNIRoutes: map[string]string{"shared.example": c, "*": fallback},
+		Listen: addr, ProxyPass: fallback, SNIRoutes: map[string]string{"shared.example": sniPool, "*": fallback},
 		ALPNRoutes: []config.StreamALPNRoute{
 			{ServerName: "shared.example", Protocols: []string{"http/1.1", "h2"}, ProxyPass: a},
 			{ServerName: "shared.example", Protocols: []string{"jul-demo/1"}, ProxyPass: b},
 		},
 	}
+	ups := map[string]config.UpstreamConfig{sniPool: {Name: sniPool, Servers: []config.UpstreamServer{{Address: c}}}}
 	publish := func() map[string]string {
 		t.Helper()
-		if err := s.Reload([]config.StreamServer{st}, nil); err != nil {
+		if err := s.Reload([]config.StreamServer{st}, ups); err != nil {
 			t.Fatal(err)
 		}
 		inventory := s.ReadEvidence(streamevidence.Scope{Listen: addr})
@@ -193,6 +196,11 @@ func TestNativeTCPExactSelectorsOnSharedListener(t *testing.T) {
 	if len(aggregate.Records) != len(wires) {
 		t.Fatalf("listener route no longer aggregates its selectors: %+v", aggregate)
 	}
+	named := s.ReadEvidence(streamevidence.Scope{Listen: addr, Pool: sniPool})
+	if len(named.Installed) != 1 || len(named.Records) != 1 ||
+		named.Installed[0].Route != ids[`sni="shared.example"`] || named.Records[0].Route != named.Installed[0].Route {
+		t.Fatalf("named SNI pool not isolated from literal bindings: %+v", named)
+	}
 	defer func() {
 		for _, wire := range wires {
 			_ = wire.Close()
@@ -222,8 +230,9 @@ func TestALPNRealTLSNegotiationReloadAndAdmission(t *testing.T) {
 	roots.AddCert(certB)
 	s := newTestServer(t, Hooks{})
 	addr := freeTCPAddr(t)
-	ups := map[string]config.UpstreamConfig{"app": {Name: "app", Servers: []config.UpstreamServer{{Address: a, Weight: 1}}, Resilience: &config.ResilienceConfig{MaxActiveRequests: 1}}}
-	st := config.StreamServer{Listen: addr, ALPNRoutes: []config.StreamALPNRoute{{ServerName: "shared.example", Protocols: []string{"h2", "http/1.1", "jul-demo/1"}, ProxyPass: "app"}}}
+	const poolName = "_stream:edge"
+	ups := map[string]config.UpstreamConfig{poolName: {Name: poolName, Servers: []config.UpstreamServer{{Address: a, Weight: 1}}, Resilience: &config.ResilienceConfig{MaxActiveRequests: 1}}}
+	st := config.StreamServer{Listen: addr, ALPNRoutes: []config.StreamALPNRoute{{ServerName: "shared.example", Protocols: []string{"h2", "http/1.1", "jul-demo/1"}, ProxyPass: poolName}}}
 	if err := s.PreflightBuild(context.Background(), []config.StreamServer{st}, ups); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +240,7 @@ func TestALPNRealTLSNegotiationReloadAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := dialALPN(t, addr, roots, []string{"h2", "http/1.1"}, 'A', "http/1.1", certA)
-	attributed := awaitStreamRecord(t, s, streamevidence.Scope{Protocol: "tcp", Listen: addr, Pool: "app"}, func(record streamevidence.Record) bool {
+	attributed := awaitStreamRecord(t, s, streamevidence.Scope{Protocol: "tcp", Listen: addr, Pool: poolName}, func(record streamevidence.Record) bool {
 		return record.Stage == "relay" && record.Selection == "clienthello_alpn"
 	})
 	if attributed.Status != "" || !attributed.Dispatched {

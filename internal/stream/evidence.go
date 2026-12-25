@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"jul/internal/streamevidence"
-	"jul/internal/upstream"
 )
 
 func streamRouteID(key string) string {
@@ -22,16 +21,9 @@ func streamRouteID(key string) string {
 	return "l4-" + hex.EncodeToString(sum[:16])
 }
 
-func namedStreamPool(pool *upstream.Pool) string {
-	if pool == nil || strings.HasPrefix(pool.Name(), "_stream:") {
-		return ""
-	}
-	return pool.Name()
-}
-
 type selectorEvidence struct {
 	id, match string
-	pool      *upstream.Pool
+	pool      poolBinding
 }
 
 func (r *route) compileSelectorEvidence(key string) {
@@ -61,15 +53,15 @@ func (r *route) compileSelectorEvidence(key string) {
 			seen[rule.id] = true
 		}
 	}
-	if len(r.selectors) > 0 && r.defaultPool != nil && r.sniPools["*"] == nil {
+	if len(r.selectors) > 0 && r.defaultPool.Pool != nil && r.sniPools["*"].Pool == nil {
 		r.defaultID = streamRouteID(key + "\x00default")
 		r.selectors = append(r.selectors, selectorEvidence{r.defaultID, "default", r.defaultPool})
 	}
 }
 
-func (l *listener) evidenceRecord(r *route, pool *upstream.Pool, stage, outcome string) streamevidence.Record {
+func (l *listener) evidenceRecord(r *route, poolName, stage, outcome string) streamevidence.Record {
 	return streamevidence.Record{
-		Scope:      streamevidence.Scope{Protocol: l.proto, Listen: l.addr, Route: l.id, Pool: namedStreamPool(pool)},
+		Scope:      streamevidence.Scope{Protocol: l.proto, Listen: l.addr, Route: l.id, Pool: poolName},
 		Activation: r.activation, Stage: stage, Outcome: outcome,
 	}
 }
@@ -115,9 +107,9 @@ func (s *Server) ReadEvidence(scope streamevidence.Scope) streamevidence.Invento
 			l.udpMu.Unlock()
 			add(inst)
 		}
-		addSelector := func(id, match string, pool *upstream.Pool) {
+		addSelector := func(id, match string, pool poolBinding) {
 			selector := base
-			selector.Route, selector.Pool = id, namedStreamPool(pool)
+			selector.Route, selector.Pool = id, pool.name
 			selector.ParentRoute = base.Route
 			if !scope.Matches(selector) {
 				return
@@ -130,7 +122,7 @@ func (s *Server) ReadEvidence(scope streamevidence.Scope) streamevidence.Invento
 			}
 			add(inst)
 		}
-		if len(r.selectors) == 0 && namedStreamPool(r.defaultPool) != "" {
+		if len(r.selectors) == 0 && r.defaultPool.name != "" {
 			addSelector(base.Route, "named_pool", r.defaultPool)
 		}
 		for _, selector := range r.selectors {

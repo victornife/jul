@@ -101,7 +101,7 @@ func (l *listener) udpSessionFor(clientAddr *net.UDPAddr) *udpSession {
 		return nil
 	}
 	r := l.route.Load()
-	if r.defaultPool == nil {
+	if r.defaultPool.Pool == nil {
 		l.udpMu.Unlock()
 		return nil
 	}
@@ -116,7 +116,7 @@ func (l *listener) udpSessionFor(clientAddr *net.UDPAddr) *udpSession {
 		}
 		l.udpMu.Unlock()
 		l.server.udpRejected()
-		l.server.evidence.Note(l.evidenceRecord(r, r.defaultPool, "session_admission", outcome))
+		l.server.evidence.Note(l.evidenceRecord(r, r.defaultPool.name, "session_admission", outcome))
 		return nil
 	}
 	p := &udpPending{done: make(chan struct{})}
@@ -132,10 +132,10 @@ func (l *listener) udpSessionFor(clientAddr *net.UDPAddr) *udpSession {
 		l.server.log.Debug("stream: udp session evicted at cap", "addr", l.addr, "client", victimKey)
 	}
 
-	ev := l.evidenceRecord(r, r.defaultPool, "session_admission", "")
+	ev := l.evidenceRecord(r, r.defaultPool.name, "session_admission", "")
 	ev.Selection = "default"
 	evidence := l.server.evidence.Start(ev, false)
-	backend, b, err := l.dialBackend(r.defaultPool, "udp", r.connectTimeout, clientAddr, r.activation, evidence)
+	backend, b, err := l.dialBackend(r.defaultPool.Pool, "udp", r.connectTimeout, clientAddr, r.activation, evidence)
 
 	l.udpMu.Lock()
 	delete(l.udpPending, key)
@@ -156,7 +156,7 @@ func (l *listener) udpSessionFor(clientAddr *net.UDPAddr) *udpSession {
 		return nil
 	}
 	evidence.Update(func(ev *streamevidence.Record) { ev.Stage = "session_installed" })
-	sess := &udpSession{backend: backend, pool: r.defaultPool, b: b, evidence: evidence}
+	sess := &udpSession{backend: backend, pool: r.defaultPool.Pool, b: b, evidence: evidence}
 	sess.lastSeen.Store(time.Now().UnixNano())
 	l.udpSessions[key] = sess
 	l.udpMu.Unlock()

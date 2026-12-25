@@ -54,7 +54,7 @@ func (l *listener) serveTCP() {
 		}
 		l.wg.Add(1)
 		r := l.route.Load()
-		flow := &tcpFlow{evidence: l.server.evidence.Start(l.evidenceRecord(r, nil, "local_inspection", ""), false)}
+		flow := &tcpFlow{evidence: l.server.evidence.Start(l.evidenceRecord(r, "", "local_inspection", ""), false)}
 		l.tcpConns[conn] = flow
 		l.udpMu.Unlock()
 		go func(c net.Conn) {
@@ -121,7 +121,7 @@ func (l *listener) handleTCP(client net.Conn, r *route, flow *tcpFlow) {
 		_ = client.SetReadDeadline(time.Time{})
 		pool, selection, selectorID = r.selectObservedPool(hello)
 	}
-	if pool == nil {
+	if pool.Pool == nil {
 		evidence.Finish("local_selection", "no_route", "")
 		if l.routeLog.Allow(diagLogInterval) {
 			s.log.Warn("stream: no backend route for connection", "addr", l.addr)
@@ -129,7 +129,7 @@ func (l *listener) handleTCP(client net.Conn, r *route, flow *tcpFlow) {
 		return
 	}
 	evidence.Update(func(ev *streamevidence.Record) {
-		ev.Stage, ev.Selection, ev.Pool = "upstream_admission", selection, namedStreamPool(pool)
+		ev.Stage, ev.Selection, ev.Pool = "upstream_admission", selection, pool.name
 		if selectorID != "" {
 			ev.ParentRoute = ev.Route
 			ev.Route = selectorID
@@ -169,7 +169,7 @@ func (l *listener) handleTCP(client net.Conn, r *route, flow *tcpFlow) {
 	defer adm.Release()
 
 	evidence.Update(func(ev *streamevidence.Record) { ev.Stage = "admitted" })
-	backend, b, err := l.dialBackend(pool, "tcp", r.connectTimeout, clientAddr, r.activation, evidence)
+	backend, b, err := l.dialBackend(pool.Pool, "tcp", r.connectTimeout, clientAddr, r.activation, evidence)
 	if err != nil {
 		// Counted and logged (throttled once known-down) inside dialBackend, so
 		// a broken backend plus ordinary connection volume cannot flood the log.

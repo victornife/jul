@@ -5,26 +5,18 @@
 
 package stream
 
-import (
-	"jul/internal/upstream"
-	"strings"
-)
+import "strings"
 
 // alpnRoute is an immutable compiled rule. Both the map and slice containing
 // rules are owned by one route snapshot, never the caller's mutable config.
 type alpnRoute struct {
 	serverName string
 	protocols  map[string]struct{}
-	pool       *upstream.Pool
+	pool       poolBinding
 	id         string
 }
 
-func (r *route) selectPool(hello clientHelloInfo) *upstream.Pool {
-	p, _, _ := r.selectObservedPool(hello)
-	return p
-}
-
-func (r *route) selectObservedPool(hello clientHelloInfo) (*upstream.Pool, string, string) {
+func (r *route) selectObservedPool(hello clientHelloInfo) (poolBinding, string, string) {
 	host := strings.ToLower(hello.serverName)
 	// Exact-SNI rules always outrank wildcard rules. Within a tier the first
 	// configured rule wins, independent of map iteration and client offer order.
@@ -44,10 +36,10 @@ func (r *route) selectObservedPool(hello clientHelloInfo) (*upstream.Pool, strin
 			}
 		}
 	}
-	if host != "" && r.sniPools[host] != nil {
+	if host != "" && r.sniPools[host].Pool != nil {
 		return r.sniPools[host], "clienthello_sni", r.sniSelectorIDs[host]
 	}
-	if r.sniPools["*"] != nil {
+	if r.sniPools["*"].Pool != nil {
 		return r.sniPools["*"], "clienthello_sni_fallback", r.sniSelectorIDs["*"]
 	}
 	return r.defaultPool, "default", r.defaultID

@@ -130,6 +130,72 @@ func nativeEvidenceProxy(t *testing.T, reg *upstream.Registry, up config.Upstrea
 	return h.(*admittedHandler)
 }
 
+func TestNativeGRPCSaturatedEvidenceClassifiesRealCalls(t *testing.T) {
+	origin := serveNativeH2(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/reset":
+			panic(http.ErrAbortHandler)
+		case "/status":
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Trailer", "Grpc-Status")
+			_, _ = w.Write([]byte{0, 0, 0, 0, 0})
+			w.Header().Set("Grpc-Status", "9")
+		default:
+			t.Error("a refused request reached the origin")
+		}
+	}))
+	proxy := nativeEvidenceProxy(t, nil, config.UpstreamConfig{
+		Name: "origin", Servers: []config.UpstreamServer{{Address: origin}},
+		Resilience: &config.ResilienceConfig{MaxActiveRequests: 1},
+	})
+	client := nativeH2Client(t)
+	for _, step := range []struct {
+		path, stage, outcome, status string
+		httpStatus                   int
+		dispatched, headers          bool
+	}{
+		{"/refused", "route_admission", "admission_refused", "", http.StatusServiceUnavailable, false, false},
+		{"/status", "upstream_headers", "upstream_status", "FailedPrecondition", http.StatusOK, true, true},
+		{"/reset", "upstream_dispatch", "upstream_transport_failure", "", http.StatusBadGateway, true, false},
+	} {
+		t.Run(step.path[1:], func(t *testing.T) {
+			store := streamevidence.New()
+			for range streamevidence.Capacity {
+				h := store.Start(streamevidence.Record{Scope: streamevidence.Scope{Route: "other-route"}}, true)
+				t.Cleanup(func() { h.Finish("", "", "") })
+			}
+			if !step.dispatched {
+				if err := proxy.admission.Acquire(t.Context(), nil); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(proxy.admission.Release)
+			}
+			front := observeNativeH2(t, proxy, store, nil, 1, 1)
+			resp, err := client.Post("http://"+front+step.path, "application/grpc", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != step.httpStatus || resp.Header.Get(streamevidence.GRPCReferenceHeader) != "" ||
+				resp.Trailer.Get(streamevidence.GRPCReferenceHeader) != "" {
+				t.Fatalf("unexpected HTTP outcome: status=%d headers=%v trailers=%v err=%v", resp.StatusCode, resp.Header, resp.Trailer, err)
+			}
+			got := awaitNativeGRPCRecord(t, store, "", func(r streamevidence.Record) bool { return !r.Ended.IsZero() })
+			if got.Route != "echo" || got.Pool != "origin" || got.Stage != step.stage || got.Outcome != step.outcome ||
+				got.Status != step.status || got.Dispatched != step.dispatched || got.Headers != step.headers || got.Reference != "" {
+				t.Fatalf("incorrect saturated terminal record: %+v", got)
+			}
+			if step.path == "/reset" && got.Reason != "http2_stream_reset" {
+				t.Fatalf("lost transport reset reason: %+v", got)
+			}
+			if got := store.Read(streamevidence.Scope{Route: "echo"}, "", time.Now()); got.ActiveOmitted != 0 || len(got.Records) != 1 {
+				t.Fatalf("saturation bookkeeping leaked: %+v", got)
+			}
+		})
+	}
+}
+
 func TestNativeGRPCTrailersOnlyRequiresTransportEndStream(t *testing.T) {
 	received := make(chan string, 3)
 	origin := serveNativeH2(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

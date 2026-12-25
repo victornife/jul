@@ -135,8 +135,8 @@ func (s *Server) dialFailure(proto, reason string) {
 type route struct {
 	activation     uint64
 	proto          string
-	defaultPool    *upstream.Pool            // proxy_pass target; may be nil
-	sniPools       map[string]*upstream.Pool // SNI host -> pool, incl "*" catch-all
+	defaultPool    poolBinding            // proxy_pass target; may be unset
+	sniPools       map[string]poolBinding // SNI host -> pool, incl "*" catch-all
 	sniSelectorIDs map[string]string
 	alpnRoutes     []alpnRoute
 	selectors      []selectorEvidence
@@ -464,7 +464,7 @@ func (s *Server) buildRoute(st config.StreamServer, upstreams map[string]config.
 		r.defaultPool = p
 	}
 	if len(st.SNIRoutes) > 0 {
-		r.sniPools = make(map[string]*upstream.Pool, len(st.SNIRoutes))
+		r.sniPools = make(map[string]poolBinding, len(st.SNIRoutes))
 		r.sniSelectorIDs = make(map[string]string, len(st.SNIRoutes))
 		for host, target := range st.SNIRoutes {
 			p, err := s.pool(target, r.proto, upstreams)
@@ -565,7 +565,7 @@ func (l *listener) stopAccepting() {
 		_ = l.udpLn.Close()
 	}
 	if r := l.route.Load(); r != nil && l.started.Load() {
-		l.server.evidence.Note(l.evidenceRecord(r, nil, "listener", "listener_stopped"))
+		l.server.evidence.Note(l.evidenceRecord(r, "", "listener", "listener_stopped"))
 	}
 }
 
@@ -585,7 +585,7 @@ func (l *listener) drain() {
 		select {
 		case <-done:
 		case <-t.C:
-			l.server.evidence.Note(l.evidenceRecord(l.route.Load(), nil, "listener", "shutdown_drain_deadline"))
+			l.server.evidence.Note(l.evidenceRecord(l.route.Load(), "", "listener", "shutdown_drain_deadline"))
 			l.udpMu.Lock()
 			l.tcpForced = true
 			for c, flow := range l.tcpConns {
@@ -720,6 +720,11 @@ func (l *listener) dialBackend(pool *upstream.Pool, network string, timeout time
 	return nil, upstream.Attempt{}, lastErr
 }
 
+type poolBinding struct {
+	*upstream.Pool
+	name string // Configured upstream name; empty for literal targets.
+}
+
 // pool stages a target (named upstream or literal host:port) through the
 // stream registry, so it is reused across reloads instead of rebuilt.
 //
@@ -732,8 +737,9 @@ func (l *listener) dialBackend(pool *upstream.Pool, network string, timeout time
 // protocol-agnostic proxy, and a UDP-only backend does not answer a TCP dial at
 // all. The shared upstream's own type still governs the HTTP registry's pool,
 // which is a different object, so nothing is forced on the operator.
-func (s *Server) pool(target, proto string, upstreams map[string]config.UpstreamConfig) (*upstream.Pool, error) {
+func (s *Server) pool(target, proto string, upstreams map[string]config.UpstreamConfig) (poolBinding, error) {
 	up, ok := upstreams[target]
+	var name string
 	if !ok {
 		up = config.UpstreamConfig{
 			Name:        "_stream:" + target,
@@ -742,9 +748,12 @@ func (s *Server) pool(target, proto string, upstreams map[string]config.Upstream
 			MaxFails:    1,
 			FailTimeout: config.Duration(10 * time.Second),
 		}
+	} else {
+		name = up.Name
 	}
 	up.HealthCheck = streamHealthCheck(up.HealthCheck, proto)
-	return s.reg.For(s.ctx, up, "tcp")
+	p, err := s.reg.For(s.ctx, up, "tcp")
+	return poolBinding{Pool: p, name: name}, err
 }
 
 // streamHealthCheck returns the probe configuration a stream route may use.

@@ -26,8 +26,8 @@ func TestNativeEvidenceWindowAndCapacity(t *testing.T) {
 		h.Finish("headers", "upstream_status", "")
 	}
 	in := s.Read(Scope{Protocol: "grpc"}, "", time.Now())
-	if len(in.Records) != Capacity+1 || !in.RecentFull {
-		t.Fatalf("unexpected retained count: %d, wrap=%v", len(in.Records), in.RecentFull)
+	if len(in.Records) != Capacity+1 || !in.RecentFull || !in.RecentOverwritten {
+		t.Fatalf("unexpected retained count: %d, wrap=%v, overwritten=%v", len(in.Records), in.RecentFull, in.RecentOverwritten)
 	}
 	if got := s.Read(Scope{Protocol: "grpc"}, evicted, time.Now()); len(got.Records) != 0 || !got.ReferenceLocal {
 		t.Fatal("ring overwrite failed to distinguish an evicted reference from a different boot")
@@ -39,6 +39,20 @@ func TestNativeEvidenceWindowAndCapacity(t *testing.T) {
 	active.Finish("relay", "peer_read_eof", "")
 	if got := s.Read(scope, active.Reference(), time.Now().Add(2*Window)); len(got.Records) != 0 {
 		t.Fatal("terminal reference escaped retention window")
+	}
+}
+
+func TestNativeEvidenceWindowOnlyReportsActualOverwrites(t *testing.T) {
+	s := New()
+	for range Capacity {
+		s.Note(Record{})
+	}
+	if got := s.Read(Scope{}, "", time.Now()); !got.RecentFull || got.RecentOverwritten {
+		t.Fatalf("filling the ring does not evict evidence: %+v", got)
+	}
+	s.Note(Record{})
+	if got := s.Read(Scope{}, "", time.Now().Add(2*Window)); !got.RecentFull || got.RecentOverwritten {
+		t.Fatalf("expired evictions do not limit the current window: %+v", got)
 	}
 }
 

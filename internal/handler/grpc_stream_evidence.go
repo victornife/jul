@@ -36,11 +36,9 @@ func observeNativeGRPC(route, pool, scheme string) func(http.ResponseWriter, *ht
 		h := beginNativeGRPC(w, req, source, route, pool, scheme, "route_admission")
 		ctx := req.Context()
 		source.FenceDecision(h)
-		if h.Retained() {
-			req = req.WithContext(context.WithValue(ctx, nativeGRPCKey{}, h))
-			if req.Body != nil && req.Body != http.NoBody {
-				req.Body = &grpcMessageReader{ReadCloser: req.Body, observation: h, up: true}
-			}
+		req = req.WithContext(context.WithValue(ctx, nativeGRPCKey{}, h))
+		if req.Body != nil && req.Body != http.NoBody {
+			req.Body = &grpcMessageReader{ReadCloser: req.Body, observation: h, up: true}
 		}
 		return req, func(admissionErr error) {
 			if admissionErr != nil {
@@ -113,7 +111,7 @@ func grpcEvidenceOutcome(h *streamevidence.Handle, outcome, status, reason strin
 }
 
 func grpcEvidenceAttempt(h *streamevidence.Handle, classification upstream.AttemptClassification, err error, body bool) {
-	if !h.Retained() {
+	if h == nil {
 		return
 	}
 	outcome, reason := "no_attributable_status", string(classification.Reason())
@@ -161,7 +159,7 @@ func (r *grpcMessageReader) Read(p []byte) (int, error) {
 	if eof && r.response != nil {
 		r.response.Trailer.Del(streamevidence.GRPCReferenceHeader)
 	}
-	if !r.observation.Retained() {
+	if r.observation == nil {
 		return n, err
 	}
 	if r.up && err != nil && !eof {

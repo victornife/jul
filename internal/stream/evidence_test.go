@@ -192,19 +192,24 @@ func TestNativeTCPEvidenceRefusalDialAndRecovery(t *testing.T) {
 	s := newTestServer(t, Hooks{})
 	front := freeTCPAddr(t)
 	control := freeTCPAddr(t)
+	const poolName = "_stream:edge"
 	routes := []config.StreamServer{
-		{Listen: front, Protocol: "tcp", ProxyPass: "scoped", IdleTimeout: config.Duration(450 * time.Millisecond)},
+		{Listen: front, Protocol: "tcp", ProxyPass: poolName, IdleTimeout: config.Duration(450 * time.Millisecond)},
 		{Listen: control, Protocol: "tcp", ProxyPass: hostAddr},
 	}
-	ups := map[string]config.UpstreamConfig{"scoped": {
-		Name: "scoped", MaxFails: 1, FailTimeout: config.Duration(50 * time.Millisecond),
+	ups := map[string]config.UpstreamConfig{poolName: {
+		Name: poolName, MaxFails: 1, FailTimeout: config.Duration(50 * time.Millisecond),
 		Servers:    []config.UpstreamServer{{Address: hostAddr}},
 		Resilience: &config.ResilienceConfig{MaxActiveRequests: 1},
 	}}
 	if err := s.Reload(routes, ups); err != nil {
 		t.Fatal(err)
 	}
-	lookup := streamevidence.Scope{Protocol: "tcp", Listen: front, Pool: "scoped"}
+	lookup := streamevidence.Scope{Protocol: "tcp", Listen: front, Pool: poolName}
+	if got := s.ReadEvidence(lookup); len(got.Installed) != 1 || got.Installed[0].Pool != poolName ||
+		!got.Installed[0].PoolStateKnown || got.Installed[0].PoolCap != 1 {
+		t.Fatalf("named pool missing from filtered inventory: %+v", got.Installed)
+	}
 	dial := func(a string) *net.TCPConn {
 		t.Helper()
 		c, err := net.DialTimeout("tcp", a, time.Second)
@@ -254,6 +259,10 @@ func TestNativeTCPEvidenceRefusalDialAndRecovery(t *testing.T) {
 	next := dial(front)
 	checkEcho(next)
 	checkEcho(dial(control))
+	literal := awaitStreamRecord(t, s, streamevidence.Scope{Listen: control}, func(r streamevidence.Record) bool { return r.Stage == "relay" })
+	if literal.Pool != "" {
+		t.Fatalf("literal target leaked a synthesized pool name: %+v", literal)
+	}
 	awaitClosed(next)
 	awaitStreamRecord(t, s, lookup, func(r streamevidence.Record) bool { return r.Outcome == "local_read_idle_timeout" })
 	if got := s.ReadEvidence(streamevidence.Scope{Listen: control}); len(got.Installed) != 1 || got.Installed[0].Route == half.Route {
@@ -440,10 +449,11 @@ func TestNativeUDPEvidenceListenerCapReuseAndExpiry(t *testing.T) {
 	defer stop()
 	s := newTestServer(t, Hooks{})
 	addr, control := freeUDPAddr(t), freeUDPAddr(t)
+	const poolName = "_stream:edge"
 	if err := s.Reload([]config.StreamServer{
-		{Listen: addr, Protocol: "udp", ProxyPass: origin, MaxUDPSessions: 1, IdleTimeout: config.Duration(350 * time.Millisecond)},
+		{Listen: addr, Protocol: "udp", ProxyPass: poolName, MaxUDPSessions: 1, IdleTimeout: config.Duration(350 * time.Millisecond)},
 		{Listen: control, Protocol: "udp", ProxyPass: origin, MaxUDPSessions: 1},
-	}, nil); err != nil {
+	}, map[string]config.UpstreamConfig{poolName: {Name: poolName, Servers: []config.UpstreamServer{{Address: origin}}}}); err != nil {
 		t.Fatal(err)
 	}
 	dial := func(addr string) net.Conn {
@@ -469,7 +479,7 @@ func TestNativeUDPEvidenceListenerCapReuseAndExpiry(t *testing.T) {
 	first, other := dial(addr), dial(addr)
 	send(first, "create", true)
 	send(first, "reuse", true)
-	scope := streamevidence.Scope{Protocol: "udp", Listen: addr}
+	scope := streamevidence.Scope{Protocol: "udp", Listen: addr, Pool: poolName}
 	session := awaitStreamRecord(t, s, scope, func(r streamevidence.Record) bool {
 		return r.Stage == "session_installed" && r.Reused == 1 && r.Up == 2 && r.Down == 2
 	})

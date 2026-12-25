@@ -82,22 +82,24 @@ type Record struct {
 }
 
 type Snapshot struct {
-	Records        []Record
-	ActiveOmitted  int
-	RecentFull     bool
-	ReferenceLocal bool
+	Records           []Record
+	ActiveOmitted     int
+	RecentFull        bool
+	RecentOverwritten bool // A terminal record still in the readable window was evicted.
+	ReferenceLocal    bool
 }
 
 type Store struct {
-	mu      sync.Mutex
-	active  map[*Handle]struct{}
-	omitted int
-	recent  [Capacity]Record
-	next    int
-	full    bool
-	key     [32]byte
-	prefix  string
-	serial  uint64
+	mu            sync.Mutex
+	active        map[*Handle]struct{}
+	omitted       int
+	recent        [Capacity]Record
+	next          int
+	full          bool
+	latestEvicted time.Time
+	key           [32]byte
+	prefix        string
+	serial        uint64
 }
 
 type Handle struct {
@@ -240,6 +242,9 @@ func (s *Store) Note(r Record) {
 }
 
 func (s *Store) append(r Record) {
+	if evicted := s.recent[s.next].Ended; evicted.After(s.latestEvicted) {
+		s.latestEvicted = evicted
+	}
 	s.recent[s.next] = r
 	s.next = (s.next + 1) % Capacity
 	if s.next == 0 {
@@ -255,6 +260,8 @@ func (s *Store) Read(scope Scope, ref string, now time.Time) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out.ActiveOmitted, out.RecentFull = s.omitted, s.full
+	start := now.Add(-Window)
+	out.RecentOverwritten = !s.latestEvicted.IsZero() && !s.latestEvicted.Before(start)
 	out.ReferenceLocal = ref == "" || len(ref) >= len(s.prefix) && ref[:len(s.prefix)] == s.prefix
 	if !out.ReferenceLocal {
 		return out
@@ -267,7 +274,6 @@ func (s *Store) Read(scope Scope, ref string, now time.Time) Snapshot {
 		}
 		h.mu.Unlock()
 	}
-	start := now.Add(-Window)
 	for _, r := range s.recent {
 		if !r.Ended.IsZero() && !r.Ended.Before(start) && match(r) {
 			out.Records = append(out.Records, r)

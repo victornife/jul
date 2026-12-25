@@ -64,9 +64,13 @@ withdrawal are separate from backend transport errors.
 Each native owner keeps up to 256 active units and 256 terminal observations.
 Terminal observations are readable for up to 60 seconds; ring pressure can
 evict them earlier. Retained active units do not expire merely because of
-age. Over-cap active units are not retained, and their count is owner-wide,
-not an estimate for the selected route. Inventory displays up to 64 matching
-scopes. Each retained population row identifies its listener, route and
+age. Over-cap units are not retained while active and do not receive exact
+references, but their outcomes can enter the terminal ring on completion. Active
+omissions and terminal evictions are owner-wide signals, not estimates for
+the selected route. An installed scope with no matching observations is
+unverified rather than quiet while active units are omitted or evicted
+evidence would still be in the terminal window. Inventory displays up to 64
+matching scopes. Each retained population row identifies its listener, route and
 named pool when known. Populations can mix unit types (e.g. UDP sessions and new-datagram cap
 decisions), so do not turn them into a success rate or assume a quiet window
 means no traffic. A change of authorization or serving target invalidates

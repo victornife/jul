@@ -122,6 +122,68 @@ func TestDiagnoseNativeL4KeepsScopesSeparateAndDropsRevokedRead(t *testing.T) {
 	}
 }
 
+func TestDiagnoseNativeL4ReportsMissingEvidenceAtCapacity(t *testing.T) {
+	f := newDiagnoseFixture()
+	deps := f.deps()
+	deps.BuildCapabilities = func() buildcaps.Flags { return buildcaps.Flags{StreamProxy: true} }
+	live := deps.LiveSnapshot
+	deps.LiveSnapshot = func() server.LiveSnapshot {
+		snap := live()
+		snap.ActivationID = 4
+		return snap
+	}
+	store := streamevidence.New()
+	selected := streamevidence.Scope{Protocol: "tcp", Pool: "_stream:edge"}
+	other := streamevidence.Scope{Protocol: "tcp", Pool: "other"}
+	now := time.Now
+	deps.TryPinStreamPublication = func(uint64) func() { return func() {} }
+	deps.ReadStreamEvidence = func(scope streamevidence.Scope) streamevidence.Inventory {
+		return streamevidence.Inventory{
+			Activation: 2, Publication: streamevidence.Publication{InstalledUnder: 4},
+			Installed: []streamevidence.Installed{{Scope: selected}},
+			Snapshot:  store.Read(scope, "", now()),
+		}
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	read := func() adminapi.Diagnosis {
+		t.Helper()
+		status, d, raw := diagnoseRequest(t, s, `{"question":"stream","transport":"tcp","pool":"_stream:edge"}`, t.Context())
+		if status != http.StatusOK || d.LongLived == nil || len(d.LongLived.Installed) != 1 {
+			t.Fatalf("unexpected diagnosis: HTTP %d %s", status, raw)
+		}
+		return d
+	}
+	assertUnknown := func(d adminapi.Diagnosis, limitation string) {
+		t.Helper()
+		if d.LongLived.State != "unverified" || d.Code != adminapi.DiagnosisObservationUnavailable ||
+			d.Conclusion != adminapi.ConclusionUnknown || d.Freshness.State != "unknown" ||
+			len(d.LongLived.Population) != 0 || !strings.Contains(strings.Join(d.Limitations, "\n"), limitation) {
+			t.Fatalf("missing capacity uncertainty: %+v", d)
+		}
+	}
+
+	if d := read(); d.LongLived.State != "quiet" {
+		t.Fatalf("empty store with no capacity loss: %+v", d)
+	}
+	for range streamevidence.Capacity {
+		store.Start(streamevidence.Record{Scope: other}, false)
+	}
+	omitted := store.Start(streamevidence.Record{Scope: selected, Activation: 2}, false)
+	assertUnknown(read(), "omitted active units at capacity")
+	omitted.Finish("relay", "peer_read_eof", "")
+	if d := read(); d.LongLived.State != "observed" || len(d.LongLived.Population) != 1 {
+		t.Fatalf("omitted active work not observable on completion: %+v", d)
+	}
+	for range streamevidence.Capacity {
+		store.Note(streamevidence.Record{Scope: other})
+	}
+	assertUnknown(read(), "overwrote terminal observations within the retention window")
+	now = func() time.Time { return time.Now().Add(2 * streamevidence.Window) }
+	if d := read(); d.LongLived.State != "quiet" || !d.LongLived.RecentRingWrapped {
+		t.Fatalf("historical wrap limits a newer retention window: %+v", d)
+	}
+}
+
 func TestDiagnoseNativeLongLivedCapabilitiesAndDenial(t *testing.T) {
 	f := newDiagnoseFixture()
 	deps := f.deps()
