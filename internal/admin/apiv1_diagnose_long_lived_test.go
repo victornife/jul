@@ -20,11 +20,48 @@ import (
 	"jul/internal/upstream"
 )
 
+func TestDiagnoseGRPCReportsCurrentWithdrawalSeparatelyFromOldCalls(t *testing.T) {
+	f := newDiagnoseFixture()
+	deps := f.deps()
+	deps.BuildCapabilities = func() buildcaps.Flags { return buildcaps.Flags{GRPC: true} }
+	route := "withdrawn-route"
+	cfg := &f.cfg.Servers[0]
+	cfg.Locations[0].GRPC, cfg.Locations[0].Withdrawn = true, true
+	cfg.Locations[0].RouteID = &route
+	f.cfg.Servers = append(f.cfg.Servers, config.ServerConfig{Listen: cfg.Listen, H2C: true})
+	store := streamevidence.New()
+	live := deps.LiveSnapshot
+	deps.LiveSnapshot = func() server.LiveSnapshot {
+		snap := live()
+		snap.NativeGRPC, snap.ActivationID = store, 4
+		snap.Listeners = map[string]server.BoundListenerInfo{cfg.Listen: {}}
+		return snap
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	read := func() adminapi.Diagnosis {
+		t.Helper()
+		_, d, _ := diagnoseRequest(t, s, `{"question":"grpc_stream","route_id":"withdrawn-route"}`, t.Context())
+		return d
+	}
+	if d := read(); d.Code != "stream.route_withdrawn" || len(d.LongLived.Installed) != 1 || !d.LongLived.Installed[0].Withdrawn {
+		t.Fatalf("withdrawn route reported quiet: %+v", d)
+	}
+	old := store.Start(streamevidence.Record{
+		Scope:      streamevidence.Scope{Protocol: "grpc", Listen: cfg.Listen, Route: route},
+		Activation: 3, Generation: 1,
+	}, true)
+	old.Finish("upstream_headers", "upstream_status", "")
+	if d := read(); d.Code != "stream.route_withdrawn" || len(d.LongLived.Population) != 1 ||
+		d.LongLived.Population[0].Freshness != "superseded" {
+		t.Fatalf("old call masked current withdrawal: %+v", d)
+	}
+}
+
 func TestDiagnoseNativeL4KeepsScopesSeparateAndDropsRevokedRead(t *testing.T) {
 	f := newDiagnoseFixture()
 	deps := f.deps()
 	deps.BuildCapabilities = func() buildcaps.Flags { return buildcaps.Flags{StreamProxy: true} }
-	first := streamevidence.Scope{Protocol: "tcp", Listen: "127.0.0.1:16000", Route: "tcp-first", Pool: "first"}
+	first := streamevidence.Scope{Protocol: "tcp", Listen: "127.0.0.1:16000", Route: "tcp-first", Pool: "edge:read"}
 	second := streamevidence.Scope{Protocol: "tcp", Listen: "127.0.0.1:16001", Route: "tcp-second", Pool: "second"}
 	var s *Server
 	var revoke bool
@@ -51,10 +88,18 @@ func TestDiagnoseNativeL4KeepsScopesSeparateAndDropsRevokedRead(t *testing.T) {
 	const req = `{"question":"stream","transport":"tcp"}`
 	_, observed, _ := diagnoseRequest(t, s, req, t.Context())
 	l := observed.LongLived
-	if l == nil || l.State != "observed" || len(l.Population) != 2 || l.Population[0].Scope.Pool != "first" ||
+	if l == nil || l.State != "observed" || len(l.Population) != 2 || l.Population[0].Scope.Pool != first.Pool ||
 		l.Population[1].Scope.Pool != "second" || l.Installed[0].PoolState.Active != 1 ||
 		!strings.Contains(observed.NextCheck.Confirm, "admission occupancy") {
 		t.Fatalf("native populations or operator hint were conflated: %+v", observed)
+	}
+	selector, err := json.Marshal(adminapi.DiagnoseRequest{Question: "stream", Pool: l.Installed[0].Pool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, selected, raw := diagnoseRequest(t, s, string(selector), t.Context())
+	if code != http.StatusOK || selected.Scope.Pool != first.Pool || selected.LongLived == nil {
+		t.Fatalf("discovered pool did not round-trip: %d %s", code, raw)
 	}
 	revoke = true
 	_, denied, raw := diagnoseRequest(t, s, req, t.Context())

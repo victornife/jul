@@ -340,7 +340,7 @@ func TestRemoteDiagnoseGRPCHumanEvidence(t *testing.T) {
 }
 
 func TestRemoteDiagnoseNativeTCPDistinguishesAdmissionFromDial(t *testing.T) {
-	scope := adminapi.DiagnosisStreamScope{Transport: "tcp", Listen: "127.0.0.1:16000", RouteID: "route", Pool: "tcp-echo"}
+	scope := adminapi.DiagnosisStreamScope{Transport: "tcp", Listen: "127.0.0.1:16000", RouteID: "route", Pool: "edge:read"}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req adminapi.DiagnoseRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

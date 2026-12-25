@@ -245,6 +245,9 @@ streams, and select a route from the installed list. The authorized API is
 `POST /api/v1/diagnose` with `{"question":"grpc_stream","route_id":"..."}`.
 Both `status:read` and `observability:read` are required. These reads work
 without access logs, tracing or an Ask Jul provider, and never send a call.
+An installed route marked `withdrawn` rejects new calls before stream
+recording. For an entirely withdrawn selection, `stream.route_withdrawn`
+reports the current route state separately from retained earlier calls.
 
 For one call, use the `Jul-Stream-Reference` response header as
 `--stream-ref` (`stream_ref` in the API), with an optional scope filter. Jul
@@ -254,6 +257,8 @@ headers, use the aggregate view to see retained work. If the reference is
 missing, evicted, expired or out of scope, Diagnose does not guess. The
 separate `grpc` question still uses the existing completed-request access
 record for the unary/transcoding workflow.
+When the active sample store is full, an untracked call can still contribute
+a bounded terminal outcome, but receives no exact reference.
 
 Read the last observed setup stage, whether the native transport was called,
 and an opaque backend-member label where selection occurred. Wire message

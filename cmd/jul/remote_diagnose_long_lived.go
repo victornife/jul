@@ -18,6 +18,9 @@ func renderLongLivedFinding(w io.Writer, d *adminapi.DiagnosisLongLived) {
 	fmt.Fprintf(w, "Native evidence: %s (%s), activation %d\n", d.Owner, d.State, d.Activation)
 	for _, s := range d.Installed {
 		fmt.Fprintf(w, "  Installed: %s %s", s.Transport, s.Listen)
+		if s.Withdrawn {
+			fmt.Fprint(w, " withdrawn")
+		}
 		for _, item := range []struct{ key, value string }{
 			{"route", s.RouteID}, {"pool", s.Pool}, {"scheme", s.PoolScheme}, {"match", s.Match},
 		} {

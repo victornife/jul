@@ -48,6 +48,7 @@ func TestNativeEvidenceActiveSaturationAndCleanup(t *testing.T) {
 	for i := range all {
 		all[i] = s.Start(Record{Scope: Scope{Protocol: "tcp"}}, true)
 	}
+
 	active := s.Read(Scope{Protocol: "tcp"}, "", time.Now())
 	if len(active.Records) != Capacity || active.ActiveOmitted != 8 || all[Capacity].Reference() != "" {
 		t.Fatalf("wrong saturation: retained=%d omitted=%d", len(active.Records), active.ActiveOmitted)
@@ -68,6 +69,28 @@ func TestNativeEvidenceActiveSaturationAndCleanup(t *testing.T) {
 	for _, r := range done.Records {
 		if r.Ended.IsZero() || r.Up != 1 {
 			t.Fatal("incomplete terminal observation")
+		}
+	}
+
+}
+
+func TestSaturatedStoreRetainsScopedTerminalRefusal(t *testing.T) {
+	s := New()
+	for i := 0; i < Capacity; i++ {
+		s.Start(Record{Scope: Scope{Protocol: "tcp", Listen: ":1000"}}, true)
+	}
+	for _, protocol := range []string{"tcp", "grpc"} {
+		scope := Scope{Protocol: protocol, Listen: ":2000"}
+		h := s.Start(Record{Scope: scope, Activation: 7}, true)
+		if h.Retained() || h.Reference() != "" {
+			t.Fatal("saturated handle should not claim an active slot")
+		}
+		h.Update(func(r *Record) { r.Pool = "edge" })
+		h.Finish("upstream_admission", "admission_refused", "capacity")
+		got := s.Read(scope, "", time.Now())
+		if len(got.Records) != 1 || got.Records[0].Outcome != "admission_refused" ||
+			got.Records[0].Pool != "edge" || got.Records[0].Activation != 7 {
+			t.Fatalf("%s refusal lost: %+v", protocol, got)
 		}
 	}
 }

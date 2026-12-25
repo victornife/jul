@@ -430,6 +430,7 @@ const StreamScopeSchema = z.object({
   pool: z.string().optional(),
   pool_scheme: z.enum(["http", "https"]).optional(),
   match: z.string().optional(),
+  withdrawn: z.boolean().optional(),
   occupancy: z.object({ active: z.number(), pending: z.number(), cap: z.number().optional() }).optional(),
   pool_state: z.object({
     members: z.number(), active: z.number(), pending: z.number(), cap: z.number().optional(),

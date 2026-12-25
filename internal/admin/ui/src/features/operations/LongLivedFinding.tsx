@@ -41,6 +41,7 @@ export function LongLivedFinding({
                 {scope.transport} {scope.listen} {scope.route_id ? `route=${scope.route_id} ` : ""}
                 {scope.pool ? `pool=${scope.pool} ` : ""}{scope.pool_scheme ? `scheme=${scope.pool_scheme} ` : ""}
                 {scope.match ? `match=${scope.match} ` : ""}
+                {scope.withdrawn ? "withdrawn " : ""}
                 {scope.occupancy ?
                   `listener active=${String(scope.occupancy.active)} pending=${String(scope.occupancy.pending)} cap=${String(scope.occupancy.cap ?? 0)} ` : ""}
                 {scope.pool_state ?

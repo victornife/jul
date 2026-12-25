@@ -252,6 +252,8 @@ The grant is `status:read` plus `observability:read`. There are no exact
 L4 references and no diagnostic probes. If installation is degraded,
 check the authorized status and use native configuration preflight or the
 file owner's workflow before attempting recovery.
+When active samples fill the store, completed untracked connections still
+contribute terminal outcomes to the bounded recent ring.
 
 - **TCP:** use listener occupancy, selected/default route and native
   `upstream_admission` versus `backend_dial` to distinguish a refusal that

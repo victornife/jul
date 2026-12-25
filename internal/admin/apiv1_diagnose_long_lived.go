@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"jul/internal/adminapi"
 	"jul/internal/config"
@@ -33,10 +35,15 @@ func normalizeLongLivedScope(sc adminapi.DiagnosisScope, req adminapi.DiagnoseRe
 		req.Change != nil || req.SNI != "" || req.TLSCheck || req.ApplyID != "" || req.SentUnder != nil {
 		return sc, "long-lived diagnosis accepts only a native scope, gRPC stream reference and optional target"
 	}
+	validPool := validDiagnosisPool
+	if sc.Question == adminapi.DiagnosisQuestionStream {
+		validPool = validStreamDiagnosisPool
+	}
 	if len(sc.Listen) > 256 || strings.ContainsAny(sc.Listen, "\x00\r\n\t") ||
-		(sc.RouteID != "" && !validTriageRouteID(sc.RouteID)) || (sc.Pool != "" && !validDiagnosisPool(sc.Pool)) {
+		(sc.RouteID != "" && !validTriageRouteID(sc.RouteID)) || (sc.Pool != "" && !validPool(sc.Pool)) {
 		return sc, "invalid long-lived listener, route ID or upstream name"
 	}
+
 	if sc.Question == adminapi.DiagnosisQuestionStream {
 		if sc.StreamRef != "" || sc.PoolScheme != "" || (sc.Transport != "" && sc.Transport != "tcp" && sc.Transport != "udp") {
 			return sc, "L4 diagnosis accepts tcp or udp transport and does not support exact references or pool schemes"
@@ -50,6 +57,12 @@ func normalizeLongLivedScope(sc adminapi.DiagnosisScope, req adminapi.DiagnoseRe
 		return sc, "invalid Jul-Stream-Reference"
 	}
 	return sc, ""
+}
+
+func validStreamDiagnosisPool(name string) bool {
+	return len(name) <= streamSelectorLabelSize && utf8.ValidString(name) &&
+		strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) == -1 &&
+		!redact.Global().Overlaps(name)
 }
 
 func validGRPCStreamReference(ref string) bool {
@@ -131,6 +144,7 @@ func (s *Server) readLongLivedDiagnosis(ctx context.Context, live server.LiveSna
 	d.Provenance.EvidenceReads, d.Provenance.RecordsRead = 1, len(inv.Records)
 	for _, inst := range inv.Installed {
 		scope := projectStreamScope(inst.Scope)
+		scope.Withdrawn = inst.Withdrawn
 		if !grpc && strings.HasPrefix(inst.Match, "sni=") {
 			scope.Match = redact.Global().ApplyQuoted(inst.Match)
 			if len(scope.Match) > streamSelectorLabelSize {
@@ -202,6 +216,11 @@ func (s *Server) readLongLivedDiagnosis(ctx context.Context, live server.LiveSna
 			l.State, d.Code, d.Summary = "pending", adminapi.DiagnosisObservationUnavailable, "The L4 owner has not confirmed installation for this serving target."
 			d.NextCheck.Confirm = "Refresh the diagnosis after the L4 owner completes the serving publication."
 		}
+	} else if grpc && d.Scope.StreamRef == "" && !inv.Truncated && len(inv.Installed) > 0 &&
+		!slices.ContainsFunc(inv.Installed, func(inst streamevidence.Installed) bool { return !inst.Withdrawn }) {
+		l.State, d.Code, d.Summary = "withdrawn", "stream.route_withdrawn", "The current gRPC route is withdrawn; new calls are rejected before stream recording. Retained observations describe earlier calls."
+		d.Freshness.State, d.Conclusion = "current", adminapi.ConclusionObserved
+		d.NextCheck.Confirm = "Review the current route withdrawal before making another call. Earlier stream observations do not prove the route is available."
 	} else {
 		addLongLivedNextCheck(&d)
 	}
@@ -299,7 +318,7 @@ func (s *Server) grpcStreamInventory(live server.LiveSnapshot, filter streamevid
 				out.Truncated = true
 				return out
 			}
-			row := streamevidence.Installed{Scope: sc, Match: loc.Match.Path}
+			row := streamevidence.Installed{Scope: sc, Match: loc.Match.Path, Withdrawn: loc.Withdrawn}
 			if sc.Pool != "" && s.deps.PoolHealth != nil {
 				state, found, current := s.deps.PoolHealth(live.Generation, upstream.PoolSnapshotKey{Name: sc.Pool, Scheme: sc.Scheme}, 0)
 				if found && !state.Superseded && current() {

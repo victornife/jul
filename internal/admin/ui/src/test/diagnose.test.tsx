@@ -389,14 +389,15 @@ describe("diagnose panel", () => {
   });
 
   it("renders L4 occupancy and a native datagram cap drop without implying dispatch", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
-      expect(requestBody(init)).toEqual({ question: "stream", transport: "udp", listen: "127.0.0.1:5353" });
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      expect(requestBody(init)).toEqual({ question: "stream", transport: "udp", listen: "127.0.0.1:5353",
+        ...(fetch.mock.calls.length === 2 ? { pool: "edge:read" } : {}) });
       const d: Diagnosis = {
         ...finding(), scope: { method: "", host: "", path: "", question: "stream", transport: "udp" }, evidence: [],
         long_lived: {
           owner: "l4_stream_server", state: "observed", activation: 3, active_capacity: 256, recent_capacity: 256,
           window_seconds: 60, active_omitted: 0, recent_ring_wrapped: false, scope_limit_reached: false,
-          installed: [{ transport: "udp", listen: "127.0.0.1:5353", occupancy: { active: 1, pending: 0, cap: 1 } }],
+          installed: [{ transport: "udp", listen: "127.0.0.1:5353", pool: "edge:read", occupancy: { active: 1, pending: 0, cap: 1 } }],
           population: [{ scope: { transport: "udp", listen: "127.0.0.1:5353" },
             transport: "udp", phase: "terminal", freshness: "current", activation: 3, stage: "session_admission",
             outcome: "datagram_dropped_at_active_cap", dispatched: false, count: 1, up: 0, down: 0, reused: 0 },
@@ -419,6 +420,10 @@ describe("diagnose panel", () => {
     expect(evidence).toHaveTextContent("datagram_dropped_at_active_cap; dispatch=false");
     expect(evidence).toHaveTextContent("dial attempts=2 failures=1; last dial failure=connection_refused; pool decision provenance=unknown");
     expect(within(evidence).getByLabelText("Retained native population")).toHaveTextContent("listener=127.0.0.1:5353");
+    fireEvent.click(within(evidence).getByRole("button", { name: "Select edge:read" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Diagnose$/ }));
+    expect(await screen.findByRole("region", { name: "Native stream evidence" })).toHaveTextContent("pool=edge:read");
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("reads a stable route auth window without requesting or proposing a transaction", async () => {

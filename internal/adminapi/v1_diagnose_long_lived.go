@@ -27,6 +27,7 @@ type DiagnosisStreamScope struct {
 	Pool       string                    `json:"pool,omitempty"`
 	PoolScheme string                    `json:"pool_scheme,omitempty"`
 	Match      string                    `json:"match,omitempty"`
+	Withdrawn  bool                      `json:"withdrawn,omitempty"`
 	Occupancy  *DiagnosisStreamOccupancy `json:"occupancy,omitempty"`
 	PoolState  *DiagnosisStreamPoolState `json:"pool_state,omitempty"`
 }

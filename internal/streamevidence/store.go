@@ -41,6 +41,7 @@ func (s Scope) Matches(other Scope) bool { return s.matches(other) }
 type Installed struct {
 	Scope
 	Match                            string
+	Withdrawn                        bool
 	Active, Pending, Cap             int
 	OccupancyKnown                   bool
 	Members                          int
@@ -125,7 +126,7 @@ func (s *Store) Start(r Record, exact bool) *Handle {
 	defer s.mu.Unlock()
 	if len(s.active) == Capacity {
 		s.omitted++
-		return &Handle{store: s, skipped: true}
+		return &Handle{store: s, record: r, skipped: true}
 	}
 	if exact {
 		s.serial++
@@ -146,7 +147,7 @@ func (h *Handle) Reference() string {
 func (h *Handle) Retained() bool { return h != nil && !h.skipped }
 
 func (h *Handle) Update(update func(*Record)) {
-	if h == nil || h.skipped {
+	if h == nil {
 		return
 	}
 	h.mu.Lock()
@@ -169,7 +170,7 @@ func (h *Handle) Backend(identity string) string {
 }
 
 func (h *Handle) Progress(up bool, n uint64) {
-	if h == nil || h.skipped {
+	if h == nil {
 		return
 	}
 	if up {
@@ -180,13 +181,13 @@ func (h *Handle) Progress(up bool, n uint64) {
 }
 
 func (h *Handle) InputEnded() {
-	if h != nil && !h.skipped {
+	if h != nil {
 		h.inputEOF.Store(true)
 	}
 }
 
 func (h *Handle) Reuse() {
-	if h != nil && !h.skipped {
+	if h != nil {
 		h.reused.Add(1)
 	}
 }
@@ -206,9 +207,9 @@ func (h *Handle) Finish(stage, outcome, reason string) {
 	defer s.mu.Unlock()
 	if h.skipped {
 		s.omitted--
-		return
+	} else {
+		delete(s.active, h)
 	}
-	delete(s.active, h)
 	h.mu.Lock()
 	r := h.copy()
 	h.mu.Unlock()
