@@ -83,6 +83,7 @@ export default defineConfig({
         "e2e/diagnose-real-server.spec.ts",
         "e2e/diagnose-waf-verification-real-server.spec.ts",
         "e2e/diagnose-admission-real-server.spec.ts",
+        "e2e/diagnose-http3-real-server.spec.ts",
         "e2e/diagnose-auth-real-server.spec.ts",
         "e2e/diagnose-grpc-real-server.spec.ts",
       ],

@@ -224,6 +224,7 @@ type Diagnosis struct {
 	Triage          *DiagnosisTriage           `json:"triage,omitempty"`
 	Change          *DiagnosisChange           `json:"change,omitempty"`
 	WAFVerification *DiagnosisWAFVerification  `json:"waf_verification,omitempty"`
+	HTTP3           *DiagnosisHTTP3            `json:"http3,omitempty"`
 	Lifecycle       *DiagnosisLifecycle        `json:"lifecycle,omitempty"`
 	Auth            *DiagnosisAuth             `json:"auth,omitempty"`
 	Pressure        *DiagnosisPressure         `json:"pressure,omitempty"`

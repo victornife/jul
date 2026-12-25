@@ -1005,6 +1005,7 @@ func allHelpTopics() []helpTopic {
 				"jul diagnose --question auth --route-id ID [--target-version V --target-boot ID] [--json]",
 				"jul diagnose --question pressure [--target-version V --target-boot ID] [--json]",
 				"jul diagnose --question admission --listen ADDR [--target-version V --target-boot ID] [--json]",
+				"jul diagnose --question http3 [--host NAME] [--listen ADDR] [--target-version V --target-boot ID] [--json]",
 				"jul diagnose --question discovery --pool NAME [--pool-scheme http|https] [--target-version V --target-boot ID] [--json]",
 				"Use --scheme https when the diagnosed request arrived over TLS; the default is http.",
 			},

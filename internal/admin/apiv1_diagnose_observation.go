@@ -21,9 +21,25 @@ import (
 type nativeObservationReader func(context.Context, server.LiveSnapshot, adminapi.Diagnosis, func() bool) adminapi.Diagnosis
 
 func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request, scope adminapi.DiagnosisScope, req adminapi.DiagnoseRequest, read nativeObservationReader) (adminapi.Diagnosis, int, error) {
-	live := s.liveSnapshot()
+	auth := s.requestAdminSnapshot(r)
+	authorized := func() bool { return s.currentAuth() == auth }
+	http3 := scope.Question == adminapi.DiagnosisQuestionHTTP3
+	credentialRequired := http3 || scope.Question == adminapi.DiagnosisQuestionWAFVerify
+	mayRead := authorized
+	if credentialRequired {
+		mayRead = func() bool {
+			return authorized() && callerHas(r, rbac.StatusRead) && callerHas(r, rbac.ObservabilityRead) &&
+				currentObservationCredential(r, auth)
+		}
+	}
+	var live server.LiveSnapshot
+	var target adminapi.DiagnosisTarget
+	if !http3 || mayRead() {
+		live = s.liveSnapshot()
+		target = s.diagnosisTarget(live)
+	}
 	d := adminapi.Diagnosis{
-		Schema: adminapi.DiagnosisSchemaV1, Scope: scope, Target: s.diagnosisTarget(live),
+		Schema: adminapi.DiagnosisSchemaV1, Scope: scope, Target: target,
 		Conclusion: adminapi.ConclusionUnknown, Attribution: adminapi.AttributionUnknown,
 		Simulation: adminapi.DiagnosisSimulation{Intent: "unknown"},
 		Evidence:   []adminapi.DiagnosisEvidence{},
@@ -38,20 +54,19 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		if code == adminapi.DiagnosisStaleGeneration {
 			d.Freshness.State = "stale"
 		}
+		if http3 && code == adminapi.DiagnosisPermissionDenied {
+			d.Target = adminapi.DiagnosisTarget{}
+			d.Freshness.GenerationActivatedAt = ""
+		}
 		return d, 0, nil
 	}
 	snapshotScope := scope.Question == adminapi.DiagnosisQuestionAuth || scope.Question == adminapi.DiagnosisQuestionPressure ||
 		scope.Question == adminapi.DiagnosisQuestionAdmission || scope.Question == adminapi.DiagnosisQuestionDiscovery ||
-		scope.Question == adminapi.DiagnosisQuestionWAFVerify
+		credentialRequired
 	if !snapshotScope && diagnose.TargetMismatch(req.Target, d.Target) {
 		return unknown(adminapi.DiagnosisTargetMismatch, "The supplied target is not serving. No evidence was read.")
 	}
-	auth := s.requestAdminSnapshot(r)
-	credentialRequired := scope.Question == adminapi.DiagnosisQuestionWAFVerify
-	authorized := func() bool {
-		return s.currentAuth() == auth && (!credentialRequired || currentObservationCredential(r, auth))
-	}
-	if s.currentAuth() != auth || !callerHas(r, rbac.StatusRead) {
+	if !authorized() || !callerHas(r, rbac.StatusRead) {
 		return unknown(adminapi.DiagnosisPermissionDenied, "Evidence requires current status:read permission.")
 	}
 	if scope.Question != adminapi.DiagnosisQuestionTLS && scope.Question != adminapi.DiagnosisQuestionBackendTLS &&
@@ -59,11 +74,11 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		!callerHas(r, rbac.ObservabilityRead) {
 		return unknown(adminapi.DiagnosisPermissionDenied, "This evidence requires current status:read and observability:read permissions.")
 	}
+	if credentialRequired && !mayRead() {
+		return unknown(adminapi.DiagnosisPermissionDenied, "This evidence requires a current credential. No evidence is disclosed.")
+	}
 	if snapshotScope && diagnose.TargetMismatch(req.Target, d.Target) {
 		return unknown(adminapi.DiagnosisTargetMismatch, "The supplied target is not serving. No evidence was read.")
-	}
-	if credentialRequired && !authorized() {
-		return unknown(adminapi.DiagnosisPermissionDenied, "This evidence requires a current credential.")
 	}
 	if diagnose.TargetMismatch(req.SentUnder, d.Target) {
 		return unknown(adminapi.DiagnosisStaleGeneration, "The supplied reference belongs to a superseded serving target.")
@@ -71,10 +86,13 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	if d.Target.Generation == 0 || d.Target.BootID == "" || d.Target.ServingVersion == "" || live.ActivatedAt.IsZero() {
 		return unknown(adminapi.DiagnosisObservationUnavailable, "The evidence cannot be bound to a verifiable serving target.")
 	}
+	if http3 && live.ListenersChanging {
+		return unknown(adminapi.DiagnosisStaleGeneration, "Listener activation or retirement is in progress. Refresh the diagnosis.")
+	}
 	input := d
 	ready := startDiagnosisWorker(s, r, func() adminapi.Diagnosis {
-		if ctx.Err() == nil && authorized() {
-			return read(ctx, live, input, authorized)
+		if ctx.Err() == nil && mayRead() {
+			return read(ctx, live, input, mayRead)
 		}
 		return input
 	})
@@ -103,10 +121,10 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		defer release()
 	}
 	end := s.liveSnapshot()
-	if snapshotScope && !authorized() {
+	if snapshotScope && !mayRead() {
 		return unknown(adminapi.DiagnosisPermissionDenied, "Authorization changed during the read. No evidence is disclosed.")
 	}
-	if s.diagnosisTarget(end) != d.Target || end.ActivationID != live.ActivationID {
+	if s.diagnosisTarget(end) != d.Target || end.ActivationID != live.ActivationID || http3 && end.ListenersChanging {
 		return unknown(adminapi.DiagnosisStaleGeneration, "The serving target changed while evidence was read.")
 	}
 	return observed, observed.Provenance.EvidenceReads, nil

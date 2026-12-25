@@ -16,6 +16,14 @@ import (
 	"jul/internal/waf"
 )
 
+func TestWAFVerificationCredentialExpiry(t *testing.T) {
+	testNativeDiagnosisCredentialExpiry(t, adminapi.DiagnosisQuestionWAFVerify)
+}
+
+func TestWAFVerificationOIDCLogoutDuringDisclosure(t *testing.T) {
+	testOIDCAdminFlowRBACReloadAndAudit(t, adminapi.DiagnosisQuestionWAFVerify, `{"question":"waf_verify","waf_verification":{}}`)
+}
+
 func TestWAFVerificationRejectsReplayAndAmbiguousReferences(t *testing.T) {
 	id := "wob_" + strings.Repeat("a", 32)
 	req := adminapi.DiagnoseRequest{Question: "waf_verify", WAFVerification: &adminapi.WAFVerificationRequest{BenignObservation: id}}

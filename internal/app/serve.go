@@ -739,16 +739,17 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		}
 
 		coordinator = &ConfigApplyCoordinator{
-			Versions:        options.versions,
-			BaseCtx:         ctx,
-			Path:            configPath,
-			Preflight:       &pf,
-			SubmitReload:    submitReload,
-			LiveSnapshot:    srv.LiveSnapshot,
-			WatchDigest:     &lastAdminDigest,
-			PlannedRestart:  sharedStore,
-			Authority:       authority,
-			ManagedBaseline: managedBaseline,
+			Versions:                 options.versions,
+			BaseCtx:                  ctx,
+			Path:                     configPath,
+			Preflight:                &pf,
+			SubmitReload:             submitReload,
+			LiveSnapshot:             srv.LiveSnapshot,
+			TryPinServingPublication: srv.TryPinServingPublication,
+			WatchDigest:              &lastAdminDigest,
+			PlannedRestart:           sharedStore,
+			Authority:                authority,
+			ManagedBaseline:          managedBaseline,
 		}
 		// Drain the drift-assessment requests scheduled by the watcher/SIGHUP
 		// consumers now that the coordinator exists to service them.
@@ -765,13 +766,16 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		}()
 
 		// Reconcile planned-restart sidecar files after the data plane is live.
-		// Using OnInitialGenerationReady ensures reconciliation fires only after
-		// all startup listeners have bound successfully. On any startup failure
-		// the hook is never called and recovery files are preserved.
+		// TCP can be ready without QUIC. Do not treat that as adoption of
+		// a staged restart or remove the operator's rollback files.
 		srv.OnInitialGenerationReady = func() {
-			if err := sharedStore.Reconcile(); err != nil {
+			quicFailed, reconcileErr := coordinator.ReconcileStartupPlannedRestart()
+			if quicFailed {
+				log.Warn("QUIC startup incomplete; preserving planned-restart recovery files")
+			}
+			if reconcileErr != nil {
 				log.Warn("planned-restart reconciliation warning (manual recovery may be needed)",
-					"error", err,
+					"error", reconcileErr,
 					"backup", configPath+".pending-restart.bak",
 				)
 			}
@@ -1445,6 +1449,16 @@ func toAdminAdoptPreviewResult(a AdoptExternalAssessment) admin.AdoptPreviewResu
 	}
 	admin.AddDownloadPacingAdoptionWarnings(&out, a.servingEffective, a.candidateEffective)
 	return out
+}
+
+func startupQUICFailed(live server.LiveSnapshot) bool {
+	for _, listener := range live.Listeners {
+		switch listener.HTTP3State().Failure {
+		case server.HTTP3BindFailed, server.HTTP3AddressInUse, server.HTTP3ActivationFailed, server.HTTP3AcceptLoopFailed:
+			return true
+		}
+	}
+	return false
 }
 
 // buildRBACPolicy constructs an rbac.Policy from the already-secrets-expanded

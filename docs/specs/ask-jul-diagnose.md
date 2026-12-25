@@ -991,6 +991,41 @@ versioned response and the real embedded Console. Repeat with labels
 disabled and with a route without a stable ID. Exercise denied and
 superseded reads without creating application requests or apply records.
 
+## HTTP/3 serving listener
+
+`question: "http3"` takes an optional `listen` address, `host` name or IP,
+and expected `target`. Both `status:read` and `observability:read` are
+required before inventory or evidence lookup. No request fields, probe,
+provider handoff or mutation are supported. A request with no selector lists
+up to 32 installed addresses; a host resolves against the installed router.
+Prefer named matches over default fallback, and require an address when
+multiple matches remain. The stable listener key is the configured address
+within the target boot, not a server block index.
+
+The `http3` object carries the serving activation, build capability, and
+installed listener if one is selected. `alt_svc` and the local failure reason
+are sampled from the same atomic listener owner. Starting with a failed UDP
+bind is distinct from a running accept loop ending. Neither condition is
+repaired by a route publication or an advertisement max-age change. The
+installed listener view does not read a rejected candidate as serving.
+
+The listener keeps two samples per measured protocol (HTTP/1.1, H2, H3)
+from separate handler activations, coalescing updates within one second
+unless a fresh QUIC connection replaces a reused sample. Samples expire
+after 60 seconds. The sample is a local handler
+completion, not proof of successful content, origin reachability, client
+delivery or successful network negotiation outside Jul. Completion on an
+older handler activation never verifies the current one. The sibling TCP
+sample and current advertisement do not establish that a client attempted
+H3 or fell back. The findings reuse the TLS policy/mTLS and connection
+admission owners with their own windows and permissions. External UDP
+reachability, client caching and client trust remain unknown to Diagnose.
+
+For recovery, follow the [listener runbook](../http3.md#diagnose-a-listener)
+and compare independent TLS-verified H3 and TCP exchanges on the intended
+boot and activation. Use the native reload question to investigate a
+rejected publication.
+
 ## Route authentication and guarded egress
 
 `question: "auth"` resolves a unique, bound stable route ID under `status:read`

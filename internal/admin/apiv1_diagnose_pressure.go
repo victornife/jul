@@ -140,10 +140,10 @@ func (s *Server) readAdmission(ctx context.Context, live server.LiveSnapshot, d 
 	quicState := "unavailable"
 	if !s.deps.HTTP3Compiled {
 		quicState = "capability_unavailable"
-	} else if !bound.H3 {
-		quicState = "not_installed"
 	} else if bound.QUICAdmissionDegraded() {
 		quicState = "degraded"
+	} else if !bound.H3 {
+		quicState = "not_installed"
 	}
 	quicFinding := projectGate("quic", "listener.quic_cap", quic, quicOK, quicState)
 	d.Admission = &adminapi.DiagnosisAdmission{ActivationID: live.ActivationID, Transports: []adminapi.DiagnosisTransportGate{tcpFinding, quicFinding}}

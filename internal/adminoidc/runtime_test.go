@@ -341,6 +341,33 @@ func TestSessionIdleAbsoluteExpiryCapacityAndCleanup(t *testing.T) {
 		t.Fatal("expired transactions retained")
 	}
 }
+
+func TestRevalidationDoesNotExtendOrDeleteSession(t *testing.T) {
+	r, _, c, srv := fixture(t)
+	start := time.Now()
+	now := start
+	r.now = func() time.Time { return now }
+	if login(t, c, srv).StatusCode != http.StatusOK {
+		t.Fatal("login failed")
+	}
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, srv.URL, nil)
+	for _, cookie := range c.Jar.Cookies(u) {
+		req.AddCookie(cookie)
+	}
+	now = start.Add(r.cfg.SessionIdle.Std() / 2)
+	if _, err := r.Revalidate(req); err != nil {
+		t.Fatalf("active session was denied: %v", err)
+	}
+	now = start.Add(r.cfg.SessionIdle.Std() + time.Second)
+	if _, err := r.Revalidate(req); err != ErrUnauthenticated || r.sessionCount.Load() != 1 {
+		t.Fatalf("passive check accepted or mutated expired session: %v", err)
+	}
+}
+
 func TestGroupMappingAndSubjectPrecedence(t *testing.T) {
 	r, _, _, _ := fixture(t)
 	r.cfg.GroupClaim = "https://jul.example/groups"

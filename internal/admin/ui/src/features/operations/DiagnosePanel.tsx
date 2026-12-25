@@ -29,6 +29,7 @@ import type {
 } from "@/api/routeCorrectionProposal.ts";
 import { usePermission } from "@/auth/usePermission.ts";
 import { AdmissionFinding, PressureFinding } from "./PressureFinding.tsx";
+import { HTTP3Finding } from "./HTTP3Finding.tsx";
 import { useDiagnosisHandoff } from "@/features/operations/diagnosisHandoff.ts";
 import { setPendingDraft } from "@/lib/configDraftHandoff.ts";
 import { restoreRouteSelection } from "@/lib/routePatch.ts";
@@ -256,7 +257,7 @@ function EvidenceLine({
   );
 }
 
-function Finding({ d }: { readonly d: Diagnosis }) {
+function Finding({ d, selectListener }: { readonly d: Diagnosis; readonly selectListener: (listen: string) => void }) {
   const { has } = usePermission();
   const cacheQuestion = d.scope.question === "cache";
   const poolQuestion = d.scope.question === "upstream";
@@ -308,6 +309,7 @@ function Finding({ d }: { readonly d: Diagnosis }) {
       {d.pressure ? <PressureFinding d={d.pressure} /> : null}
       {d.admission ? <AdmissionFinding listen={d.scope.listen ?? ""} d={d.admission} /> : null}
       {d.discovery ? <DiscoveryFinding finding={d} /> : null}
+      {d.http3 ? <HTTP3Finding d={d.http3} select={selectListener} /> : null}
       {d.tls ? (
         <p>
           Listener {d.scope.listen}, SNI {d.scope.sni}: intent {d.tls.intent}; handshake{" "}
@@ -583,7 +585,7 @@ function Finding({ d }: { readonly d: Diagnosis }) {
         ) : null}
         <ul className="list-disc pl-5">
           {(d.next_check.jul ?? []).map((c) => (
-            <li key={c.api}>
+            <li key={`${c.api}:${c.cli ?? ""}`}>
               {c.cli ? <code>{c.cli}</code> : null} <code>{c.api}</code> [{c.permission}]:{" "}
               {c.purpose}
               {d.scope.question === "auth" && c.api === "GET /api/security" && has("status:read") ? (
@@ -1675,12 +1677,13 @@ export function DiagnosePanel() {
   const admissionQuestion = question === "admission";
   const pressureQuestion = question === "pressure";
   const discoveryQuestion = question === "discovery";
+  const http3Question = question === "http3";
   const selectsPool = poolQuestion || discoveryQuestion || (triageQuestion && triageScope === "pool");
   const expectedTarget = reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || changeQuestion ||
-    authQuestion || admissionQuestion || pressureQuestion || discoveryQuestion || wafVerifyQuestion;
+    authQuestion || admissionQuestion || pressureQuestion || discoveryQuestion || http3Question || wafVerifyQuestion;
   const needsRoute =
     !reloadQuestion && !wafQuestion && !wafVerifyQuestion && !tlsQuestion && !backendTLSQuestion && !triageQuestion && !authQuestion &&
-    !admissionQuestion && !pressureQuestion && !discoveryQuestion &&
+    !admissionQuestion && !pressureQuestion && !discoveryQuestion && !http3Question &&
     (!poolQuestion || Boolean(requestId.trim()));
   const invalidPool =
     selectsPool &&
@@ -1758,6 +1761,7 @@ export function DiagnosePanel() {
       } : {}),
       ...(tlsQuestion ? { listen: listen.trim(), sni: host.trim(), ...(tlsRouteId.trim() ? { route_id: tlsRouteId.trim() } : {}) } : {}),
       ...(admissionQuestion ? { listen: listen.trim() } : {}),
+      ...(http3Question ? { listen: listen.trim(), host: host.trim() } : {}),
       ...(tlsCheck ? { tls_check: true } : {}),
       ...(selectsPool ? { pool: pool.trim(), pool_scheme: poolScheme } : {}),
       ...(backendTLSQuestion
@@ -2047,6 +2051,7 @@ export function DiagnosePanel() {
               ["auth", "Why is this route rejecting authentication?"],
               ["pressure", "Is this Jul process running out of headroom?"],
               ["admission", "Did the listener queue a connection before HTTP?"],
+              ["http3", "Is this listener serving HTTP/3?"],
               ["discovery", "Why is this upstream pool not refreshing?"],
               ["lifecycle", "What happened in this exact request?"],
               ["cache", "Why did the cache bypass, store or reuse it?"],
@@ -2215,6 +2220,14 @@ export function DiagnosePanel() {
               Requires status:read and observability:read.
             </p>
           </>
+        ) : http3Question ? (
+          <>
+            {field("Configured listener address (optional)", "http3-listen", listen, setListen)}
+            {field("Serving host (optional)", "http3-host", host, setHost)}
+            <p className="col-span-2 text-xs text-jul-muted">
+              Leave both empty to find a bound listener. Requires status:read and observability:read.
+            </p>
+          </>
         ) : pressureQuestion || admissionQuestion ? (
           <>
             {admissionQuestion ? field("Configured listener address", "admission-listen", listen, setListen) : null}
@@ -2311,7 +2324,7 @@ export function DiagnosePanel() {
       </form>
       {loading ? <p role="status">Diagnosing…</p> : null}
       {error ? <p role="alert">{error}</p> : null}
-      {finding ? <Finding d={finding} /> : null}
+      {finding ? <Finding d={finding} selectListener={setListen} /> : null}
       {finding?.scope.question === "lifecycle" && !finding.lifecycle && has("observability:read") ? (
         <button type="button" onClick={() => { setQuestion("triage"); }}
           className="rounded border border-jul-border px-3 py-1 text-sm">

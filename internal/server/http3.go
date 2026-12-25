@@ -132,7 +132,7 @@ func newStagedHTTP3WithLimits(addr string, tlsTemplate *tls.Config, handler http
 	}
 	udpConn, err := net.ListenUDP("udp", udpAddr)
 	if err != nil {
-		return nil, fmt.Errorf("listen udp: %w", err)
+		return nil, fmt.Errorf("%w: %w", errHTTP3UDPBind, err)
 	}
 
 	// Clone the complete TCP listener policy before applying QUIC's mandatory
@@ -147,7 +147,7 @@ func newStagedHTTP3WithLimits(addr string, tlsTemplate *tls.Config, handler http
 	if gfc := h3TLS.GetConfigForClient; gfc != nil || limits.clientAuth.server != nil {
 		// A per-handshake config is cloned from the TCP policy; keep QUIC's floor.
 		h3TLS.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-			if auth, _ := hello.Context().Value(quicClientAuthKey{}).(*quicClientAuth); auth != nil {
+			if auth, _ := hello.Context().Value(quicClientAuthKey{}).(*quicClientAuth); auth != nil && auth.stop != nil {
 				name := clientAuthName(hello.ServerName)
 				auth.name.Store(&name)
 			}
@@ -166,18 +166,20 @@ func newStagedHTTP3WithLimits(addr string, tlsTemplate *tls.Config, handler http
 	transport := &quic.Transport{Conn: udpConn}
 	if recorder := limits.clientAuth; recorder.server != nil {
 		transport.ConnContext = func(ctx context.Context, _ *quic.ClientInfo) (context.Context, error) {
-			activation := recorder.stamp()
+			activation, observesAuth := recorder.connectionStamp()
 			if activation == 0 {
 				return ctx, nil
 			}
 			auth := &quicClientAuth{recorder: recorder, activation: activation}
-			auth.stop = context.AfterFunc(ctx, func() {
-				err := context.Cause(ctx)
-				var transportErr *quic.TransportError
-				if errors.As(err, &transportErr) && !transportErr.Remote && transportErr.ErrorCode.IsCryptoError() {
-					auth.finish(tls.ConnectionState{}, err)
-				}
-			})
+			if observesAuth {
+				auth.stop = context.AfterFunc(ctx, func() {
+					err := context.Cause(ctx)
+					var transportErr *quic.TransportError
+					if errors.As(err, &transportErr) && !transportErr.Remote && transportErr.ErrorCode.IsCryptoError() {
+						auth.finish(tls.ConnectionState{}, err)
+					}
+				})
+			}
 			return context.WithValue(ctx, quicClientAuthKey{}, auth), nil
 		}
 	}
@@ -225,9 +227,12 @@ func (c *h3Conn) acceptLoop(onConn func(int64), log *slog.Logger) {
 		}
 		// Like the TCP limiter: an accepted connection waits for a slot while
 		// quic-go queues (then refuses) further handshakes.
-		if !c.gate.acquire() {
-			_ = conn.CloseWithError(h3ErrorNoError, "listener closing")
-			return
+		if !c.gate.acquire(conn.Context()) {
+			if c.closing.Load() {
+				_ = conn.CloseWithError(h3ErrorNoError, "listener closing")
+				return
+			}
+			continue // The queued connection closed; Accept can now report transport loss.
 		}
 		if onConn != nil {
 			onConn(1)
@@ -237,7 +242,7 @@ func (c *h3Conn) acceptLoop(onConn func(int64), log *slog.Logger) {
 			if onConn != nil {
 				defer onConn(-1)
 			}
-			if auth, _ := conn.Context().Value(quicClientAuthKey{}).(*quicClientAuth); auth != nil {
+			if auth, _ := conn.Context().Value(quicClientAuthKey{}).(*quicClientAuth); auth != nil && auth.stop != nil {
 				go auth.waitForHandshake(conn)
 			}
 			if err := c.server.ServeQUICConn(conn); err != nil &&
@@ -249,6 +254,13 @@ func (c *h3Conn) acceptLoop(onConn func(int64), log *slog.Logger) {
 }
 
 type quicClientAuthKey struct{}
+
+func h3ConnectionActivation(ctx context.Context) uint64 {
+	if auth, _ := ctx.Value(quicClientAuthKey{}).(*quicClientAuth); auth != nil {
+		return auth.activation
+	}
+	return 0
+}
 
 type quicClientAuth struct {
 	recorder   clientAuthRecorder

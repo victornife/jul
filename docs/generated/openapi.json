@@ -10290,6 +10290,120 @@
           "freshness": {
             "$ref": "#/components/schemas/DiagnosisFreshness"
           },
+          "http3": {
+            "type": "object",
+            "properties": {
+              "activation_id": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "compiled": {
+                "type": "boolean"
+              },
+              "listener": {
+                "type": "object",
+                "properties": {
+                  "alt_svc": {
+                    "type": "string"
+                  },
+                  "certificate_verdict": {
+                    "type": "string"
+                  },
+                  "configured": {
+                    "type": "boolean"
+                  },
+                  "failed_at": {
+                    "type": "string"
+                  },
+                  "failure": {
+                    "type": "string"
+                  },
+                  "http3_observation": {
+                    "type": "string"
+                  },
+                  "listen": {
+                    "type": "string"
+                  },
+                  "observations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "activation_id": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "connection_activation_id": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "protocol": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "time": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "activation_id",
+                        "protocol",
+                        "state",
+                        "time"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "quic_state": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "tcp_observation": {
+                    "type": "string"
+                  },
+                  "tls": {
+                    "type": "boolean"
+                  },
+                  "window_seconds": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "alt_svc",
+                  "configured",
+                  "http3_observation",
+                  "listen",
+                  "observations",
+                  "quic_state",
+                  "source",
+                  "tcp_observation",
+                  "tls",
+                  "window_seconds"
+                ],
+                "additionalProperties": false
+              },
+              "listeners": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "more_listeners": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "activation_id",
+              "compiled",
+              "listeners"
+            ],
+            "additionalProperties": false
+          },
           "lifecycle": {
             "type": "object",
             "properties": {
