@@ -16,6 +16,10 @@ import (
 // is exceeded (covering chunked uploads with no declared length). A non-positive
 // limit disables the cap.
 func BodyLimit(maxBytes int64) Middleware {
+	return BodyLimitWithRejection(maxBytes, nil)
+}
+
+func BodyLimitWithRejection(maxBytes int64, rejected http.HandlerFunc) Middleware {
 	return func(next http.Handler) http.Handler {
 		if maxBytes <= 0 {
 			return next
@@ -29,6 +33,9 @@ func BodyLimit(maxBytes int64) Middleware {
 			// before reading (and, for a proxy, before dialing the upstream). An
 			// unknown length (-1, e.g. chunked) is handled by MaxBytesReader.
 			if r.ContentLength > maxBytes {
+				if rejected != nil {
+					rejected(w, r)
+				}
 				http.Error(w, "request entity too large", http.StatusRequestEntityTooLarge)
 				return
 			}

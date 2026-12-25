@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -83,6 +84,7 @@ type EntryTransition struct {
 	// and false when triggered solely by an uncertain change (which grants in-flight
 	// HTTP requests the 1s graceful drain window before forced abort at 1s..2s).
 	Mandatory bool
+	Withdrawn bool // the destination entry installed an explicit withdrawal gate
 	// KeepOpen is true when an eligible uncertain change was exempted via
 	// keep_open_entries (SD-09). It never disarms an already-armed deadline.
 	KeepOpen bool
@@ -365,6 +367,14 @@ func (r *ExchangeRegistry) ActiveCount() int {
 	return len(r.active)
 }
 
+var errEntryWithdrawn = errors.New("serving entry withdrawn")
+
+// EntryWithdrawalCanceled reports the cancellation initiated by the serving
+// exchange owner, not a peer cancellation or shutdown of the listener.
+func EntryWithdrawalCanceled(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), errEntryWithdrawn)
+}
+
 // Admit registers an incoming request on coord, synchronizing with Publish so
 // that a request that acquired an older generation before Publish either
 // advances to the current generation's coordinates or immediately inherits the
@@ -373,7 +383,7 @@ func (r *ExchangeRegistry) Admit(w http.ResponseWriter, req *http.Request, coord
 	if r == nil {
 		return w, req, nil, func() {}
 	}
-	exCtx, exCancel := context.WithCancel(req.Context())
+	exCtx, exCancel := context.WithCancelCause(req.Context())
 	var rawConn net.Conn
 	if stc, ok := req.Context().Value(sendTimeoutContextKey{}).(*sendTimeoutConnection); ok {
 		rawConn = stc.Conn
@@ -437,6 +447,9 @@ func (r *ExchangeRegistry) Admit(w http.ResponseWriter, req *http.Request, coord
 			}
 			if ok {
 				immediateCode = tr.closeCode()
+				if tr.Withdrawn {
+					ex.withdrawn.Store(true)
+				}
 				var et *entryTracker
 				if cur.RouteID != "" {
 					et = step.trackersByID[cur.RouteID]
@@ -584,6 +597,7 @@ func (r *ExchangeRegistry) PublishGeneration(fromGen, toGen uint64, transitions 
 		ex        *ActiveExchange
 		mandatory bool
 		code      uint16
+		withdrawn bool
 	}
 	batch := newRetirementBatch()
 	var toArm []armItem
@@ -705,7 +719,7 @@ func (r *ExchangeRegistry) PublishGeneration(fromGen, toGen uint64, transitions 
 			if et != nil {
 				et.exchanges = append(et.exchanges, ex)
 			}
-			toArm = append(toArm, armItem{ex: ex, mandatory: tr.Mandatory || tr.Removed, code: tr.closeCode()})
+			toArm = append(toArm, armItem{ex: ex, mandatory: tr.Mandatory || tr.Removed, code: tr.closeCode(), withdrawn: tr.Withdrawn})
 		}
 		if tr.Removed {
 			ex.removed = true
@@ -723,6 +737,9 @@ func (r *ExchangeRegistry) PublishGeneration(fromGen, toGen uint64, transitions 
 
 	for _, item := range toArm {
 		immediate := item.mandatory || item.ex.hasWrittenHeader()
+		if item.withdrawn {
+			item.ex.withdrawn.Store(true)
+		}
 		item.ex.armRetirement(graceDeadline, boundDeadline, item.code, immediate, batch)
 	}
 	_ = computeResults()
@@ -833,7 +850,7 @@ type ActiveExchange struct {
 	// They are guarded by mu and released when the exchange closes, because
 	// PublishGeneration keeps retired exchanges in its bounded history for
 	// outcome reporting (#709). That reporting reads only upgradedHandshake.
-	cancel     context.CancelFunc
+	cancel     context.CancelCauseFunc
 	rawH1Conn  net.Conn
 	controller *http.ResponseController
 
@@ -858,6 +875,7 @@ type ActiveExchange struct {
 	forcedClose  atomic.Bool
 	gracefulDone atomic.Bool
 	abortStream  atomic.Bool
+	withdrawn    atomic.Bool
 	doneCh       chan struct{}
 	doneOnce     sync.Once
 }
@@ -908,18 +926,22 @@ func (ex *ActiveExchange) triggerStreamAbort(forceConnClose bool) {
 	if wroteHdr || ex.protoMajor >= 2 {
 		ex.abortStream.Store(true)
 	}
+	if ex.cancel != nil {
+		var cause error
+		if ex.withdrawn.Load() {
+			cause = errEntryWithdrawn
+		}
+		ex.cancel(cause)
+	}
 	ctrl := ex.controller
 	if ctrl != nil && !ex.closed.Load() {
 		now := time.Now()
 		_ = ctrl.SetReadDeadline(now)
 		_ = ctrl.SetWriteDeadline(now)
 	}
-	cancel, rawConn := ex.cancel, ex.rawH1Conn
+	rawConn := ex.rawH1Conn
 	ex.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
-	}
 	if forceConnClose && ex.protoMajor == 1 && rawConn != nil {
 		ex.forcedClose.Store(true)
 		ex.gracefulDone.Store(false)
@@ -1022,7 +1044,7 @@ func (ex *ActiveExchange) markClosed() {
 		ex.cancel, ex.rawH1Conn, ex.controller = nil, nil, nil
 		ex.upgraded, ex.upgradedBack, ex.extendedTunnel = nil, nil, nil
 		ex.mu.Unlock()
-		cancel()
+		cancel(nil)
 		ex.reg.mu.Lock()
 		delete(ex.reg.active, ex.id)
 		recompute := ex.reg.lastRecomputeFn

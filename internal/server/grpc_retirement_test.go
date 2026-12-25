@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,8 +39,42 @@ import (
 	"jul/internal/lifecycle"
 	"jul/internal/redact"
 	"jul/internal/router"
+	"jul/internal/streamevidence"
 	"jul/internal/upstream"
 )
+
+func TestNativeGRPCHandlerPinsItsPublication(t *testing.T) {
+	const addr = "127.0.0.1:8443"
+	s := &Server{NativeGRPC: streamevidence.New()}
+	record := make(chan streamevidence.Source, 1)
+	h := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		record <- streamevidence.SourceFrom(r.Context())
+	})
+	current := func(generation, activation uint64) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "http://example.test/example/Stream", nil)
+		req.ProtoMajor = 2
+		req.Header.Set("Content-Type", "application/grpc")
+		s.dynamicHandler(addr).ServeHTTP(httptest.NewRecorder(), req)
+		got := <-record
+		if got.Store == nil || got.Generation != generation || got.Activation != activation {
+			t.Fatalf("handler request pinned to unverified serving publication: %+v", got)
+		}
+	}
+	first := newHandlerGen(t.Context(), time.Second, map[string]http.Handler{addr: h}, nil, 1)
+	s.publishHandlerGeneration(first)
+	current(1, 1)
+	s.storeRuntimeState(&runtimeState{Generation: 1, EffectiveVersion: "first"})
+	second := newHandlerGen(t.Context(), time.Second, map[string]http.Handler{addr: h}, nil, 2)
+	s.publishHandlerGeneration(second)
+	current(2, 2) // state still describes the old generation
+	s.storeRuntimeState(&runtimeState{Generation: 2, EffectiveVersion: "second"})
+	s.storeRuntimeState(&runtimeState{Generation: 2, EffectiveVersion: "tuned"})
+	current(2, 3) // pacing-only activation without a new generation
+	if first.activation.Load() != 1 {
+		t.Fatal("new publication changed an older pinned handler's identity")
+	}
+}
 
 type rawBytesCodec struct{}
 
@@ -177,6 +212,7 @@ func TestRealNativeGRPCStreamRetirementAndSiblingContinuity(t *testing.T) {
 	src := &stubSource{}
 	src.set(initCfg, nil)
 	srv := New(initCfg, initCfg, lifecycle.ComputeFingerprint(initCfg), quietLogger(), factory, src, func(context.Context, *config.Config) error { return nil })
+	srv.NativeGRPC = streamevidence.New()
 	srv.exchanges.Grace = 120 * time.Millisecond
 	srv.exchanges.Bound = 400 * time.Millisecond
 
@@ -223,6 +259,7 @@ func TestRealNativeGRPCStreamRetirementAndSiblingContinuity(t *testing.T) {
 	}
 
 	// Exchange initial frames on both real gRPC streams and verify response headers are application/grpc.
+	refs := map[string]string{}
 	for name, st := range map[string]grpc.ClientStream{"portal": portalStream, "dash": dashStream} {
 		payload := []byte("hello-" + name)
 		if sErr := st.SendMsg(payload); sErr != nil {
@@ -236,7 +273,13 @@ func TestRealNativeGRPCStreamRetirementAndSiblingContinuity(t *testing.T) {
 		if hErr != nil || len(md.Get("x-grpc-backend")) == 0 {
 			t.Fatalf("%s missing gRPC backend header: md=%v err=%v", name, md, hErr)
 		}
+		if v := md.Get(strings.ToLower(streamevidence.GRPCReferenceHeader)); len(v) == 1 {
+			refs[name] = v[0]
+		} else {
+			t.Fatalf("%s missing native Diagnose reference: %v", name, md)
+		}
 	}
+	oldActivation := srv.LiveSnapshot().ActivationID
 	if dials.Load() != 1 {
 		t.Fatalf("expected 1 shared HTTP/2 connection for both native gRPC streams, got %d dials", dials.Load())
 	}
@@ -295,6 +338,15 @@ func TestRealNativeGRPCStreamRetirementAndSiblingContinuity(t *testing.T) {
 	}
 	if got := srv.exchanges.ActiveCount(); got != 0 {
 		t.Fatalf("expected ActiveCount=0 after streams completed, got %d", got)
+	}
+	for name, want := range map[string]string{"dash": "route_withdrawn", "portal": "upstream_status"} {
+		got := srv.NativeGRPC.Read(streamevidence.Scope{}, refs[name], time.Now()).Records
+		if len(got) != 1 || got[0].Ended.IsZero() || got[0].Activation != oldActivation || got[0].Outcome != want {
+			t.Fatalf("%s terminal native evidence (%s, activation %d): %+v", name, want, oldActivation, got)
+		}
+		if name == "portal" && (got[0].Status != "OK" || got[0].Up != 2 || got[0].Down != 2) {
+			t.Fatalf("healthy sibling lost native progress or terminal status: %+v", got[0])
+		}
 	}
 }
 

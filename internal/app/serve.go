@@ -23,6 +23,7 @@ import (
 
 	"jul/internal/admin"
 	"jul/internal/adminapi"
+	"jul/internal/buildcaps"
 	"jul/internal/cache"
 	"jul/internal/cachemeta"
 	"jul/internal/config"
@@ -37,6 +38,7 @@ import (
 	"jul/internal/server"
 	"jul/internal/storagefs"
 	"jul/internal/stream"
+	"jul/internal/streamevidence"
 	"jul/internal/upstream"
 	"jul/internal/versionid"
 	"jul/internal/waf"
@@ -578,6 +580,11 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	srv := server.New(cfg, startupCand.Raw, startupFP, log, factory, src, func(ctx context.Context, c *config.Config) error {
 		return ValidateRuntimeConfig(ctx, c)
 	}, options.versions)
+	if buildcaps.Compiled().GRPC {
+		srv.NativeGRPC = streamevidence.New()
+	}
+	deps.ReadStreamEvidence = rt.Stream.ReadEvidence
+	deps.TryPinStreamPublication = rt.Stream.TryPinEvidencePublication
 	f.servingSnapshot = srv.LiveSnapshot
 	f.servingRawConfig = srv.RawConfigForGeneration
 	srv.Inspection = rt.Inspection
@@ -1318,6 +1325,14 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	// Drive L4 stream-proxy reloads from the same validated config as the HTTP
 	// listeners. Stream binding errors are reported as a degraded reload result
 	// but do not roll back the HTTP swap (the listener sets are independent).
+	previousInitialReady := srv.OnInitialGenerationReady
+	srv.OnInitialGenerationReady = func() {
+		rt.Stream.RelateEvidencePublication(0, srv.LiveSnapshot().ActivationID)
+		if previousInitialReady != nil {
+			previousInitialReady()
+		}
+	}
+	srv.OnStreamUnchanged = rt.Stream.RelateEvidencePublication
 	srv.OnReloaded = func(c *config.Config) (adminErr, streamErr error) {
 		// Hot-reload log level and log format without rebuilding the handler or
 		// the *slog.Logger (#91). Canonical format values are already validated
@@ -1343,19 +1358,21 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		} else {
 			runtime.GOMAXPROCS(lifecycle.InitialGOMAXPROCS())
 		}
-		if err := rt.Stream.Reload(c.Streams, IndexUpstreams(c.Upstreams)); err != nil {
+		return
+	}
+	srv.OnStreamReloaded = func(c *config.Config, activation uint64) error {
+		if err := rt.Stream.ReloadForPublication(c.Streams, IndexUpstreams(c.Upstreams), activation); err != nil {
 			log.Error("stream proxy reload failed", "error", err)
 			msg := "failed: " + err.Error()
 			rt.LastStreamReload.Store(&msg)
-			streamErr = err
-			return
+			return err
 		}
 		ok := ""
 		if len(c.Streams) > 0 {
 			ok = "ok"
 		}
 		rt.LastStreamReload.Store(&ok)
-		return
+		return nil
 	}
 	if err := srv.Run(ctx, reload, startupCand.Redaction); err != nil {
 		log.Error("server exited with error", "error", err)

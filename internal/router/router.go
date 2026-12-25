@@ -241,6 +241,14 @@ func buildServerRoute(serverIndex int, srv config.ServerConfig, reg map[string]B
 		if err != nil {
 			return nil, err
 		}
+		var bodyLimitRejected http.HandlerFunc
+		if loc.GRPC {
+			if observer, ok := h.(interface {
+				ObserveBodyLimit(http.ResponseWriter, *http.Request)
+			}); ok {
+				bodyLimitRejected = observer.ObserveBodyLimit
+			}
+		}
 		if action != ActionProxy {
 			next := h
 			h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +265,7 @@ func buildServerRoute(serverIndex int, srv config.ServerConfig, reg map[string]B
 		if loc.ClientMaxBodySize > 0 {
 			limit = loc.ClientMaxBodySize.Bytes()
 		}
-		h = middleware.BodyLimit(limit)(h)
+		h = middleware.BodyLimitWithRejection(limit, bodyLimitRejected)(h)
 
 		// Per-location modifier (e.g. rate limiting) wraps outside BodyLimit so it
 		// runs before the request body is read.

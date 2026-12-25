@@ -46,7 +46,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | [gRPC passthrough and transcoding](#grpc) | needs `grpc` | qualified | qualified | qualified | qualified |
 | [TLS, automatic HTTPS and mTLS](#tls) | all builds; optional `acme` | qualified | qualified | unavailable | unavailable |
 | [HTTP/3 over QUIC](#http3) | needs `http3`; optional `console` | qualified | qualified | unavailable | unavailable |
-| [L4 stream proxy](#stream) | needs `stream_proxy` | qualified | unavailable | unavailable | unavailable |
+| [L4 stream proxy](#stream) | needs `stream_proxy`; optional `console` | qualified | partial | unavailable | unavailable |
 | [Response compression](#compression) | all builds; optional `brotli`, `zstd` | qualified | unavailable | unavailable | unavailable |
 | [Authentication, secrets and egress](#access-security) | all builds; optional `console`, `waf` | qualified | partial | unavailable | unavailable |
 | [Rate limits, quotas, admission and pacing](#traffic-protection) | all builds; optional `console` | qualified | qualified | qualified | qualified |
@@ -162,7 +162,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `grpc-rest-lean`, `grpc-transcoding-limits-full`, `grpc-follow-up-full`, `grpc-switch-full`, `grpc-switch-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | qualified | The provider-off grpc+console fixture compares CLI, API and Console for a completed unary exchange and exercises transcoder rejection, transport loss and genuine backend application status. A unary wire OK without a response message does not attribute grpc-go's local error to the backend or offer a mapping review. A file-owned transport failure is the last observed lifecycle stage with dispatch observed and no application status. The fixture checks Lean CLI/API capability absence and retained native passthrough application status under both authorities. Native requests cannot propose a mapping. | [diagnose-grpc-real-server.spec.ts](../internal/admin/ui/e2e/diagnose-grpc-real-server.spec.ts) |
+| Diagnose | qualified | The provider-off grpc+console fixture compares CLI, API and Console for a completed unary exchange and exercises transcoder rejection, transport loss and genuine backend application status. A unary wire OK without a response message does not attribute grpc-go's local error to the backend or offer a mapping review. A file-owned transport failure is the last observed lifecycle stage with dispatch observed and no application status. The fixture checks Lean CLI/API capability absence and retained native passthrough application status under both authorities. Native requests cannot propose a mapping. The native grpc_stream question separately exposes bounded logs-off live scope discovery, exact progress and terminal trailers, and holds prior activation evidence separate from current withdrawal. Cancellation and deadline fixtures attribute only what the proxy context actually observed. | [diagnose-grpc-real-server.spec.ts](../internal/admin/ui/e2e/diagnose-grpc-real-server.spec.ts) |
 | Propose | qualified | The provider-off grpc+console fixture compares CLI and Console review and export in both authorities and refuses a changed descriptor. Only one descriptor-pinned literal unary binding, with no existing override, is eligible. | [diagnose-grpc-real-server.spec.ts](../internal/admin/ui/e2e/diagnose-grpc-real-server.spec.ts) |
 | Apply/Verify | qualified | The disposable fixture verifies managed publication and History rollback, owner publication and restoration in file-owned mode, the actual resulting RPC and response, unchanged GET controls, and refusal of unrelated descriptor drift during managed publication. | [diagnose-grpc-real-server.spec.ts](../internal/admin/ui/e2e/diagnose-grpc-real-server.spec.ts) |
 
@@ -207,14 +207,16 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 ## L4 stream proxy
 
 - **Features:** Y2-03 (L4 stream proxy), L4-ALPN (Offered-ALPN TCP passthrough routing)
-- **Build:** needs `stream_proxy`
+- **Build:** needs `stream_proxy`; optional `console`
 - **Documents:** [stream.md](stream.md), [stream-proxy.md](stream-proxy.md), [stream-alpn.md](stream-alpn.md)
-- **CLI:** `jul check`
+- **CLI:** `jul check`, `jul diagnose`
+- **API:** `/api/v1/diagnose`
+- **Console:** Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
 | Explain | qualified | Cases: `stream-tcp-pool-full`, `stream-tcp-pool-lean`, `stream-active-connections-full`, `stream-offered-alpn-full`, `stream-switch-follow-up-full`, `stream-switch-lean`, `stream-metric-follow-up-full`, `stream-proxy-protocol-full`, `stream-proxy-protocol-lean`, `stream-udp-session-cap-full`, `stream-udp-session-cap-lean`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | unavailable | Use jul check and the stream metrics. |  |
+| Diagnose | partial | Logs-off L4 owner inventory, named-pool discovery and selection, scoped TCP admission refusal versus dial failure, UDP relay and sampled session lifecycle. Terminal refusals can be retained even when the active sample store is full. Use independent origin and control traffic to verify recovery; no exact L4 correlation. | [diagnose-long-lived-real-server.spec.ts](../internal/admin/ui/e2e/diagnose-long-lived-real-server.spec.ts) |
 | Propose | unavailable | Edit stream rules with jul plan and jul apply. |  |
 | Apply/Verify | unavailable | Use jul status after a native apply. |  |
 

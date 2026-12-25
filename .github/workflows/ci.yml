@@ -1082,19 +1082,21 @@ jobs:
           export JUL_S1_CONSOLE_BIN="$RUNNER_TEMP/selective-console"
           export JUL_SELECTIVE_LEAN_BIN="$RUNNER_TEMP/selective-lean"
           export JUL_GRPC_CONSOLE_BIN="$RUNNER_TEMP/selective-grpc-console"
+          export JUL_LONG_LIVED_BIN="$RUNNER_TEMP/selective-native-streams"
           export JUL_MTLS_CONSOLE_BIN="$RUNNER_TEMP/selective-mtls-console"
           export JUL_H3_CONSOLE_BIN="$JUL_MTLS_CONSOLE_BIN"
           export JUL_WAF_CONTEXT_CONSOLE_BIN="$RUNNER_TEMP/selective-waf-console"
           export JUL_WASM_CONSOLE_BIN="$RUNNER_TEMP/selective-wasm-console"
           export JUL_INSPECTION_CONSOLE_BIN="$RUNNER_TEMP/selective-inspection-console"
           mkdir "$GOCOVERDIR"
-          pkgs=jul/cmd/jul,jul/internal/admin,jul/internal/adminclient,jul/internal/adminapi,jul/internal/app,jul/internal/auth,jul/internal/backendtls,jul/internal/diagnose,jul/internal/middleware,jul/internal/observability,jul/internal/router,jul/internal/server,jul/internal/upstream,jul/internal/handler,jul/internal/transcode
+          pkgs=jul/cmd/jul,jul/internal/admin,jul/internal/adminclient,jul/internal/adminapi,jul/internal/app,jul/internal/auth,jul/internal/backendtls,jul/internal/diagnose,jul/internal/middleware,jul/internal/observability,jul/internal/router,jul/internal/server,jul/internal/upstream,jul/internal/handler,jul/internal/transcode,jul/internal/stream,jul/internal/streamevidence
           go build -cover -coverpkg "$pkgs" -o "$JUL_SELECTIVE_LEAN_BIN" ./cmd/jul
           go build -tags console -cover -coverpkg "$pkgs" -o "$JUL_S1_CONSOLE_BIN" ./cmd/jul
           go build -tags 'grpc console' -cover -coverpkg "$pkgs" -o "$JUL_GRPC_CONSOLE_BIN" ./cmd/jul
+          go build -tags 'grpc stream console' -cover -coverpkg "$pkgs" -o "$JUL_LONG_LIVED_BIN" ./cmd/jul
           go build -tags 'http3 console' -cover -coverpkg "$pkgs" -o "$JUL_MTLS_CONSOLE_BIN" ./cmd/jul
           go build -tags 'wasmplugins console' -cover -coverpkg "$pkgs,jul/internal/plugins" -o "$JUL_WASM_CONSOLE_BIN" ./cmd/jul
-          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|Reload Diagnose tracks|native selective reviews|Logs-off route triage|Client TLS Diagnose|Mutual TLS Diagnose|Cache Diagnose reviews|gRPC Diagnose and Propose|WASM revision review|Change Diagnose|Route Auth Diagnose|Listener Admission Diagnose|HTTP/3 Diagnose' --reporter=github,html
+          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|Reload Diagnose tracks|native selective reviews|Logs-off route triage|Client TLS Diagnose|Mutual TLS Diagnose|Cache Diagnose reviews|gRPC Diagnose and Propose|native logs-off gRPC and L4|a Console-only build reports unsupported native|WASM revision review|Change Diagnose|Route Auth Diagnose|Listener Admission Diagnose|HTTP/3 Diagnose' --reporter=github,html
           JUL_WAF_VERIFY_NO_WAF=1 JUL_WAF_VERIFY_CONSOLE_BIN="$JUL_S1_CONSOLE_BIN" pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'retained WAF review' --reporter=github
           go build -tags 'waf console' -cover -coverpkg "$pkgs,jul/internal/waf" -o "$JUL_WAF_CONTEXT_CONSOLE_BIN" ./cmd/jul
           JUL_WAF_VERIFY_CONSOLE_BIN="$JUL_WAF_CONTEXT_CONSOLE_BIN" pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'Diagnose never shows a resolved secret|retained WAF review' --reporter=github
@@ -1104,6 +1106,8 @@ jobs:
           go tool covdata textfmt -i="$GOCOVERDIR" -o selective-live.cover
           sed -E -i 's|^[^:]+/scripts/fault-dnsd[.]go:|scripts/fault-dnsd.go:|' selective-live.cover
           grep -q '^scripts/fault-dnsd[.]go:' selective-live.cover
+          grep -q '^jul/internal/streamevidence/store[.]go:' selective-live.cover
+          grep -q '^jul/internal/stream/evidence[.]go:' selective-live.cover
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: always()
         with:

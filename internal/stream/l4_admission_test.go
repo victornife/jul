@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"jul/internal/affinity"
 	"jul/internal/config"
 	"jul/internal/upstream"
 )
@@ -122,8 +121,8 @@ func livePool(s *Server) *upstream.Pool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, l := range s.listeners {
-		if r := l.route.Load(); r != nil && r.defaultPool != nil {
-			return r.defaultPool
+		if r := l.route.Load(); r != nil && r.defaultPool.Pool != nil {
+			return r.defaultPool.Pool
 		}
 	}
 	return nil
@@ -422,7 +421,7 @@ func TestTCPCircuitBoundsProbesOnRecovery(t *testing.T) {
 
 	// One dial: it fails against the dead backend, which opens its circuit, and
 	// falls through to the live one.
-	conn, at, derr := l.dialBackend(pool, "tcp", time.Second, affinity.Key{})
+	conn, at, derr := l.dialBackend(pool.Pool, "tcp", time.Second, nil, 0, nil)
 	if derr != nil {
 		t.Fatalf("dialBackend: %v", derr)
 	}
@@ -435,7 +434,7 @@ func TestTCPCircuitBoundsProbesOnRecovery(t *testing.T) {
 
 	// The cooldown is an hour, so nothing may reach it until it elapses.
 	for i := 0; i < 20; i++ {
-		conn, at, derr := l.dialBackend(pool, "tcp", time.Second, affinity.Key{})
+		conn, at, derr := l.dialBackend(pool.Pool, "tcp", time.Second, nil, 0, nil)
 		if derr != nil {
 			t.Fatalf("dial %d: %v", i, derr)
 		}

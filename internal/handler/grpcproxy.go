@@ -9,11 +9,13 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +26,7 @@ import (
 	"jul/internal/backendtls"
 	"jul/internal/config"
 	"jul/internal/middleware"
+	"jul/internal/streamevidence"
 	"jul/internal/upstream"
 )
 
@@ -36,7 +39,7 @@ import (
 // HTTP/2 (h2c); https:// dials over HTTP/2 with TLS.
 //
 // onStream, when non-nil, is invoked once per forwarded gRPC call.
-func NewGRPCProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationConfig, upstreams map[string]config.UpstreamConfig, reg *upstream.Registry, log *slog.Logger, onStream func()) (http.Handler, error) {
+func NewGRPCProxy(ctx context.Context, srv config.ServerConfig, loc config.LocationConfig, upstreams map[string]config.UpstreamConfig, reg *upstream.Registry, log *slog.Logger, onStream func()) (http.Handler, error) {
 	pool, basePath, scheme, err := resolvePool(ctx, loc, upstreams, reg)
 	if err != nil {
 		return nil, err
@@ -86,6 +89,12 @@ func NewGRPCProxy(ctx context.Context, _ config.ServerConfig, loc config.Locatio
 			vars := proxyVarContext{in: pr.In}
 			setCanonicalXForwardedWithVars(pr, &vars)
 			applyCompiledProxyHeaders(pr, compiledHeaders, &vars)
+			pr.Out.Header.Del(streamevidence.GRPCReferenceHeader)
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			resp.Header.Del(streamevidence.GRPCReferenceHeader)
+			resp.Trailer.Del(streamevidence.GRPCReferenceHeader)
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			code := proxyErrorStatus(err, r.Context())
@@ -112,6 +121,16 @@ func NewGRPCProxy(ctx context.Context, _ config.ServerConfig, loc config.Locatio
 	h.inputIdentity = "tls:" + policy.Fingerprint()
 	h.inputRootCAs = policy.ClientConfig().RootCAs
 	h.tlsEvidence = tlsEvidence
+	poolName := ""
+	if _, named := upstreams[pool.Name()]; named {
+		poolName = pool.Name()
+	}
+	h.observe = observeNativeGRPC(config.NativeGRPCRouteID(srv, loc), poolName, scheme)
+	h.admissionDone = func(r *http.Request) {
+		ctx := r.Context()
+		streamevidence.SourceFrom(ctx).FenceDecision(nativeGRPCFrom(ctx))
+	}
+	h.bodyLimit = observeNativeGRPCBodyLimit(config.NativeGRPCRouteID(srv, loc), poolName, scheme)
 	return h, nil
 }
 
@@ -141,6 +160,8 @@ type grpcRoundTripper interface {
 
 func (t *grpcBalancingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
+	evidence := nativeGRPCFrom(ctx)
+	evidence.Update(func(r *streamevidence.Record) { r.Stage = "admitted" })
 	outcome := middleware.GRPCRequestOutcome{Mode: "native"}
 	if service, method, ok := strings.Cut(strings.TrimPrefix(req.URL.Path, "/"), "/"); ok &&
 		service != "" && method != "" && len(service)+len(method) < 256 &&
@@ -152,20 +173,34 @@ func (t *grpcBalancingTransport) RoundTrip(req *http.Request) (*http.Response, e
 		outcome.Outcome = kind
 		middleware.RecordGRPCOutcome(ctx, outcome)
 	}
+	source := streamevidence.SourceFrom(ctx)
+	source.FenceDecision(evidence)
 	b, err := t.pool.PickKeyed(req.Context(), t.pool.AffinityKey(req), nil)
+	source.FenceDecision(evidence)
 	if err != nil {
 		record("no_eligible_backend")
+		if ctx.Err() != nil {
+			grpcEvidenceAttempt(evidence, upstream.ClassifyAttemptError(err, ctx, ctx), err, false)
+		} else {
+			grpcEvidenceOutcome(evidence, "no_eligible_backend", "", string(upstream.ReasonFor(err, ctx)))
+		}
 		return nil, err
 	}
 	outcome.Backend = b.Address
+	backend := evidence.Backend(b.Address)
+	evidence.Update(func(r *streamevidence.Record) {
+		r.Stage, r.Backend = "backend_selected", backend
+	})
 	if b.URL == nil {
 		record("unattributed")
+		grpcEvidenceOutcome(evidence, "dispatch_rejected", "", "")
 		t.pool.RecordAttempt(b, upstream.JulPolicyFailure(""))
 		t.pool.Release(b.Backend)
 		return nil, fmt.Errorf("grpc backend network %s is not supported", b.Network)
 	}
 	if t.tlsBackend && b.URL.Scheme != "https" {
 		record("unattributed")
+		grpcEvidenceOutcome(evidence, "dispatch_rejected", "", string(upstream.ReasonUpstreamTLSIdentity))
 		t.pool.RecordAttempt(b, upstream.JulPolicyFailure(upstream.ReasonUpstreamTLSIdentity))
 		t.pool.Release(b.Backend)
 		return nil, fmt.Errorf("grpc backend %s is not https but the route is: refusing to downgrade to h2c", b.URL.Host)
@@ -177,17 +212,23 @@ func (t *grpcBalancingTransport) RoundTrip(req *http.Request) (*http.Response, e
 	if t.tlsEvidence != nil {
 		tlsStart = time.Now()
 	}
+	evidence.Update(func(r *streamevidence.Record) {
+		r.Stage, r.Dispatched = "upstream_dispatch", true
+	})
+	inbound := upstream.WatchInboundBody(req)
 	resp, err := t.base.RoundTrip(req)
 	if t.tlsEvidence != nil && ctx.Err() == nil {
 		t.tlsEvidence.RecordHTTP(upstream.AttemptLabel(b.Identity()), tlsStart, resp, err)
 	}
 	if err != nil {
-		if ctx.Err() != nil {
-			record("unattributed")
-		} else {
-			record("transport_failure")
-		}
+		err = inbound.Attribute(err)
 		classification := upstream.ClassifyAttemptError(err, req.Context(), req.Context())
+		grpcEvidenceAttempt(evidence, classification, err, false)
+		if classification.Health() == upstream.HealthFailure {
+			record("transport_failure")
+		} else {
+			record("unattributed")
+		}
 		t.pool.RecordAttempt(b, classification)
 		t.pool.Release(b.Backend)
 		return nil, err
@@ -195,9 +236,12 @@ func (t *grpcBalancingTransport) RoundTrip(req *http.Request) (*http.Response, e
 	if t.onStream != nil {
 		t.onStream()
 	}
+	evidence.Update(func(r *streamevidence.Record) {
+		r.Stage, r.Headers = "upstream_headers", true
+	})
 	// ReverseProxy can flush the initial downstream headers separately from
 	// END_STREAM. Preserve a trailers-only gRPC status as terminal trailers.
-	if resp.ContentLength == 0 && resp.Header.Get("Grpc-Status") != "" {
+	if resp.Header.Get("Grpc-Status") != "" && grpcHeadersEndedStream(resp.Body) {
 		if _, ok := nativeGRPCStatus(resp); ok {
 			if resp.Trailer == nil {
 				resp.Trailer = make(http.Header)
@@ -218,6 +262,10 @@ func (t *grpcBalancingTransport) RoundTrip(req *http.Request) (*http.Response, e
 	}
 	resp.Body = upstream.WrapAttemptBody(resp.Body, upstream.OwedBodyLength(resp), req.Context(), req.Context(),
 		func(classification upstream.AttemptClassification, err error) {
+			if err != nil {
+				err = inbound.Attribute(err)
+				classification = upstream.ClassifyAttemptError(err, ctx, ctx)
+			}
 			switch {
 			case classification.Health() == upstream.HealthFailure && err != nil:
 				record("transport_failure")
@@ -234,25 +282,31 @@ func (t *grpcBalancingTransport) RoundTrip(req *http.Request) (*http.Response, e
 			t.pool.RecordAttempt(b, classification)
 			t.pool.Release(b.Backend)
 		})
+	resp.Body = &grpcMessageReader{ReadCloser: resp.Body, observation: evidence, response: resp, context: ctx}
 	return resp, nil
 }
 
 func nativeGRPCStatus(resp *http.Response) (codes.Code, bool) {
+	// For a fixed-length body the health callback can run before trailer EOF.
+	if resp.ContentLength > 0 {
+		return 0, false
+	}
+	return nativeGRPCStatusAtEnd(resp)
+}
+
+func nativeGRPCStatusAtEnd(resp *http.Response) (codes.Code, bool) {
 	ct := resp.Header.Get("Content-Type")
 	if resp.StatusCode != http.StatusOK ||
 		(ct != "application/grpc" && !strings.HasPrefix(ct, "application/grpc+") && !strings.HasPrefix(ct, "application/grpc;")) {
 		return 0, false
 	}
-	// For a fixed-length body the health callback can run before trailer EOF.
-	if resp.ContentLength > 0 {
-		return 0, false
-	}
 	values := resp.Trailer.Values("Grpc-Status")
 	headers := resp.Header.Values("Grpc-Status")
 	if len(headers) > 0 {
-		if len(values) > 0 || resp.ContentLength != 0 {
+		if len(values) > 0 || !grpcHeadersEndedStream(resp.Body) {
 			return 0, false
 		}
+
 		values = headers
 	}
 	if len(values) != 1 {
@@ -260,6 +314,18 @@ func nativeGRPCStatus(resp *http.Response) (codes.Code, bool) {
 	}
 	n, err := strconv.ParseUint(values[0], 10, 8)
 	return codes.Code(n), err == nil && n <= uint64(codes.Unauthenticated)
+}
+
+func grpcHeadersEndedStream(body io.ReadCloser) bool {
+	if body == http.NoBody {
+		return true
+	}
+	// x/net/http2 returns its private noBodyReader for initial HEADERS with
+	// END_STREAM (or HEAD, which does not enter native gRPC). A still-open
+	// Content-Length: 0 stream has a transportResponseBody. If this changes,
+	// leave the status unattributed until the new representation is qualified.
+	typ := reflect.TypeOf(body)
+	return typ != nil && typ.PkgPath() == "golang.org/x/net/http2" && typ.Name() == "noBodyReader"
 }
 
 // newGRPCTransport builds an HTTP/2 transport for the backend. For a cleartext

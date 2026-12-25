@@ -91,6 +91,8 @@ const (
 	DiagnosisQuestionTLS        = "tls"
 	DiagnosisQuestionBackendTLS = "backend_tls"
 	DiagnosisQuestionGRPC       = "grpc"
+	DiagnosisQuestionGRPCStream = "grpc_stream"
+	DiagnosisQuestionStream     = "stream"
 	DiagnosisQuestionTriage     = "triage"
 	DiagnosisQuestionLifecycle  = "lifecycle"
 	DiagnosisQuestionChange     = "change"
@@ -149,8 +151,8 @@ type DiagnoseRequest struct {
 	// Target is the serving_version and boot_id the operator expects to diagnose.
 	// A difference from the live target is target.mismatch and reads no evidence.
 	Target *DiagnosisTarget `json:"target,omitempty"`
-	// Question selects what to explain: route (default), cache, upstream,
-	// reload, or the configured-source versus serving route selection.
+	// Question selects what to explain. grpc_stream and stream discover native
+	// scopes or read bounded gRPC or L4 evidence without sending traffic.
 	Question string `json:"question,omitempty"`
 	// Pool and PoolScheme select a named serving upstream (http by default).
 	Pool            string                     `json:"pool,omitempty"`
@@ -163,6 +165,8 @@ type DiagnoseRequest struct {
 	TLSCheck        bool                       `json:"tls_check,omitempty"`
 	WindowSec       int                        `json:"window_seconds,omitempty"`
 	Change          *DiagnosisChangeReferences `json:"change,omitempty"`
+	Transport       string                     `json:"transport,omitempty"`
+	StreamRef       string                     `json:"stream_ref,omitempty"`
 	WAFVerification *WAFVerificationRequest    `json:"waf_verification,omitempty"`
 }
 
@@ -223,13 +227,14 @@ type Diagnosis struct {
 	CacheTool       *DiagnosisCacheToolContext `json:"cache_tool_context,omitempty"`
 	Triage          *DiagnosisTriage           `json:"triage,omitempty"`
 	Change          *DiagnosisChange           `json:"change,omitempty"`
-	WAFVerification *DiagnosisWAFVerification  `json:"waf_verification,omitempty"`
-	HTTP3           *DiagnosisHTTP3            `json:"http3,omitempty"`
 	Lifecycle       *DiagnosisLifecycle        `json:"lifecycle,omitempty"`
 	Auth            *DiagnosisAuth             `json:"auth,omitempty"`
 	Pressure        *DiagnosisPressure         `json:"pressure,omitempty"`
 	Admission       *DiagnosisAdmission        `json:"admission,omitempty"`
 	Discovery       *DiagnosisDiscovery        `json:"discovery,omitempty"`
+	HTTP3           *DiagnosisHTTP3            `json:"http3,omitempty"`
+	LongLived       *DiagnosisLongLived        `json:"long_lived,omitempty"`
+	WAFVerification *DiagnosisWAFVerification  `json:"waf_verification,omitempty"`
 }
 
 // DiagnosisLifecycle describes the retained exchange, not the simulated route.
@@ -282,6 +287,8 @@ type DiagnosisScope struct {
 	SNI        string `json:"sni,omitempty"`
 	TLSCheck   bool   `json:"tls_check,omitempty"`
 	WindowSec  int    `json:"window_seconds,omitempty"`
+	Transport  string `json:"transport,omitempty"`
+	StreamRef  string `json:"stream_ref,omitempty"`
 }
 
 // DiagnosisTLS separates configured intent from locally installed certificate

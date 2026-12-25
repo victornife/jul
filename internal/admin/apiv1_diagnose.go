@@ -125,6 +125,13 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 		WindowSec:      req.WindowSec,
 	}
 	question := strings.ToLower(strings.TrimSpace(req.Question))
+	if question == adminapi.DiagnosisQuestionGRPCStream || question == adminapi.DiagnosisQuestionStream {
+		sc.Question = question
+		return normalizeLongLivedScope(sc, req)
+	}
+	if req.StreamRef != "" || req.Transport != "" {
+		return sc, "stream_ref and transport apply only to long-lived diagnosis"
+	}
 	if question != adminapi.DiagnosisQuestionChange && req.Change != nil {
 		return sc, "change references apply to the change question only"
 	}
@@ -243,7 +250,7 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, ""
 		}
 	default:
-		return sc, "question must be route, cache, upstream, traffic, waf, waf_verify, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, auth, pressure, admission, discovery or http3"
+		return sc, "question must be route, cache, upstream, traffic, waf, waf_verify, reload, disk, tls, backend_tls, grpc, grpc_stream, stream, triage, lifecycle, change, auth, pressure, admission, discovery or http3"
 	}
 	if sc.EventID != "" || sc.TraceID != "" {
 		return sc, "event_id and trace_id apply to the waf question only"
@@ -285,6 +292,12 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 // abandons the rest. The worker keeps the principal's slot until it finishes,
 // so an abandoned read still counts against the one-diagnosis limit.
 func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.DiagnosisScope, req adminapi.DiagnoseRequest) (adminapi.Diagnosis, int, error) {
+	if scope.Question == adminapi.DiagnosisQuestionGRPCStream || scope.Question == adminapi.DiagnosisQuestionStream {
+		var pin func() func()
+		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
+			return s.readLongLivedDiagnosis(ctx, live, d, authorized, &pin)
+		}, &pin)
+	}
 	if scope.Question == adminapi.DiagnosisQuestionWAFVerify {
 		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
 			return s.readWAFVerification(ctx, r, live, d, *req.WAFVerification, authorized)

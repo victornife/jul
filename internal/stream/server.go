@@ -17,10 +17,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"jul/internal/affinity"
 	"jul/internal/clientaddr"
 	"jul/internal/config"
 	"jul/internal/logthrottle"
+	"jul/internal/streamevidence"
 	"jul/internal/upstream"
 )
 
@@ -53,9 +53,14 @@ type Server struct {
 	// parked behind a full pool.
 	ctx    context.Context
 	cancel context.CancelFunc
+	dialer net.Dialer
 
-	mu        sync.Mutex
-	listeners map[string]*listener // keyed by "proto|addr"
+	mu            sync.RWMutex
+	listeners     map[string]*listener // keyed by "proto|addr"
+	evidence      *streamevidence.Store
+	activation    uint64
+	publication   streamevidence.Publication
+	decisionEpoch atomic.Uint64
 
 	// retiring tracks drains of listeners removed by Reload. They run off the
 	// reload path so a long-lived session cannot stall the reload coordinator;
@@ -63,8 +68,9 @@ type Server struct {
 	retiring sync.WaitGroup
 	// closing is closed when Close begins; it starts every drain's
 	// shutdownDrainGrace bound.
-	closing   chan struct{}
-	closeOnce sync.Once
+	closing          chan struct{}
+	closeOnce        sync.Once
+	shutdownDeadline time.Time // immutable once closing is closed
 }
 
 // shutdownDrainGrace bounds how long Close lets established TCP sessions keep
@@ -87,6 +93,7 @@ func NewServer(opts Options) *Server {
 		cancel:    cancel,
 		reg:       upstream.NewRegistry(upstream.RegistryOptions{Logger: log, OnAffinityKey: opts.Hooks.OnAffinityKey}),
 		listeners: map[string]*listener{},
+		evidence:  streamevidence.New(),
 		closing:   make(chan struct{}),
 	}
 }
@@ -126,10 +133,14 @@ func (s *Server) dialFailure(proto, reason string) {
 // new route via the listener's atomic pointer; existing connections keep the
 // route they started with.
 type route struct {
+	activation     uint64
 	proto          string
-	defaultPool    *upstream.Pool            // proxy_pass target; may be nil
-	sniPools       map[string]*upstream.Pool // SNI host -> pool, incl "*" catch-all
+	defaultPool    poolBinding            // proxy_pass target; may be unset
+	sniPools       map[string]poolBinding // SNI host -> pool, incl "*" catch-all
+	sniSelectorIDs map[string]string
 	alpnRoutes     []alpnRoute
+	selectors      []selectorEvidence
+	defaultID      string
 	proxyIn        bool
 	proxyOut       bool
 	trustedProxies *clientaddr.Policy // peers permitted to assert an inbound PROXY source
@@ -141,14 +152,17 @@ type route struct {
 // listener owns one bound socket and serves it until closed. Its route is
 // swapped atomically on reload.
 type listener struct {
-	server *Server
-	key    string
-	proto  string
-	addr   string
-	tcpLn  net.Listener
-	udpLn  *net.UDPConn
-	route  atomic.Pointer[route]
-	wg     sync.WaitGroup
+	server  *Server
+	key     string
+	proto   string
+	addr    string
+	id      string
+	started atomic.Bool
+	stopped atomic.Bool
+	tcpLn   net.Listener
+	udpLn   *net.UDPConn
+	route   atomic.Pointer[route]
+	wg      sync.WaitGroup
 
 	// proxyLog throttles the PROXY-protocol diagnostics, whose rate is chosen
 	// by whoever connects. It outlives a route swap, so a reload cannot be used
@@ -163,9 +177,10 @@ type listener struct {
 	udpSessions map[string]*udpSession
 	udpPending  map[string]*udpPending
 
-	// tcpConns are the accepted client connections still relaying, so a drain
-	// that exceeds its grace can close them. Guarded by udpMu.
-	tcpConns map[net.Conn]struct{}
+	// tcpConns includes both socket halves of each admitted relay. Guarded by
+	// udpMu until the backend is attached; shutdown can win before attachment.
+	tcpConns  map[net.Conn]*tcpFlow
+	tcpForced bool
 }
 
 // Reload applies the desired stream configuration transactionally: all routes
@@ -173,8 +188,20 @@ type listener struct {
 // is mutated, so a failure (bad target, address in use) leaves the currently
 // serving configuration untouched.
 func (s *Server) Reload(streams []config.StreamServer, upstreams map[string]config.UpstreamConfig) error {
+	return s.ReloadForPublication(streams, upstreams, 0)
+}
+
+func (s *Server) ReloadForPublication(streams []config.StreamServer, upstreams map[string]config.UpstreamConfig, serving uint64) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() {
+		s.publication.Revision++
+		s.publication.AttemptedUnder = serving
+		s.publication.Failed = err != nil
+		if err == nil {
+			s.publication.InstalledUnder = serving
+		}
+	}()
 
 	// The registry stages every pool this reload wants and only promotes them at
 	// Commit, so an aborted build leaves the running pools — and their in-flight
@@ -217,6 +244,10 @@ func (s *Server) Reload(streams []config.StreamServer, upstreams map[string]conf
 	// what makes the switch atomic: a failed bind leaves the running
 	// configuration untouched.
 	var newlyBound []*listener
+	nextActivation := s.activation + 1
+	for _, r := range want {
+		r.activation = nextActivation
+	}
 	for key, r := range want {
 		if _, exists := s.listeners[key]; exists {
 			continue
@@ -235,13 +266,16 @@ func (s *Server) Reload(streams []config.StreamServer, upstreams map[string]conf
 	// Phase 2: commit. Promote the staged pools — which retires the ones no
 	// route still wants — then swap routes on surviving listeners, start newly
 	// bound ones, and stop listeners no longer desired.
+	s.decisionEpoch.Store(2*nextActivation - 1)
 	s.reg.Commit()
 	committed = true
+	s.activation = nextActivation
 	for key, r := range want {
 		if l, exists := s.listeners[key]; exists {
 			l.route.Store(r)
 		}
 	}
+	s.decisionEpoch.Store(2 * nextActivation)
 	for _, l := range newlyBound {
 		s.listeners[l.key] = l
 		l.start()
@@ -358,10 +392,14 @@ func (s *Server) BoundKeys() []string {
 // sessions, including those of listeners already removed by Reload, get
 // shutdownDrainGrace to finish before they are closed.
 func (s *Server) Close() error {
-	s.closeOnce.Do(func() { close(s.closing) })
-	// Wake connections parked on admission so they cannot hold a drain open.
+	s.closeOnce.Do(func() {
+		s.shutdownDeadline = time.Now().Add(shutdownDrainGrace)
+		close(s.closing)
+	})
+	// Wake connections parked on admission or waiting for a backend dial.
 	s.cancel()
 	s.mu.Lock()
+	s.publication = streamevidence.Publication{Revision: s.publication.Revision + 1}
 	ls := s.listeners
 	s.listeners = map[string]*listener{}
 	s.mu.Unlock()
@@ -426,7 +464,8 @@ func (s *Server) buildRoute(st config.StreamServer, upstreams map[string]config.
 		r.defaultPool = p
 	}
 	if len(st.SNIRoutes) > 0 {
-		r.sniPools = make(map[string]*upstream.Pool, len(st.SNIRoutes))
+		r.sniPools = make(map[string]poolBinding, len(st.SNIRoutes))
+		r.sniSelectorIDs = make(map[string]string, len(st.SNIRoutes))
 		for host, target := range st.SNIRoutes {
 			p, err := s.pool(target, r.proto, upstreams)
 			if err != nil {
@@ -452,6 +491,7 @@ func (s *Server) buildRoute(st config.StreamServer, upstreams map[string]config.
 		}
 		r.alpnRoutes = append(r.alpnRoutes, alpnRoute{serverName: strings.ToLower(rule.ServerName), protocols: protocols, pool: p})
 	}
+	r.compileSelectorEvidence(r.proto + "|" + st.Listen)
 	return r, nil
 }
 
@@ -463,9 +503,10 @@ func (s *Server) bindListener(key string, r *route) (*listener, error) {
 		key:         key,
 		proto:       proto,
 		addr:        addr,
+		id:          streamRouteID(key),
 		udpSessions: map[string]*udpSession{},
 		udpPending:  map[string]*udpPending{},
-		tcpConns:    map[net.Conn]struct{}{},
+		tcpConns:    map[net.Conn]*tcpFlow{},
 	}
 	l.route.Store(r)
 	if proto == "udp" {
@@ -486,6 +527,7 @@ func (s *Server) bindListener(key string, r *route) (*listener, error) {
 
 // start launches the listener's accept/serve goroutine.
 func (l *listener) start() {
+	l.started.Store(true)
 	l.wg.Add(1)
 	if l.proto == "udp" {
 		go func() { defer l.wg.Done(); l.serveUDP() }()
@@ -504,17 +546,27 @@ func (l *listener) shutdown() {
 // stopAccepting closes the socket and tears down UDP sessions so no new work
 // reaches the listener. Established TCP sessions keep relaying.
 func (l *listener) stopAccepting() {
+	l.udpMu.Lock()
+	if l.stopped.Swap(true) {
+		l.udpMu.Unlock()
+		return
+	}
+	// Claim teardown before either socket is closed; a concurrent relay
+	// failure caused by shutdown must not become an independent finding.
+	for _, sess := range l.udpSessions {
+		sess.evidence.Finish("listener", "listener_stopped", "")
+		_ = sess.backend.Close()
+	}
+	l.udpMu.Unlock()
 	if l.tcpLn != nil {
 		_ = l.tcpLn.Close()
 	}
 	if l.udpLn != nil {
 		_ = l.udpLn.Close()
 	}
-	l.udpMu.Lock()
-	for _, sess := range l.udpSessions {
-		_ = sess.backend.Close()
+	if r := l.route.Load(); r != nil && l.started.Load() {
+		l.server.evidence.Note(l.evidenceRecord(r, "", "listener", "listener_stopped"))
 	}
-	l.udpMu.Unlock()
 }
 
 // drain waits for the listener's sessions to end on their own (close or
@@ -529,13 +581,22 @@ func (l *listener) drain() {
 	select {
 	case <-done:
 	case <-l.server.closing:
-		t := time.NewTimer(shutdownDrainGrace)
+		t := time.NewTimer(time.Until(l.server.shutdownDeadline))
 		select {
 		case <-done:
 		case <-t.C:
+			l.server.evidence.Note(l.evidenceRecord(l.route.Load(), "", "listener", "shutdown_drain_deadline"))
 			l.udpMu.Lock()
-			for c := range l.tcpConns {
-				_ = c.Close()
+			l.tcpForced = true
+			for c, flow := range l.tcpConns {
+				flow.teardown.Do(func() {
+					flow.forced = true
+					flow.evidence.Finish("", "shutdown_drain_deadline", "")
+					_ = c.Close()
+					if flow.backend != nil {
+						_ = flow.backend.Close()
+					}
+				})
 			}
 			l.udpMu.Unlock()
 			<-done
@@ -562,25 +623,55 @@ func (l *listener) drain() {
 // to dial is excluded from the rest of this connection's attempts, so a keyed
 // connection falls through its rendezvous order instead of retrying the
 // preferred backend.
-func (l *listener) dialBackend(pool *upstream.Pool, network string, timeout time.Duration, key affinity.Key) (net.Conn, upstream.Attempt, error) {
+func (l *listener) dialBackend(pool *upstream.Pool, network string, timeout time.Duration, clientAddr net.Addr, activation uint64, evidence *streamevidence.Handle) (net.Conn, upstream.Attempt, error) {
+	l.server.fenceRouteDecision(activation, evidence)
+	key := pool.AffinityKeyForAddr(clientAddr)
 	attempts := len(pool.Backends())
 	if attempts < 1 {
 		attempts = 1
 	}
 	var lastErr error
 	var tried map[upstream.BackendIdentity]struct{}
+	dialer := l.server.dialer
+	dialer.Timeout = timeout
+	ctx := l.server.ctx
 	for i := 0; i < attempts; i++ {
-		b, err := pool.PickKeyed(context.Background(), key, tried)
+		if err := ctx.Err(); err != nil {
+			evidence.Finish("", "shutdown_dial_canceled", "")
+			return nil, upstream.Attempt{}, err
+		}
+		b, err := pool.PickKeyed(ctx, key, tried)
+		l.server.fenceRouteDecision(activation, evidence)
 		if err != nil {
+			if ctx.Err() != nil {
+				evidence.Finish("backend_selection", "shutdown_dial_canceled", "")
+				return nil, upstream.Attempt{}, ctx.Err()
+			}
 			if lastErr != nil {
 				// Every remaining backend was already tried; the failure worth
 				// reporting is the dial error, which is already counted.
 				break
 			}
 			l.server.dialFailure(network, upstream.ClassifyDialError(err))
+			evidence.Update(func(r *streamevidence.Record) {
+				r.Stage, r.Outcome, r.Reason = "backend_selection", "no_eligible_backend", upstream.ClassifyDialError(err)
+			})
 			return nil, upstream.Attempt{}, err
 		}
-		conn, derr := net.DialTimeout(network, b.Address, timeout)
+		evidence.Update(func(r *streamevidence.Record) {
+			r.Stage, r.Dispatched = "backend_dial", true
+			r.DialAttempts++
+		})
+		conn, derr := dialer.DialContext(ctx, network, b.Address)
+		if ctx.Err() != nil {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			evidence.Finish("backend_dial", "shutdown_dial_canceled", "")
+			pool.ReleaseProbe(b)
+			pool.Release(b.Backend)
+			return nil, upstream.Attempt{}, ctx.Err()
+		}
 		if derr == nil && network == "udp" {
 			// A hostname or discovered backend can resolve to a group address
 			// that validation could not see. Connecting a UDP socket sends
@@ -596,6 +687,10 @@ func (l *listener) dialBackend(pool *upstream.Pool, network string, timeout time
 			}
 			tried[b.Identity()] = struct{}{}
 			reason := upstream.ClassifyDialError(derr)
+			evidence.Update(func(r *streamevidence.Record) {
+				r.DialFailures++
+				r.LastDialFailure = reason
+			})
 			tripped := pool.RecordAttempt(b, upstream.ClassifyAttemptError(derr, nil, nil))
 			pool.Release(b.Backend)
 			l.server.dialFailure(network, reason)
@@ -611,12 +706,23 @@ func (l *listener) dialBackend(pool *upstream.Pool, network string, timeout time
 		if pool.RecordAttempt(b, upstream.SuccessfulAttempt()) {
 			l.server.log.Info("stream: backend recovered", "addr", l.addr, "proto", network, "backend", b.Address)
 		}
+		evidence.Update(func(r *streamevidence.Record) {
+			r.Stage, r.Outcome, r.Reason = "backend_socket", "", ""
+		})
 		return conn, b, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("stream: no backend available")
 	}
+	evidence.Update(func(r *streamevidence.Record) {
+		r.Outcome, r.Reason = "backend_dial_failed", upstream.ClassifyDialError(lastErr)
+	})
 	return nil, upstream.Attempt{}, lastErr
+}
+
+type poolBinding struct {
+	*upstream.Pool
+	name string // Configured upstream name; empty for literal targets.
 }
 
 // pool stages a target (named upstream or literal host:port) through the
@@ -631,8 +737,9 @@ func (l *listener) dialBackend(pool *upstream.Pool, network string, timeout time
 // protocol-agnostic proxy, and a UDP-only backend does not answer a TCP dial at
 // all. The shared upstream's own type still governs the HTTP registry's pool,
 // which is a different object, so nothing is forced on the operator.
-func (s *Server) pool(target, proto string, upstreams map[string]config.UpstreamConfig) (*upstream.Pool, error) {
+func (s *Server) pool(target, proto string, upstreams map[string]config.UpstreamConfig) (poolBinding, error) {
 	up, ok := upstreams[target]
+	var name string
 	if !ok {
 		up = config.UpstreamConfig{
 			Name:        "_stream:" + target,
@@ -641,9 +748,12 @@ func (s *Server) pool(target, proto string, upstreams map[string]config.Upstream
 			MaxFails:    1,
 			FailTimeout: config.Duration(10 * time.Second),
 		}
+	} else {
+		name = up.Name
 	}
 	up.HealthCheck = streamHealthCheck(up.HealthCheck, proto)
-	return s.reg.For(s.ctx, up, "tcp")
+	p, err := s.reg.For(s.ctx, up, "tcp")
+	return poolBinding{Pool: p, name: name}, err
 }
 
 // streamHealthCheck returns the probe configuration a stream route may use.

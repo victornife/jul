@@ -816,6 +816,7 @@ func ComputePublishEntryTransitions(
 			ToRouteID:         literalRouteID(a.loc),
 			Retire:            retire,
 			Mandatory:         hasNarrowed,
+			Withdrawn:         aEffLoc.Withdrawn,
 			KeepOpen:          keepOpen,
 			CloseCode:         closeCode,
 			DisplayLabel:      formatEntryDisplayLabel(a.srv, a.loc),

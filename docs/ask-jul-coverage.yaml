@@ -302,6 +302,10 @@ families:
       stage with dispatch observed and no application status. The fixture checks
       Lean CLI/API capability absence and retained native passthrough application
       status under both authorities. Native requests cannot propose a mapping.
+      The native grpc_stream question separately exposes bounded logs-off live
+      scope discovery, exact progress and terminal trailers, and holds prior
+      activation evidence separate from current withdrawal. Cancellation and deadline
+      fixtures attribute only what the proxy context actually observed.
     evidence: ../internal/admin/ui/e2e/diagnose-grpc-real-server.spec.ts
   propose:
     level: qualified
@@ -399,13 +403,13 @@ families:
   name: L4 stream proxy
   features: [Y2-03, L4-ALPN]
   requires: [stream_proxy]
-  optional: []
+  optional: [console]
   docs: [stream.md, stream-proxy.md, stream-alpn.md]
   topics: ['stream-*', config-stream]
   surfaces:
-    cli: [jul check]
-    api: []
-    console: []
+    cli: [jul check, jul diagnose]
+    api: [/api/v1/diagnose]
+    console: [Operations → Diagnose]
   explain:
     level: qualified
     cases: [stream-tcp-pool-full, stream-tcp-pool-lean, stream-active-connections-full,
@@ -413,7 +417,14 @@ families:
       stream-metric-follow-up-full, stream-proxy-protocol-full, stream-proxy-protocol-lean,
       stream-udp-session-cap-full, stream-udp-session-cap-lean]
     evidence: https://github.com/victornife/jul/issues/804
-  diagnose: {level: unavailable, note: Use jul check and the stream metrics.}
+  diagnose:
+    level: partial
+    note: Logs-off L4 owner inventory, named-pool discovery and selection,
+      scoped TCP admission refusal versus dial failure, UDP relay and sampled
+      session lifecycle. Terminal refusals can be retained even when the
+      active sample store is full. Use independent origin
+      and control traffic to verify recovery; no exact L4 correlation.
+    evidence: ../internal/admin/ui/e2e/diagnose-long-lived-real-server.spec.ts
   propose: {level: unavailable, note: Edit stream rules with jul plan and jul apply.}
   apply_verify: {level: unavailable, note: Use jul status after a native apply.}
 

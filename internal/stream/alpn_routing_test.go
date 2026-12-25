@@ -21,15 +21,17 @@ import (
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/streamevidence"
 	"jul/internal/upstream"
 )
 
 func TestALPNRuleSelection(t *testing.T) {
 	pools := make([]upstream.Pool, 6)
-	r := route{defaultPool: &pools[0], sniPools: map[string]*upstream.Pool{"*": &pools[1], "shared.example": &pools[2]}, alpnRoutes: []alpnRoute{
-		{serverName: "*", protocols: map[string]struct{}{"h2": {}}, pool: &pools[3]},
-		{serverName: "shared.example", protocols: map[string]struct{}{"http/1.1": {}}, pool: &pools[4]},
-		{serverName: "shared.example", protocols: map[string]struct{}{"h2": {}}, pool: &pools[5]},
+	bind := func(i int) poolBinding { return poolBinding{Pool: &pools[i]} }
+	r := route{defaultPool: bind(0), sniPools: map[string]poolBinding{"*": bind(1), "shared.example": bind(2)}, alpnRoutes: []alpnRoute{
+		{serverName: "*", protocols: map[string]struct{}{"h2": {}}, pool: bind(3)},
+		{serverName: "shared.example", protocols: map[string]struct{}{"http/1.1": {}}, pool: bind(4)},
+		{serverName: "shared.example", protocols: map[string]struct{}{"h2": {}}, pool: bind(5)},
 	}}
 	for _, tt := range []struct {
 		host   string
@@ -46,16 +48,16 @@ func TestALPNRuleSelection(t *testing.T) {
 		{"other.example", []string{"unknown"}, 1},
 		{"", nil, 1},
 	} {
-		if got := r.selectPool(clientHelloInfo{serverName: tt.host, protocols: tt.offers}); got != &pools[tt.want] {
+		if got, _, _ := r.selectObservedPool(clientHelloInfo{serverName: tt.host, protocols: tt.offers}); got.Pool != &pools[tt.want] {
 			t.Fatalf("host %q offers %q: incorrect pool", tt.host, tt.offers)
 		}
 	}
 	r.sniPools = nil
-	if r.selectPool(clientHelloInfo{}) != &pools[0] {
+	if got, _, _ := r.selectObservedPool(clientHelloInfo{}); got.Pool != &pools[0] {
 		t.Fatal("missing default fallback")
 	}
-	r.defaultPool = nil
-	if r.selectPool(clientHelloInfo{}) != nil {
+	r.defaultPool = poolBinding{}
+	if got, _, _ := r.selectObservedPool(clientHelloInfo{}); got.Pool != nil {
 		t.Fatal("no-match should have no target")
 	}
 }
@@ -68,7 +70,7 @@ func alpnTLSBackend(t *testing.T, marker byte, protocols []string) (string, *x50
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(int64(marker)), DNSNames: []string{"shared.example"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
+	template := &x509.Certificate{SerialNumber: big.NewInt(int64(marker)), DNSNames: []string{"shared.example", "fallback.example"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, pub, key)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +109,12 @@ func alpnTLSBackend(t *testing.T, marker byte, protocols []string) (string, *x50
 
 func dialALPN(t *testing.T, addr string, roots *x509.CertPool, offers []string, marker byte, negotiated string, cert *x509.Certificate) *tls.Conn {
 	t.Helper()
-	c, err := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp", addr, &tls.Config{ServerName: "shared.example", RootCAs: roots, MinVersion: tls.VersionTLS12, NextProtos: offers})
+	return dialALPNHost(t, addr, "shared.example", roots, offers, marker, negotiated, cert)
+}
+
+func dialALPNHost(t *testing.T, addr, host string, roots *x509.CertPool, offers []string, marker byte, negotiated string, cert *x509.Certificate) *tls.Conn {
+	t.Helper()
+	c, err := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp", addr, &tls.Config{ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12, NextProtos: offers})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,6 +131,97 @@ func dialALPN(t *testing.T, addr string, roots *x509.CertPool, offers []string, 
 	return c
 }
 
+func TestNativeTCPExactSelectorsOnSharedListener(t *testing.T) {
+	a, certA := alpnTLSBackend(t, 'A', []string{"h2"})
+	b, certB := alpnTLSBackend(t, 'B', []string{"jul-demo/1"})
+	c, certC := alpnTLSBackend(t, 'C', nil)
+	fallback, certF := alpnTLSBackend(t, 'F', nil)
+	roots := x509.NewCertPool()
+	for _, cert := range []*x509.Certificate{certA, certB, certC, certF} {
+		roots.AddCert(cert)
+	}
+	addr := freeTCPAddr(t)
+	s := newTestServer(t, Hooks{})
+	const sniPool = "_stream:edge"
+	st := config.StreamServer{
+		Listen: addr, ProxyPass: fallback, SNIRoutes: map[string]string{"shared.example": sniPool, "*": fallback},
+		ALPNRoutes: []config.StreamALPNRoute{
+			{ServerName: "shared.example", Protocols: []string{"http/1.1", "h2"}, ProxyPass: a},
+			{ServerName: "shared.example", Protocols: []string{"jul-demo/1"}, ProxyPass: b},
+		},
+	}
+	ups := map[string]config.UpstreamConfig{sniPool: {Name: sniPool, Servers: []config.UpstreamServer{{Address: c}}}}
+	publish := func() map[string]string {
+		t.Helper()
+		if err := s.Reload([]config.StreamServer{st}, ups); err != nil {
+			t.Fatal(err)
+		}
+		inventory := s.ReadEvidence(streamevidence.Scope{Listen: addr})
+		ids := map[string]string{}
+		for _, row := range inventory.Installed {
+			if row.Route == "" || ids[row.Match] != "" {
+				t.Fatalf("missing or duplicate exact inventory route: %+v", inventory.Installed)
+			}
+			ids[row.Match] = row.Route
+		}
+		return ids
+	}
+	ids := publish()
+	if len(ids) != 5 {
+		t.Fatalf("expected one listener aggregate and four independent selectors: %v", ids)
+	}
+	check := func(label, selection, host string, offers []string, negotiated string, marker byte, cert *x509.Certificate) *tls.Conn {
+		t.Helper()
+		if ids[label] == "" {
+			t.Fatalf("selector %q is missing from discovery: %v", label, ids)
+		}
+		wire := dialALPNHost(t, addr, host, roots, offers, marker, negotiated, cert)
+		scope := streamevidence.Scope{Listen: addr, Route: ids[label]}
+		got := awaitStreamRecord(t, s, scope, func(r streamevidence.Record) bool { return r.Down > 0 && r.Ended.IsZero() })
+		inv := s.ReadEvidence(scope)
+		if got.Selection != selection || got.Route != ids[label] || len(inv.Records) != 1 || len(inv.Installed) != 1 || inv.Installed[0].Route != got.Route {
+			t.Fatalf("selector %s crossed same-listener scopes: %+v", label, inv)
+		}
+		return wire
+	}
+	const alpnA = `sni="shared.example" alpn=["h2", "http/1.1"]`
+	const alpnB = `sni="shared.example" alpn=["jul-demo/1"]`
+	wires := []*tls.Conn{
+		check(alpnA, "clienthello_alpn", "shared.example", []string{"h2"}, "h2", 'A', certA),
+		check(alpnB, "clienthello_alpn", "shared.example", []string{"jul-demo/1"}, "jul-demo/1", 'B', certB),
+		check(`sni="shared.example"`, "clienthello_sni", "shared.example", nil, "", 'C', certC),
+		check(`sni="*"`, "clienthello_sni_fallback", "fallback.example", nil, "", 'F', certF),
+	}
+	aggregate := s.ReadEvidence(streamevidence.Scope{Listen: addr, Route: ids[""]})
+	if len(aggregate.Records) != len(wires) {
+		t.Fatalf("listener route no longer aggregates its selectors: %+v", aggregate)
+	}
+	named := s.ReadEvidence(streamevidence.Scope{Listen: addr, Pool: sniPool})
+	if len(named.Installed) != 1 || len(named.Records) != 1 ||
+		named.Installed[0].Route != ids[`sni="shared.example"`] || named.Records[0].Route != named.Installed[0].Route {
+		t.Fatalf("named SNI pool not isolated from literal bindings: %+v", named)
+	}
+	defer func() {
+		for _, wire := range wires {
+			_ = wire.Close()
+		}
+	}()
+	st.ALPNRoutes[0].Protocols = []string{"h2", "http/1.1"}
+	st.ALPNRoutes[0], st.ALPNRoutes[1] = st.ALPNRoutes[1], st.ALPNRoutes[0]
+	delete(st.SNIRoutes, "*")
+	next := publish()
+	for _, existing := range []string{"", alpnA, alpnB, `sni="shared.example"`} {
+		if next[existing] != ids[existing] {
+			t.Fatalf("unrelated selector and ALPN offer reordering changed ID: %q", existing)
+		}
+	}
+	if next["default"] == "" || next["default"] == ids[`sni="*"`] {
+		t.Fatalf("default and wildcard fallback must have distinct identities: %v -> %v", ids, next)
+	}
+	ids = next
+	_ = check("default", "default", "fallback.example", nil, "", 'F', certF).Close()
+}
+
 func TestALPNRealTLSNegotiationReloadAndAdmission(t *testing.T) {
 	a, certA := alpnTLSBackend(t, 'A', []string{"http/1.1", "h2"})
 	b, certB := alpnTLSBackend(t, 'B', []string{"jul-demo/1"})
@@ -132,8 +230,9 @@ func TestALPNRealTLSNegotiationReloadAndAdmission(t *testing.T) {
 	roots.AddCert(certB)
 	s := newTestServer(t, Hooks{})
 	addr := freeTCPAddr(t)
-	ups := map[string]config.UpstreamConfig{"app": {Name: "app", Servers: []config.UpstreamServer{{Address: a, Weight: 1}}, Resilience: &config.ResilienceConfig{MaxActiveRequests: 1}}}
-	st := config.StreamServer{Listen: addr, ALPNRoutes: []config.StreamALPNRoute{{ServerName: "shared.example", Protocols: []string{"h2", "http/1.1", "jul-demo/1"}, ProxyPass: "app"}}}
+	const poolName = "_stream:edge"
+	ups := map[string]config.UpstreamConfig{poolName: {Name: poolName, Servers: []config.UpstreamServer{{Address: a, Weight: 1}}, Resilience: &config.ResilienceConfig{MaxActiveRequests: 1}}}
+	st := config.StreamServer{Listen: addr, ALPNRoutes: []config.StreamALPNRoute{{ServerName: "shared.example", Protocols: []string{"h2", "http/1.1", "jul-demo/1"}, ProxyPass: poolName}}}
 	if err := s.PreflightBuild(context.Background(), []config.StreamServer{st}, ups); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +240,12 @@ func TestALPNRealTLSNegotiationReloadAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := dialALPN(t, addr, roots, []string{"h2", "http/1.1"}, 'A', "http/1.1", certA)
+	attributed := awaitStreamRecord(t, s, streamevidence.Scope{Protocol: "tcp", Listen: addr, Pool: poolName}, func(record streamevidence.Record) bool {
+		return record.Stage == "relay" && record.Selection == "clienthello_alpn"
+	})
+	if attributed.Status != "" || !attributed.Dispatched {
+		t.Fatalf("ClientHello selection is not an application status: %+v", attributed)
+	}
 	r := s.listeners["tcp|"+addr].route.Load()
 	if r.alpnRoutes[0].pool.Admission().Active() != 1 {
 		t.Fatal("ALPN-selected pool did not acquire admission")

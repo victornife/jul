@@ -20,11 +20,12 @@ import (
 
 type nativeObservationReader func(context.Context, server.LiveSnapshot, adminapi.Diagnosis, func() bool) adminapi.Diagnosis
 
-func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request, scope adminapi.DiagnosisScope, req adminapi.DiagnoseRequest, read nativeObservationReader) (adminapi.Diagnosis, int, error) {
+func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request, scope adminapi.DiagnosisScope, req adminapi.DiagnoseRequest, read nativeObservationReader, ownerPin ...*func() func()) (adminapi.Diagnosis, int, error) {
 	auth := s.requestAdminSnapshot(r)
 	authorized := func() bool { return s.currentAuth() == auth }
 	http3 := scope.Question == adminapi.DiagnosisQuestionHTTP3
-	credentialRequired := http3 || scope.Question == adminapi.DiagnosisQuestionWAFVerify
+	credentialRequired := http3 || scope.Question == adminapi.DiagnosisQuestionWAFVerify ||
+		scope.Question == adminapi.DiagnosisQuestionGRPCStream || scope.Question == adminapi.DiagnosisQuestionStream
 	mayRead := authorized
 	if credentialRequired {
 		mayRead = func() bool {
@@ -117,6 +118,13 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		release := s.deps.TryPinServingPublication()
 		if release == nil {
 			return unknown(adminapi.DiagnosisStaleGeneration, "A serving publication is in progress. Refresh the diagnosis.")
+		}
+		defer release()
+	}
+	if len(ownerPin) != 0 && *ownerPin[0] != nil {
+		release := (*ownerPin[0])()
+		if release == nil {
+			return unknown(adminapi.DiagnosisStaleGeneration, "The native evidence owner changed publication during the read. Refresh the diagnosis.")
 		}
 		defer release()
 	}

@@ -5,11 +5,15 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"jul/internal/middleware"
 	"jul/internal/resilience"
 	"jul/internal/upstream"
 )
@@ -21,6 +25,80 @@ func testAdmission(t *testing.T, o resilience.Options) *upstream.Admission {
 		t.Fatalf("resolve: %v", err)
 	}
 	return upstream.NewAdmission(p)
+}
+
+func TestAdmittedHandlerReportsAdmissionBeforeDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		stages []string
+	}{
+		{"accepted", nil, http.StatusNoContent, []string{"observe", "admission", "dispatch", "finish"}},
+		{"overloaded", upstream.ErrOverloaded, http.StatusServiceUnavailable, []string{"observe", "admission", "finish"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adm := testAdmission(t, resilience.Options{MaxActiveRequests: 1})
+			if tc.err != nil {
+				if err := adm.Acquire(t.Context(), nil); err != nil {
+					t.Fatalf("hold admission slot: %v", err)
+				}
+				defer adm.Release()
+			}
+
+			var stages []string
+			assertObserved := func(r *http.Request) {
+				if r.Header.Get("X-Test-Observation") != "attached" {
+					t.Error("the request lost its observation")
+				}
+			}
+			h := newAdmittedHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertObserved(r)
+				stages = append(stages, "dispatch")
+				w.WriteHeader(http.StatusNoContent)
+			}), adm, nil)
+			h.observe = func(_ http.ResponseWriter, r *http.Request) (*http.Request, func(error)) {
+				stages = append(stages, "observe")
+				observed := r.Clone(r.Context())
+				observed.Header.Set("X-Test-Observation", "attached")
+				return observed, func(err error) {
+					stages = append(stages, "finish")
+					if !errors.Is(err, tc.err) {
+						t.Errorf("observed admission error = %v, want %v", err, tc.err)
+					}
+				}
+			}
+			h.admissionDone = func(r *http.Request) {
+				assertObserved(r)
+				stages = append(stages, "admission")
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", nil))
+			if rec.Code != tc.status || !slices.Equal(stages, tc.stages) {
+				t.Fatalf("status %d, stages %v; want %d, %v", rec.Code, stages, tc.status, tc.stages)
+			}
+		})
+	}
+}
+
+func TestAdmittedHandlerReportsBodyLimitWithoutAdmission(t *testing.T) {
+	adm := testAdmission(t, resilience.Options{MaxActiveRequests: 1})
+	h := newAdmittedHandler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("an oversized request reached the wrapped handler")
+	}), adm, nil)
+	var observed *http.Request
+	h.bodyLimit = func(_ http.ResponseWriter, r *http.Request) {
+		observed = r
+		if adm.Active() != 0 {
+			t.Error("body limit was reported after admission")
+		}
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("oversized"))
+	middleware.BodyLimitWithRejection(1, h.ObserveBodyLimit)(h).ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge || observed != req {
+		t.Fatalf("oversized request returned %d, observation attached = %t", rec.Code, observed == req)
+	}
 }
 
 // TestAdmittedHandlerHoldsSlotForHandlerLifetime pins the shared lifetime rule

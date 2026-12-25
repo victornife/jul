@@ -8695,6 +8695,9 @@
           "sni": {
             "type": "string"
           },
+          "stream_ref": {
+            "type": "string"
+          },
           "target": {
             "$ref": "#/components/schemas/DiagnosisTarget"
           },
@@ -8702,6 +8705,9 @@
             "type": "boolean"
           },
           "trace_id": {
+            "type": "string"
+          },
+          "transport": {
             "type": "string"
           },
           "waf_verification": {
@@ -10487,6 +10493,494 @@
               "type": "string"
             }
           },
+          "long_lived": {
+            "type": "object",
+            "properties": {
+              "activation": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "active_capacity": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "active_omitted": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "exact": {
+                "type": "object",
+                "properties": {
+                  "activation": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "backend": {
+                    "type": "string"
+                  },
+                  "count": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "decision_provenance": {
+                    "type": "string"
+                  },
+                  "dial_attempts": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "dial_failures": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "dispatched": {
+                    "type": "boolean"
+                  },
+                  "down": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "ended_at": {
+                    "type": "string"
+                  },
+                  "freshness": {
+                    "type": "string"
+                  },
+                  "generation": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "grpc_status": {
+                    "type": "string"
+                  },
+                  "input_eof": {
+                    "type": "boolean"
+                  },
+                  "last_dial_failure": {
+                    "type": "string"
+                  },
+                  "outcome": {
+                    "type": "string"
+                  },
+                  "phase": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "reference": {
+                    "type": "string"
+                  },
+                  "reused": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "listen": {
+                        "type": "string"
+                      },
+                      "match": {
+                        "type": "string"
+                      },
+                      "occupancy": {
+                        "type": "object",
+                        "properties": {
+                          "active": {
+                            "type": "integer",
+                            "format": "int64"
+                          },
+                          "cap": {
+                            "type": "integer",
+                            "format": "int64"
+                          },
+                          "pending": {
+                            "type": "integer",
+                            "format": "int64"
+                          }
+                        },
+                        "required": [
+                          "active",
+                          "pending"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "pool": {
+                        "type": "string"
+                      },
+                      "pool_scheme": {
+                        "type": "string"
+                      },
+                      "pool_state": {
+                        "type": "object",
+                        "properties": {
+                          "active": {
+                            "type": "integer",
+                            "format": "int64"
+                          },
+                          "cap": {
+                            "type": "integer",
+                            "format": "int64"
+                          },
+                          "members": {
+                            "type": "integer",
+                            "format": "int64"
+                          },
+                          "pending": {
+                            "type": "integer",
+                            "format": "int64"
+                          }
+                        },
+                        "required": [
+                          "active",
+                          "members",
+                          "pending"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "route_id": {
+                        "type": "string"
+                      },
+                      "transport": {
+                        "type": "string"
+                      },
+                      "withdrawn": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "listen",
+                      "transport"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "selection": {
+                    "type": "string"
+                  },
+                  "stage": {
+                    "type": "string"
+                  },
+                  "started_at": {
+                    "type": "string"
+                  },
+                  "timeout_advertised": {
+                    "type": "boolean"
+                  },
+                  "transport": {
+                    "type": "string"
+                  },
+                  "up": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "upstream_headers": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "count",
+                  "dispatched",
+                  "down",
+                  "freshness",
+                  "input_eof",
+                  "phase",
+                  "reference",
+                  "reused",
+                  "scope",
+                  "stage",
+                  "started_at",
+                  "timeout_advertised",
+                  "transport",
+                  "up",
+                  "upstream_headers"
+                ],
+                "additionalProperties": false
+              },
+              "installed": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "listen": {
+                      "type": "string"
+                    },
+                    "match": {
+                      "type": "string"
+                    },
+                    "occupancy": {
+                      "type": "object",
+                      "properties": {
+                        "active": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "cap": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "pending": {
+                          "type": "integer",
+                          "format": "int64"
+                        }
+                      },
+                      "required": [
+                        "active",
+                        "pending"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "pool": {
+                      "type": "string"
+                    },
+                    "pool_scheme": {
+                      "type": "string"
+                    },
+                    "pool_state": {
+                      "type": "object",
+                      "properties": {
+                        "active": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "cap": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "members": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "pending": {
+                          "type": "integer",
+                          "format": "int64"
+                        }
+                      },
+                      "required": [
+                        "active",
+                        "members",
+                        "pending"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "route_id": {
+                      "type": "string"
+                    },
+                    "transport": {
+                      "type": "string"
+                    },
+                    "withdrawn": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "listen",
+                    "transport"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "owner": {
+                "type": "string"
+              },
+              "population": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "activation": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "decision_provenance": {
+                      "type": "string"
+                    },
+                    "dial_attempts": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "dial_failures": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "dispatched": {
+                      "type": "boolean"
+                    },
+                    "down": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "freshness": {
+                      "type": "string"
+                    },
+                    "generation": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "grpc_status": {
+                      "type": "string"
+                    },
+                    "last_dial_failure": {
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "type": "string"
+                    },
+                    "phase": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "reused": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "scope": {
+                      "type": "object",
+                      "properties": {
+                        "listen": {
+                          "type": "string"
+                        },
+                        "match": {
+                          "type": "string"
+                        },
+                        "occupancy": {
+                          "type": "object",
+                          "properties": {
+                            "active": {
+                              "type": "integer",
+                              "format": "int64"
+                            },
+                            "cap": {
+                              "type": "integer",
+                              "format": "int64"
+                            },
+                            "pending": {
+                              "type": "integer",
+                              "format": "int64"
+                            }
+                          },
+                          "required": [
+                            "active",
+                            "pending"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "pool": {
+                          "type": "string"
+                        },
+                        "pool_scheme": {
+                          "type": "string"
+                        },
+                        "pool_state": {
+                          "type": "object",
+                          "properties": {
+                            "active": {
+                              "type": "integer",
+                              "format": "int64"
+                            },
+                            "cap": {
+                              "type": "integer",
+                              "format": "int64"
+                            },
+                            "members": {
+                              "type": "integer",
+                              "format": "int64"
+                            },
+                            "pending": {
+                              "type": "integer",
+                              "format": "int64"
+                            }
+                          },
+                          "required": [
+                            "active",
+                            "members",
+                            "pending"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "route_id": {
+                          "type": "string"
+                        },
+                        "transport": {
+                          "type": "string"
+                        },
+                        "withdrawn": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "listen",
+                        "transport"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "selection": {
+                      "type": "string"
+                    },
+                    "stage": {
+                      "type": "string"
+                    },
+                    "transport": {
+                      "type": "string"
+                    },
+                    "up": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  },
+                  "required": [
+                    "count",
+                    "dispatched",
+                    "down",
+                    "freshness",
+                    "phase",
+                    "reused",
+                    "scope",
+                    "stage",
+                    "transport",
+                    "up"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "recent_capacity": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "recent_ring_wrapped": {
+                "type": "boolean"
+              },
+              "scope_limit_reached": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string"
+              },
+              "window_seconds": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "active_capacity",
+              "active_omitted",
+              "installed",
+              "owner",
+              "population",
+              "recent_capacity",
+              "recent_ring_wrapped",
+              "scope_limit_reached",
+              "state",
+              "window_seconds"
+            ],
+            "additionalProperties": false
+          },
           "next_check": {
             "$ref": "#/components/schemas/DiagnosisNextCheck"
           },
@@ -11865,10 +12359,16 @@
           "sni": {
             "type": "string"
           },
+          "stream_ref": {
+            "type": "string"
+          },
           "tls_check": {
             "type": "boolean"
           },
           "trace_id": {
+            "type": "string"
+          },
+          "transport": {
             "type": "string"
           },
           "window_seconds": {

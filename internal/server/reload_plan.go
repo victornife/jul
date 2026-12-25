@@ -122,6 +122,7 @@ type ReloadPlan struct {
 	published          bool
 	newActivation      bool
 	listenersFinalized bool
+	activation         uint64
 	// phaseDurations records wall-clock time spent in each named phase.
 	phaseDurations map[string]time.Duration
 	publishGuard   *PublishGuard
@@ -141,12 +142,17 @@ func (p *ReloadPlan) AdoptMetadata() {
 }
 
 func (p *ReloadPlan) adoptMetadata() {
+	previous := p.s.LiveSnapshot().ActivationID
 	p.s.cfg = p.Candidate.Effective
 	p.s.rawCfg = p.Candidate.Raw
 	if current := p.s.handlers.Load(); current != nil {
 		p.s.mergeRedactionGen(current.genID, p.Candidate.Redaction, p.Candidate.Effective)
 	}
 	p.publishRuntimeState()
+	current := p.s.LiveSnapshot().ActivationID
+	if previous != current && p.s.OnStreamUnchanged != nil {
+		p.s.OnStreamUnchanged(previous, current)
+	}
 }
 
 // PublishInspectionLimitsOnly atomically publishes a reviewed limits-only
@@ -615,6 +621,11 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 	}()
 	defer p.s.beginServingPublication()()
 	p.newActivation = true
+	defer func() {
+		if err == nil {
+			p.activation = p.s.runtimeState.Load().ActivationID
+		}
+	}()
 	if p.pacingTuningOnly && pacingPublished {
 		if err := p.ctx.Err(); err != nil {
 			return nil, fmt.Errorf("publish: %w", err)
@@ -651,6 +662,8 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 			return nil, fmt.Errorf("publish inspection limits: %w", err)
 		}
 	}
+	// Reused pools can change at Commit while old native handlers still serve.
+	p.s.grpcPoolGeneration.Store(0)
 	snapshots, retirePrev := p.handlerCommit()
 	if p.s.CacheCutoverResult != nil {
 		p.cacheCutover = p.s.CacheCutoverResult(p.GenID)
@@ -732,11 +745,11 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 		p.adoptPublishedConfig()
 		state := p.runtimeState(p.GenID)
 		commitPacingPublications(pacingPublications, func() {
-			p.s.handlers.Store(newGen)
+			p.s.publishHandlerGeneration(newGen)
 			p.s.storeRuntimeState(state)
 		})
 	} else {
-		p.s.handlers.Store(newGen)
+		p.s.publishHandlerGeneration(newGen)
 	}
 	releaseGuard()
 	guardReleased = true
@@ -895,9 +908,12 @@ func (p *ReloadPlan) PostCommit() (adminErr, streamErr error) {
 	defer func() { p.phaseDurations["post_commit"] = time.Since(start) }()
 	p.s.reportCRLNextUpdates()
 	if p.s.OnReloaded != nil {
-		return p.s.OnReloaded(p.Candidate.Effective)
+		adminErr, streamErr = p.s.OnReloaded(p.Candidate.Effective)
 	}
-	return nil, nil
+	if p.s.OnStreamReloaded != nil && streamErr == nil {
+		streamErr = p.s.OnStreamReloaded(p.Candidate.Effective, p.activation)
+	}
+	return adminErr, streamErr
 }
 
 // Abort releases every candidate resource owned by the plan. It is safe to

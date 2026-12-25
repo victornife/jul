@@ -18,7 +18,7 @@ import {
   type ConfigPatch,
   type DiagnoseQuestion,
 } from "@/api/client.ts";
-import type { Diagnosis, DiagnosisEvidence, WAFEvaluationContext } from "@/api/diagnosis.ts";
+import type { Diagnosis, DiagnosisEvidence, NativeStreamScope, WAFEvaluationContext } from "@/api/diagnosis.ts";
 import { WAFVerificationFields, WAFVerificationFinding } from "./WAFVerification.tsx";
 import { emptyWAFVerification, wafVerificationInput } from "./wafVerificationForm.ts";
 import type {
@@ -30,6 +30,7 @@ import type {
 import { usePermission } from "@/auth/usePermission.ts";
 import { AdmissionFinding, PressureFinding } from "./PressureFinding.tsx";
 import { HTTP3Finding } from "./HTTP3Finding.tsx";
+import { LongLivedFinding } from "./LongLivedFinding.tsx";
 import { useDiagnosisHandoff } from "@/features/operations/diagnosisHandoff.ts";
 import { setPendingDraft } from "@/lib/configDraftHandoff.ts";
 import { restoreRouteSelection } from "@/lib/routePatch.ts";
@@ -257,7 +258,11 @@ function EvidenceLine({
   );
 }
 
-function Finding({ d, selectListener }: { readonly d: Diagnosis; readonly selectListener: (listen: string) => void }) {
+function Finding({ d, selectListener, onStreamSelect }: {
+  readonly d: Diagnosis;
+  readonly selectListener: (listen: string) => void;
+  readonly onStreamSelect?: (scope: NativeStreamScope) => void;
+}) {
   const { has } = usePermission();
   const cacheQuestion = d.scope.question === "cache";
   const poolQuestion = d.scope.question === "upstream";
@@ -499,6 +504,7 @@ function Finding({ d, selectListener }: { readonly d: Diagnosis; readonly select
           </dl>
         </section>
       ) : null}
+      {d.long_lived ? <LongLivedFinding d={d.long_lived} {...(onStreamSelect ? { onSelect: onStreamSelect } : {})} /> : null}
       {requestQuestion || d.scope.question === "grpc" ? (
         <section aria-label="Simulated route">
           <h3 className="font-medium">Simulated route (serving configuration)</h3>
@@ -1564,6 +1570,12 @@ export function DiagnosePanel() {
   const [requestId, setRequestId] = useState(() => handoffDiagnosis?.scope.request_id ?? "");
   const [intended, setIntended] = useState(() => handoffDiagnosis?.scope.intended_target ?? "");
   const [pool, setPool] = useState("");
+  const [nativeListen, setNativeListen] = useState("");
+  const [nativeRoute, setNativeRoute] = useState("");
+  const [nativePool, setNativePool] = useState("");
+  const [nativeScheme, setNativeScheme] = useState<"" | "http" | "https">("");
+  const [nativeTransport, setNativeTransport] = useState<"" | "tcp" | "udp">("");
+  const [nativeRef, setNativeRef] = useState("");
   const [backendRouteId, setBackendRouteId] = useState("");
   const [tlsRouteId, setTLSRouteId] = useState("");
   const [backendPool, setBackendPool] = useState("");
@@ -1678,12 +1690,14 @@ export function DiagnosePanel() {
   const pressureQuestion = question === "pressure";
   const discoveryQuestion = question === "discovery";
   const http3Question = question === "http3";
+  const l4Question = question === "stream";
+  const longLived = l4Question || question === "grpc_stream";
   const selectsPool = poolQuestion || discoveryQuestion || (triageQuestion && triageScope === "pool");
   const expectedTarget = reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || changeQuestion ||
-    authQuestion || admissionQuestion || pressureQuestion || discoveryQuestion || http3Question || wafVerifyQuestion;
+    authQuestion || admissionQuestion || pressureQuestion || discoveryQuestion || http3Question || longLived || wafVerifyQuestion;
   const needsRoute =
     !reloadQuestion && !wafQuestion && !wafVerifyQuestion && !tlsQuestion && !backendTLSQuestion && !triageQuestion && !authQuestion &&
-    !admissionQuestion && !pressureQuestion && !discoveryQuestion && !http3Question &&
+    !admissionQuestion && !pressureQuestion && !discoveryQuestion && !http3Question && !longLived &&
     (!poolQuestion || Boolean(requestId.trim()));
   const invalidPool =
     selectsPool &&
@@ -1745,6 +1759,14 @@ export function DiagnosePanel() {
       ...(wafInput ? { waf_verification: wafInput } : {}),
       ...(reloadQuestion || (changeQuestion && applyId.trim()) ? { apply_id: applyId.trim() } : {}),
       ...(expectedTarget && target ? { target } : {}),
+      ...(longLived ? {
+        ...(nativeListen.trim() ? { listen: nativeListen.trim() } : {}),
+        ...(nativeRoute.trim() ? { route_id: nativeRoute.trim() } : {}),
+        ...(nativePool.trim() ? { pool: nativePool.trim() } : {}),
+        ...(l4Question && nativeTransport ? { transport: nativeTransport } : {}),
+        ...(!l4Question && nativeScheme ? { pool_scheme: nativeScheme } : {}),
+        ...(!l4Question && nativeRef.trim() ? { stream_ref: nativeRef.trim() } : {}),
+      } : {}),
       ...(authQuestion ? { route_id: authRoute.trim() } : {}),
       ...(changeQuestion ? {
         route_id: changeRoute.trim(),
@@ -2065,6 +2087,8 @@ export function DiagnosePanel() {
               ["tls", "Which certificate is installed for this listener and SNI?"],
               ["backend_tls", "What TLS policy and outcomes are observed at the backend?"],
               ["grpc", "What happened to this gRPC request?"],
+              ["grpc_stream", "What is happening to native gRPC streams?"],
+              ["stream", "What is happening to TCP or UDP traffic?"],
             ] as const
           ).map(([value, label]) => (
             <label key={value} className="flex items-center gap-1">
@@ -2088,6 +2112,43 @@ export function DiagnosePanel() {
             </label>
           ))}
         </fieldset>
+        {longLived ? (
+          <>
+            <p role="note" className="col-span-2 text-sm text-jul-muted">
+              Leave selectors blank to discover installed scopes, then select a scope and diagnose again.
+              {" "}Native evidence requires status:read and observability:read.
+            </p>
+            {field("Native listener", "native-listen", nativeListen, setNativeListen)}
+            {field("Native route ID", "native-route", nativeRoute, setNativeRoute)}
+            {field("Native upstream pool", "native-pool", nativePool, setNativePool)}
+            {l4Question ? (
+              <label className="flex flex-col gap-1 text-xs text-jul-muted">
+                L4 transport
+                <select value={nativeTransport} onChange={(e) => {
+                  const value = e.target.value;
+                  setNativeTransport(value === "tcp" || value === "udp" ? value : "");
+                  resetFinding();
+                }}>
+                  <option value="">TCP and UDP</option><option value="tcp">TCP</option><option value="udp">UDP</option>
+                </select>
+              </label>
+            ) : (
+              <>
+                <label className="flex flex-col gap-1 text-xs text-jul-muted">
+                  Native pool scheme
+                  <select value={nativeScheme} onChange={(e) => {
+                    const value = e.target.value;
+                    setNativeScheme(value === "http" || value === "https" ? value : "");
+                    resetFinding();
+                  }}>
+                    <option value="">Either</option><option value="http">HTTP</option><option value="https">HTTPS</option>
+                  </select>
+                </label>
+                {field("Jul-Stream-Reference", "native-ref", nativeRef, setNativeRef)}
+              </>
+            )}
+          </>
+        ) : null}
         {diskQuestion && !has("diagnose:disk") ? (
           <p role="note" className="col-span-2 text-xs text-jul-muted">
             Configured-source comparison requires the opt-in diagnose:disk permission.
@@ -2324,7 +2385,15 @@ export function DiagnosePanel() {
       </form>
       {loading ? <p role="status">Diagnosing…</p> : null}
       {error ? <p role="alert">{error}</p> : null}
-      {finding ? <Finding d={finding} selectListener={setListen} /> : null}
+      {finding ? <Finding d={finding} selectListener={setListen} onStreamSelect={(scope) => {
+        setNativeListen(scope.listen);
+        setNativeRoute(scope.route_id ?? "");
+        setNativePool(scope.pool ?? "");
+        setNativeScheme(scope.pool_scheme ?? "");
+        setNativeTransport(scope.transport === "grpc" ? "" : scope.transport);
+        setNativeRef("");
+        resetFinding();
+      }} /> : null}
       {finding?.scope.question === "lifecycle" && !finding.lifecycle && has("observability:read") ? (
         <button type="button" onClick={() => { setQuestion("triage"); }}
           className="rounded border border-jul-border px-3 py-1 text-sm">

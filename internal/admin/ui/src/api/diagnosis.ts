@@ -513,6 +513,69 @@ const DiagnosisHTTP3Schema = z.object({
   }).optional(),
 });
 
+const StreamScopeSchema = z.object({
+  transport: z.enum(["grpc", "tcp", "udp"]),
+  listen: z.string(),
+  route_id: z.string().optional(),
+  pool: z.string().optional(),
+  pool_scheme: z.enum(["http", "https"]).optional(),
+  match: z.string().optional(),
+  withdrawn: z.boolean().optional(),
+  occupancy: z.object({ active: z.number(), pending: z.number(), cap: z.number().optional() }).optional(),
+  pool_state: z.object({
+    members: z.number(), active: z.number(), pending: z.number(), cap: z.number().optional(),
+  }).optional(),
+});
+export type NativeStreamScope = z.infer<typeof StreamScopeSchema>;
+
+const StreamPopulationSchema = z.object({
+  scope: StreamScopeSchema,
+  transport: z.enum(["grpc", "tcp", "udp"]),
+  activation: z.number().optional(),
+  generation: z.number().optional(),
+  freshness: z.enum(["current", "superseded", "unknown"]),
+  phase: z.enum(["active", "terminal"]),
+  stage: z.string(),
+  outcome: z.string().optional(),
+  reason: z.string().optional(),
+  selection: z.string().optional(),
+  grpc_status: z.string().optional(),
+  dispatched: z.boolean(),
+  count: z.number(),
+  up: z.number(),
+  down: z.number(),
+  reused: z.number(),
+  dial_attempts: z.number().optional(),
+  dial_failures: z.number().optional(),
+  last_dial_failure: z.string().optional(),
+  decision_provenance: z.string().optional(),
+});
+export type NativeStreamPopulation = z.infer<typeof StreamPopulationSchema>;
+
+const LongLivedSchema = z.object({
+  owner: z.string(),
+  state: z.string(),
+  activation: z.number().optional(),
+  window_seconds: z.number(),
+  active_capacity: z.number(),
+  recent_capacity: z.number(),
+  active_omitted: z.number(),
+  recent_ring_wrapped: z.boolean(),
+  scope_limit_reached: z.boolean(),
+  installed: z.array(StreamScopeSchema),
+  population: z.array(StreamPopulationSchema),
+  exact: StreamPopulationSchema.extend({
+    reference: z.string(),
+    backend: z.string().optional(),
+    started_at: z.string(),
+    ended_at: z.string().optional(),
+    input_eof: z.boolean(),
+    upstream_headers: z.boolean(),
+    timeout_advertised: z.boolean(),
+  }).optional(),
+});
+export type LongLivedDiagnosis = z.infer<typeof LongLivedSchema>;
+
 export const DiagnosisSchema = z.object({
   schema: z.literal("jul.diagnosis.v1"),
   code: z.string(),
@@ -527,7 +590,7 @@ export const DiagnosisSchema = z.object({
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
     question: z
-      .enum(["route", "cache", "upstream", "traffic", "waf", "waf_verify", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle", "change", "auth", "pressure", "admission", "discovery", "http3"])
+      .enum(["route", "cache", "upstream", "traffic", "waf", "waf_verify", "reload", "disk", "tls", "backend_tls", "grpc", "grpc_stream", "stream", "triage", "lifecycle", "change", "auth", "pressure", "admission", "discovery", "http3"])
       .optional(),
     sni: z.string().optional(),
     tls_check: z.boolean().optional(),
@@ -538,6 +601,8 @@ export const DiagnosisSchema = z.object({
     event_id: z.string().optional(),
     trace_id: z.string().optional(),
     window_seconds: z.number().optional(),
+    transport: z.enum(["tcp", "udp"]).optional(),
+    stream_ref: z.string().optional(),
   }),
   simulation: z.object({ intent: z.string() }),
   attribution: z.string(),
@@ -567,6 +632,7 @@ export const DiagnosisSchema = z.object({
   admission: DiagnosisAdmissionSchema.optional(),
   discovery: DiagnosisDiscoverySchema.optional(),
   http3: DiagnosisHTTP3Schema.optional(),
+  long_lived: LongLivedSchema.optional(),
   lifecycle: z
     .object({
       route_id: z.string().optional(),

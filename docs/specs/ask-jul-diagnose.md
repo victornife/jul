@@ -34,6 +34,71 @@ already produced. It never collects evidence, chooses sources or decides the
 conclusion. Nothing in this tranche writes configuration, reloads, restarts or
 changes traffic.
 
+## Native long-lived evidence
+
+The additive `jul.diagnosis.v1` `long_lived` projection answers `grpc_stream`
+and `stream`. It binds the read to the authenticated boot and target; scope
+inventory, bounded population and any exact reference remain separate. The
+gRPC native handler owner uses the HTTP publication and handler generation;
+the L4 listener owner uses its own transaction number. The original `grpc`,
+`lifecycle` and HTTP triage contracts are unchanged.
+
+While L4 installation is pending for the serving HTTP target, or if that
+installation failed, previous listener scopes are not shown as installed for
+that target. Retained rows remain historical. A TCP or UDP row can retain its
+old route activation but show unknown pool decision provenance if admission
+or backend selection overlapped a reused pool's policy change. Dial failures
+count attempts; a previous attempt's failure does not end a connection with
+fallback still in progress. Pending shutdown dials and forced two-socket
+relay teardown are local events, not peer failures. A TCP listener route
+ID still aggregates its traffic; compiled SNI, ALPN and fallback IDs can
+isolate individual selectors on that same listener.
+
+A native gRPC call keeps its handler activation. If admission or selection
+overlapped a reused pool publication, its policy attribution is unknown.
+Application status requires real terminal trailers or transport-confirmed
+trailers-only headers. A zero content length is not confirmation. Local
+body-limit rejection and cancellation by the owning route's forced
+withdrawal are separate from backend transport errors.
+
+Each native owner keeps up to 256 active units and 256 terminal observations.
+Terminal observations are readable for up to 60 seconds; ring pressure can
+evict them earlier. Retained active units do not expire merely because of
+age. Over-cap units are not retained while active and do not receive exact
+references, but their outcomes can enter the terminal ring on completion. Active
+omissions and terminal evictions are owner-wide signals, not estimates for
+the selected route. An installed scope with no matching observations is
+unverified rather than quiet while active units are omitted or evicted
+evidence would still be in the terminal window. Inventory displays up to 64
+matching scopes. Each retained population row identifies its listener, route and
+named pool when known. Populations can mix unit types (e.g. UDP sessions and new-datagram cap
+decisions), so do not turn them into a success rate or assume a quiet window
+means no traffic. A change of authorization or serving target invalidates
+the scoped read. Diagnosis does not correlate peer addresses, payloads,
+request headers, identities or source policy content, and it does not do
+probes, publication, replay or recovery.
+
+Run the controlled local paths from the checkout:
+
+```sh
+go test -race -tags 'grpc stream console http3' ./internal/streamevidence ./internal/handler ./internal/stream ./internal/server ./internal/admin -run 'Test(Native|RealNativeGRPC|RealTranscodedGRPC|GRPC|L4|UDP|HTTP3|Diagnose)' -count=1
+go test -tags 'grpc stream' ./internal/handler ./internal/stream -run '^$' -bench 'Benchmark(GRPCNativeStreamRelay|TCPPassthrough|TCPParallel|UDPRelay)$' -benchmem
+make console-build
+cd internal/admin/ui
+pnpm exec playwright test --project=diagnose-real-server diagnose-long-lived-real-server.spec.ts
+```
+
+The tagged handler fixtures use a real grpc-go client and backend in server,
+client and bidirectional streaming, with separate caller cancellation and RPC
+deadline cases. The browser fixture starts real Jul and independently checks
+origin receipt across file-owned reload and managed plan/apply, current
+controls and TCP/UDP recovery. The same-listener TCP peers independently
+verify exact selector isolation. The owner fixtures also force a pending
+dial cancellation and pause a real TCP peer to verify socket cleanup. The
+Console-only build separately checks capability absence.
+See [gRPC](../grpc-proxy.md#diagnose-a-native-grpc-call) and
+[L4](../stream.md#diagnose-tcp-and-udp-serving) for peer postconditions.
+
 ## Fixture and ground truth
 
 The fixture reuses [examples/ask-jul-baseline](../../examples/ask-jul-baseline/)

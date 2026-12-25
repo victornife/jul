@@ -345,6 +345,87 @@ function renderDiagnosePanel() {
 }
 
 describe("diagnose panel", () => {
+  it("discovers a native route and keeps exact old stream progress separate from current recovery", async () => {
+    const scope = { transport: "grpc", listen: "127.0.0.1:18081", route_id: "rpc", pool: "origins", pool_scheme: "http", match: "/diagnose.Echo/Bidi",
+      pool_state: { members: 1, active: 2, pending: 0, cap: 3 } } as const;
+    const row = { transport: "grpc", phase: "active", freshness: "superseded", activation: 6, stage: "upstream_headers",
+      dispatched: true, count: 1, up: 2, down: 1, reused: 0 } as const;
+    const ref = "gs_0123456789abcdef_1";
+    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      const body = requestBody(init);
+      const exact = body.stream_ref === ref;
+      expect(body).toEqual(exact ? {
+        question: "grpc_stream", listen: scope.listen, route_id: "rpc", pool: "origins", pool_scheme: "http", stream_ref: ref,
+      } : { question: "grpc_stream" });
+      const d: Diagnosis = {
+        ...finding(),
+        code: exact ? "evidence.stale_generation" : "stream.quiet",
+        summary: exact ? "This call does not verify recovery." : "No retained observations match this scope.",
+        scope: { method: "", host: "", path: "", question: "grpc_stream" },
+        evidence: [],
+        long_lived: {
+          owner: "native_grpc_proxy", state: exact ? "superseded" : "quiet", activation: 7,
+          active_capacity: 256, recent_capacity: 256, window_seconds: 60, active_omitted: 0,
+          recent_ring_wrapped: false, scope_limit_reached: false, installed: [scope], population: exact ? [{ ...row, scope }] : [],
+          ...(exact ? { exact: { ...row, scope, reference: ref, backend: "member:123", started_at: "2026-12-13T19:00:00Z",
+            input_eof: false, upstream_headers: true, timeout_advertised: true } } : {}),
+        },
+      };
+      return Promise.resolve(json(d));
+    });
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("What is happening to native gRPC streams?"));
+    const run = screen.getByRole("button", { name: /^Diagnose$/ });
+    fireEvent.click(run);
+    fireEvent.click(await screen.findByRole("button", { name: "Select origins" }));
+    expect(screen.getByLabelText("Native route ID")).toHaveValue("rpc");
+    fireEvent.change(screen.getByLabelText("Jul-Stream-Reference"), { target: { value: ref } });
+    fireEvent.click(run);
+    await screen.findByText("This call does not verify recovery.");
+    const evidence = within(screen.getByRole("region", { name: "Native stream evidence" }));
+    expect(evidence.getByLabelText("Exact native gRPC call")).toHaveTextContent("superseded active activation=6");
+    expect(evidence.getByLabelText("Exact native gRPC call")).toHaveTextContent("timeout advertised=true");
+    expect(screen.queryByRole("button", { name: /Review correction|Open Ask Jul/ })).toBeNull();
+  });
+
+  it("renders L4 occupancy and a native datagram cap drop without implying dispatch", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      expect(requestBody(init)).toEqual({ question: "stream", transport: "udp", listen: "127.0.0.1:5353",
+        ...(fetch.mock.calls.length === 2 ? { pool: "edge:read" } : {}) });
+      const d: Diagnosis = {
+        ...finding(), scope: { method: "", host: "", path: "", question: "stream", transport: "udp" }, evidence: [],
+        long_lived: {
+          owner: "l4_stream_server", state: "observed", activation: 3, active_capacity: 256, recent_capacity: 256,
+          window_seconds: 60, active_omitted: 0, recent_ring_wrapped: false, scope_limit_reached: false,
+          installed: [{ transport: "udp", listen: "127.0.0.1:5353", pool: "edge:read", occupancy: { active: 1, pending: 0, cap: 1 } }],
+          population: [{ scope: { transport: "udp", listen: "127.0.0.1:5353" },
+            transport: "udp", phase: "terminal", freshness: "current", activation: 3, stage: "session_admission",
+            outcome: "datagram_dropped_at_active_cap", dispatched: false, count: 1, up: 0, down: 0, reused: 0 },
+          { scope: { transport: "udp", listen: "127.0.0.1:5353" },
+            transport: "udp", phase: "active", freshness: "superseded", activation: 2, stage: "session_installed",
+            dispatched: true, count: 1, up: 1, down: 1, reused: 0, dial_attempts: 2, dial_failures: 1,
+            last_dial_failure: "connection_refused", decision_provenance: "unknown" }],
+        },
+      };
+      return Promise.resolve(json(d));
+    });
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByLabelText("What is happening to TCP or UDP traffic?"));
+    fireEvent.change(screen.getByLabelText("L4 transport"), { target: { value: "udp" } });
+    fireEvent.change(screen.getByLabelText("Native listener"), { target: { value: "127.0.0.1:5353" } });
+    expect(screen.queryByLabelText("Jul-Stream-Reference")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Diagnose$/ }));
+    const evidence = await screen.findByRole("region", { name: "Native stream evidence" });
+    expect(evidence).toHaveTextContent("listener active=1 pending=0 cap=1");
+    expect(evidence).toHaveTextContent("datagram_dropped_at_active_cap; dispatch=false");
+    expect(evidence).toHaveTextContent("dial attempts=2 failures=1; last dial failure=connection_refused; pool decision provenance=unknown");
+    expect(within(evidence).getByLabelText("Retained native population")).toHaveTextContent("listener=127.0.0.1:5353");
+    fireEvent.click(within(evidence).getByRole("button", { name: "Select edge:read" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Diagnose$/ }));
+    expect(await screen.findByRole("region", { name: "Native stream evidence" })).toHaveTextContent("pool=edge:read");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("reads a stable route auth window without requesting or proposing a transaction", async () => {
     const d: Diagnosis = {
       ...finding(),
