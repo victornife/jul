@@ -65,6 +65,52 @@ func prepareAndCommit(t *testing.T, f *HandlerFactory, cfg *config.Config) uint6
 	return genID
 }
 
+func TestWAFVerificationRechecksPublishedOverrideAssets(t *testing.T) {
+	f, cleanup := minimalFactory(t)
+	defer cleanup()
+	const route, original = "reviewed-api", "SecAction \"id:40010,phase:1,pass,nolog\"\n# apple\n"
+	path := filepath.Join(t.TempDir(), "api.conf")
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(original)
+	cfg := wafFactoryConfig(path)
+	id := route
+	cfg.Servers[0].Locations[1].RouteID = &id
+	generation := prepareAndCommit(t, f, cfg)
+	const bytesPerRead = len(original) + 1
+	check := func(ctx context.Context, scope, id string, budget int, want string, wantRecords, wantBytes int) {
+		t.Helper()
+		state, records, bytes := f.wafVerificationAssets(ctx, generation, scope, id, 1, budget)
+		if state != want || records != wantRecords || bytes != wantBytes {
+			t.Fatalf("asset check %s/%s = %q, %d records, %d bytes; want %q, %d records, %d bytes",
+				scope, id, state, records, bytes, want, wantRecords, wantBytes)
+		}
+	}
+
+	check(t.Context(), "override", route, bytesPerRead, "verified", 1, bytesPerRead)
+	check(t.Context(), "override", "different-route", bytesPerRead, "asset_check_unavailable", 0, 0)
+	check(t.Context(), "global", "", bytesPerRead, "asset_check_unavailable", 0, 0)
+	check(t.Context(), "override", route, bytesPerRead-1, "asset_check_budget_exceeded", 0, 0)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	check(ctx, "override", route, bytesPerRead, "asset_check_unavailable", 0, 0)
+
+	write(strings.Replace(original, "apple", "pears", 1))
+	check(t.Context(), "override", route, bytesPerRead, "asset_changed", 1, bytesPerRead)
+	write(original + "# additional bytes\n")
+	check(t.Context(), "override", route, bytesPerRead, "asset_changed", 1, bytesPerRead)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	check(t.Context(), "override", route, bytesPerRead, "asset_changed", 1, 0)
+	write(original)
+	check(t.Context(), "override", route, bytesPerRead, "verified", 1, bytesPerRead)
+}
+
 func TestFactoryWAFEffectiveTracksServingGeneration(t *testing.T) {
 	f, cleanup := minimalFactory(t)
 	defer cleanup()
