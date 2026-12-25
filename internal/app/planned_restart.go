@@ -480,6 +480,15 @@ func (s *PlannedRestartStore) ClearStagingArtifacts() error {
 // divergence; call SetExternalDivergence separately for that. Failures mark
 // the store inconsistent (fail-closed) and return an error.
 func (s *PlannedRestartStore) Refresh() error {
+	return s.refresh(nil)
+}
+
+type plannedRestartStartup struct {
+	loadedRawSHA256 string
+	quicFailed      bool
+}
+
+func (s *PlannedRestartStore) refresh(startup *plannedRestartStartup) error {
 	if s == nil || s.ConfigPath == "" {
 		return nil
 	}
@@ -519,6 +528,11 @@ func (s *PlannedRestartStore) Refresh() error {
 	case plannedRestartStatePrepared:
 		switch diskDigest {
 		case marker.BaseRawSHA256:
+			if startup != nil && startup.loadedRawSHA256 != diskDigest {
+				s.pending = false
+				s.inconsistent = true
+				return errors.New("planned-restart startup: disk does not match the loaded configuration; recovery files preserved")
+			}
 			// Write never completed; config is the original base. Remove marker
 			// and backup: the process is starting clean.
 			_ = os.Remove(s.markerPath())
@@ -587,6 +601,16 @@ func (s *PlannedRestartStore) Refresh() error {
 
 	case plannedRestartStateStaged:
 		if diskDigest == marker.StagedRawSHA256 {
+			if startup != nil && !startup.quicFailed && startup.loadedRawSHA256 == diskDigest {
+				// The exact staged bytes were loaded and successfully started.
+				_ = os.Remove(s.markerPath())
+				_ = os.Remove(s.backupPath())
+				s.pending = false
+				s.raw = nil
+				s.baseRaw = nil
+				s.inconsistent = false
+				return nil
+			}
 			s.pending = true
 			if s.baseRaw == nil {
 				if base, rerr := readConfigFile(s.backupPath()); rerr == nil {

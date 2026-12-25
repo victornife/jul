@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,6 +71,9 @@ func TestPlannedRestartPreservesBackupWhenUDPBindFails(t *testing.T) {
 	write(path, before)
 	cfg.Servers[0].HTTP3 = &config.HTTP3Config{Enabled: true, AltSvcMaxAge: 120}
 	staged := marshal()
+	cfg.Servers[0].HTTP3.AltSvcMaxAge = 240
+	replacement := marshal()
+	cfg.Servers[0].HTTP3.AltSvcMaxAge = 120
 	versions, err := versionid.New(bytes.Repeat([]byte{14}, 32))
 	if err != nil {
 		t.Fatal(err)
@@ -87,20 +91,31 @@ func TestPlannedRestartPreservesBackupWhenUDPBindFails(t *testing.T) {
 		return versions.Config(candidate.Effective)
 	}
 	store := NewFilePlannedRestartStore(path)
-	stage := func() {
+	stage := func(candidate []byte) {
 		t.Helper()
-		if err := store.StageManaged(before, staged, PlannedRestartMarker{
-			BaseServingVersion: version(before), StagedVersion: version(staged),
-			StagedRawSHA256: sha256Hex(staged), PendingSubsystems: []string{"http3"},
+		if err := store.StageManaged(before, candidate, PlannedRestartMarker{
+			BaseServingVersion: version(before), StagedVersion: version(candidate),
+			StagedRawSHA256: sha256Hex(candidate), PendingSubsystems: []string{"http3"},
 		}); err != nil {
 			t.Fatal(err)
 		}
-		write(path, staged)
-		if err := store.PromoteToStaged(staged); err != nil {
+		write(path, candidate)
+		if err := store.PromoteToStaged(candidate); err != nil {
+			t.Fatal(err)
+		}
+		if err := NewManagedBaselineStore(path).CommitMark(candidate, canonicalVersionFromRaw(candidate)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	stage()
+	read := func(path string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	stage(staged)
 	udp, err := net.ListenPacket("udp", addr)
 	if err != nil {
 		t.Fatal(err)
@@ -108,17 +123,20 @@ func TestPlannedRestartPreservesBackupWhenUDPBindFails(t *testing.T) {
 	defer func() { _ = udp.Close() }()
 	roots := x509.NewCertPool()
 	roots.AddCert(static.Certificate())
-	serve := func(wantAltSvc, wantDiagnosis string, after func()) {
+	serve := func(wantAltSvc, wantDiagnosis string, after func(), afterLoad ...func()) {
 		t.Helper()
 		source := config.NewTOMLSource(path)
 		loaded, err := source.Load()
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, mutate := range afterLoad {
+			mutate()
+		}
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan int, 1)
 		go func() {
-			done <- Serve(ctx, nil, source, loaded, "Jul", "test", WithEffectiveVersions(versions), WithLogOutput(io.Discard))
+			done <- Serve(ctx, nil, source, loaded, "Jul", "test", WithEffectiveVersions(versions), WithLogOutput(io.Discard), withoutConfigWatch())
 		}()
 		defer func() {
 			cancel()
@@ -200,36 +218,74 @@ func TestPlannedRestartPreservesBackupWhenUDPBindFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Change the staged bytes after Load without changing the canonical
+	// configuration. Only the next boot actually loads the replacement.
+	replacementRaw := append([]byte("# replacement staged while startup began\n"), staged...)
+	var replacementMarker []byte
+	serve(`h3=":`+port+`"; ma=120`, adminapi.DiagnosisHTTP3Observed, nil, func() {
+		stage(replacementRaw)
+		replacementMarker = read(store.markerPath())
+	})
+	if !NewFilePlannedRestartStore(path).IsPending() || !bytes.Equal(read(store.markerPath()), replacementMarker) ||
+		!bytes.Equal(read(store.backupPath()), before) || !bytes.Equal(read(path), replacementRaw) {
+		t.Fatal("startup did not preserve the staged replacement it did not load")
+	}
 	serve(`h3=":`+port+`"; ma=120`, adminapi.DiagnosisHTTP3Observed, nil)
 	for _, sidecar := range []string{store.backupPath(), store.markerPath()} {
 		if _, err := os.Stat(sidecar); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("successful boot did not reconcile %s: %v", filepath.Base(sidecar), err)
 		}
 	}
-	stage()
+	stage(staged)
+	stagedMarker := read(store.markerPath())
 	conflict, err := net.ListenPacket("udp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = conflict.Close() }()
 	serve("clear", adminapi.DiagnosisHTTP3BindFailed, func() {
+		// Release UDP so the replacement would otherwise pass listener
+		// preflight. This boot remains degraded until the next restart.
+		if err := conflict.Close(); err != nil {
+			t.Fatal(err)
+		}
 		admin := &http.Client{Timeout: time.Second}
 		parsed, err := config.Parse(staged)
 		if err != nil {
 			t.Fatal(err)
 		}
-		url := "http://" + cfg.Admin.Listen + "/api/v1/config/pending-restart/discard?base_version=" + server.CanonicalVersion(parsed)
-		req, err := http.NewRequest(http.MethodPost, url, nil)
+		url := "http://" + cfg.Admin.Listen + "/api/v1/config"
+		baseline := "base_version=" + server.CanonicalVersion(parsed)
+		req, err := http.NewRequest(http.MethodPost, url+"/apply?mode=stage_restart&"+baseline, bytes.NewReader(replacement))
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Idempotency-Key", "degraded-http3-restart-fixture")
+		req.Header.Set("Content-Type", "application/toml")
+		req.Header.Set("Idempotency-Key", "degraded-http3-replacement-fixture")
 		resp, err := admin.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = resp.Body.Close() }()
 		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "serving from a degraded startup") {
+			t.Fatalf("unexpected staged replacement result: %d %s (%v)", resp.StatusCode, body, err)
+		}
+		if !bytes.Equal(read(path), staged) || !bytes.Equal(read(store.markerPath()), stagedMarker) ||
+			!bytes.Equal(read(store.backupPath()), before) {
+			t.Fatal("rejected stage changed config or recovery sidecars")
+		}
+		req, err = http.NewRequest(http.MethodPost, url+"/pending-restart/discard?"+baseline, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Idempotency-Key", "degraded-http3-restart-fixture")
+		resp, err = admin.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err = io.ReadAll(resp.Body)
 		var result adminapi.ConfigApplyResponse
 		if err != nil || resp.StatusCode != http.StatusOK || json.Unmarshal(body, &result) != nil ||
 			!result.OK || !result.Terminal || !result.Restored || !result.RestartRequired ||

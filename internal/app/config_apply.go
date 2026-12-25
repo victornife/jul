@@ -428,8 +428,8 @@ func (c *ConfigApplyCoordinator) ApplyRaw(ctx admin.ApplyRequestContext, data []
 
 	// Block a new stage_restart when the planned-restart state would make it
 	// unsafe: external unmanaged divergence or post-reconciliation
-	// inconsistency. A managed_staged state is allowed and treated as a staged
-	// update (H-03).
+	// inconsistency. A managed staged restart normally allows updates, unless
+	// the staged configuration is already serving from a degraded boot.
 	if mode == ApplyStageRestart && c.PlannedRestart != nil {
 		st := c.PlannedRestart.State()
 		if st.State == PlannedRestartStateExternalDivergence || st.State == PlannedRestartStateInconsistent {
@@ -443,6 +443,18 @@ func (c *ConfigApplyCoordinator) ApplyRaw(ctx admin.ApplyRequestContext, data []
 				Message:        msg,
 				PendingRestart: c.plannedRestartStatus(),
 			}, nil
+		}
+		if st.State == PlannedRestartStateManagedStaged && c.PlannedRestart.ConfigPath != "" && c.LiveSnapshot != nil {
+			live := c.LiveSnapshot()
+			if degradedStagedBoot(live) {
+				marker, err := c.PlannedRestart.LoadMarker()
+				if err != nil || marker == nil || marker.StagedVersion == c.servingVersion(live) {
+					return ApplyResult{
+						Mode: mode, PendingRestart: c.plannedRestartStatus(),
+						Message: "Cannot replace the staged restart while it is serving from a degraded startup; discard it or complete a healthy restart first.",
+					}, nil
+				}
+			}
 		}
 	}
 
@@ -1026,7 +1038,10 @@ func (c *ConfigApplyCoordinator) currentServingVersion() string {
 	if c.LiveSnapshot == nil {
 		return ""
 	}
-	snapshot := c.LiveSnapshot()
+	return c.servingVersion(c.LiveSnapshot())
+}
+
+func (c *ConfigApplyCoordinator) servingVersion(snapshot server.LiveSnapshot) string {
 	if snapshot.EffectiveVersion != "" {
 		return snapshot.EffectiveVersion
 	}
