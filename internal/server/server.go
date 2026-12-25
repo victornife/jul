@@ -34,6 +34,7 @@ import (
 	"jul/internal/redact"
 	"jul/internal/reqdeadline"
 	"jul/internal/respwriter"
+	"jul/internal/streamevidence"
 	"jul/internal/upstream"
 	"jul/internal/versionid"
 )
@@ -199,6 +200,10 @@ type HandlerFactory func(ctx context.Context, cfg *config.Config) (handlers map[
 // Server runs one http.Server per unique listen address and coordinates
 // graceful shutdown and configuration reload.
 type Server struct {
+	// NativeGRPC is set once by the composition root, before Run.
+	NativeGRPC         *streamevidence.Store
+	grpcPoolGeneration atomic.Uint64
+
 	versions *versionid.Context
 	log      *slog.Logger
 	source   config.Source                               // reload source; nil disables reload
@@ -265,6 +270,9 @@ type Server struct {
 	// ReloadResult.Admin and ReloadResult.Stream so RBAC policy failures do
 	// not mask stream-proxy status.
 	OnReloaded func(*config.Config) (adminErr, streamErr error)
+	// L4 post-commit results are bound to the activation that requested them.
+	OnStreamReloaded  func(*config.Config, uint64) error
+	OnStreamUnchanged func(previous, current uint64)
 	// PrepareAdmin builds immutable admin-auth state before Publish. Managed
 	// reloads supply their already-prepared artifact on ReloadRequest; other
 	// reload sources invoke this hook during ReloadPlan.Prepare.
@@ -441,7 +449,23 @@ func (s *Server) storeRuntimeState(state *runtimeState) {
 		state.publishedAt, state.previous = prev.publishedAt, prev.previous
 	}
 	state.newActivation = false
+	if g := s.handlers.Load(); g != nil && g.genID == state.Generation {
+		g.activation.Store(state.ActivationID)
+	}
 	s.runtimeState.Store(state)
+}
+
+// Stamp the new handler before it can accept requests. Diagnostics fence the
+// administrative snapshot separately; a request never borrows its activation
+// from an independently loaded snapshot.
+func (s *Server) publishHandlerGeneration(g *handlerGen) {
+	activation := uint64(1)
+	if prev := s.runtimeState.Load(); prev != nil {
+		activation = prev.ActivationID + 1
+	}
+	g.activation.Store(activation)
+	s.handlers.Store(g)
+	s.grpcPoolGeneration.Store(g.genID)
 }
 
 // LastReload returns a copy of the most recent reload outcome. It returns nil
@@ -498,9 +522,10 @@ func (s *Server) candidateStillValid(req ReloadRequest) bool {
 // a background lease, which is counted in the SAME in-flight counter, so a
 // generation cannot retire while leased work is still using its handler tree.
 type handlerGen struct {
-	handlers  map[string]http.Handler
-	snapshots upstream.SnapshotMap
-	genID     uint64
+	handlers   map[string]http.Handler
+	snapshots  upstream.SnapshotMap
+	genID      uint64
+	activation atomic.Uint64
 
 	inflight   atomic.Int64
 	retiring   atomic.Bool
@@ -699,7 +724,8 @@ type LiveSnapshot struct {
 	Generation uint64
 
 	// Exchanges is the process-lifetime active exchange and upgrade registry (#642).
-	Exchanges *respwriter.ExchangeRegistry
+	Exchanges  *respwriter.ExchangeRegistry
+	NativeGRPC *streamevidence.Store
 
 	// ActivatedAt is when Generation and EffectiveVersion began serving. A
 	// request recorded before it cannot be attributed to this snapshot.
@@ -762,6 +788,7 @@ func (s *Server) LiveSnapshot() LiveSnapshot {
 			RawConfig:             rs.RawConfig,
 			Listeners:             copyListenerMap(rs.Listeners),
 			Generation:            rs.Generation,
+			NativeGRPC:            s.NativeGRPC,
 			Exchanges:             s.exchanges,
 			ActivatedAt:           rs.ActivatedAt,
 			ActivationID:          rs.ActivationID,
@@ -1016,7 +1043,7 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 	}
 	s.registerRedactionGen(genID, initialRedaction)
 	newGen := s.newGeneration(handlers, snapshots, genID)
-	commitPacingPublications(pacingPublications, func() { s.handlers.Store(newGen) })
+	commitPacingPublications(pacingPublications, func() { s.publishHandlerGeneration(newGen) })
 	releasePacingPublications(pacingPublications)
 
 	addrs := uniqueListenAddrs(s.cfg.Servers)
@@ -1521,11 +1548,24 @@ func uploadCandidate(r *http.Request) bool {
 func (s *Server) dynamicHandler(addr string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var (
-			g         *handlerGen
-			holds     *genAccessHolds
-			discarded []*genAccessHolds
+			g          *handlerGen
+			holds      *genAccessHolds
+			discarded  []*genAccessHolds
+			grpcSource streamevidence.Source
 		)
-		pin := func() { g, holds = s.acquireGen(&discarded) }
+		pin := func() {
+			g, holds = s.acquireGen(&discarded)
+			if s.NativeGRPC == nil || g == nil || r.ProtoMajor != 2 || r.Method != http.MethodPost {
+				return
+			}
+			ct := r.Header.Get("Content-Type")
+			if ct == "application/grpc" || strings.HasPrefix(ct, "application/grpc+") || strings.HasPrefix(ct, "application/grpc;") {
+				grpcSource = streamevidence.Source{
+					Store: s.NativeGRPC, Listen: addr, Generation: g.genID, Activation: g.activation.Load(),
+					PoolGeneration: &s.grpcPoolGeneration,
+				}
+			}
+		}
 		if s.DownloadBudget != nil {
 			pinGen := pin
 			pin = func() {
@@ -1577,6 +1617,9 @@ func (s *Server) dynamicHandler(addr string) http.Handler {
 		// this generation open instead of escaping its accounting.
 		ctx = background.WithLease(ctx, g)
 		ctx = respwriter.WithExchangeRegistry(ctx, s.exchanges, g.genID, addr)
+		if grpcSource.Store != nil {
+			ctx = streamevidence.WithSource(ctx, grpcSource)
+		}
 		// One read-deadline owner per request or stream, on the transport's
 		// own writer (ADR 0032 H6). End runs before the handler returns, so
 		// no inspection timer or abort touches w afterwards.

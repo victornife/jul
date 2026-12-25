@@ -203,9 +203,11 @@ func TestNativeGRPCStatusRequiresUnambiguousTerminalEvidence(t *testing.T) {
 		length  int64
 		header  string
 		trailer []string
+		ended   bool
 		want    bool
 	}{
-		{name: "trailers-only response", header: "5", want: true},
+		{name: "trailers-only response", header: "5", ended: true, want: true},
+		{name: "zero length is not trailers-only", header: "5"},
 		{name: "status from completed stream", length: -1, trailer: []string{"5"}, want: true},
 		{name: "initial status is not a trailer", length: -1, header: "5"},
 		{name: "fixed-length body is not trailer completion", length: 1, trailer: []string{"5"}},
@@ -221,6 +223,9 @@ func TestNativeGRPCStatusRequiresUnambiguousTerminalEvidence(t *testing.T) {
 			}
 			if tc.header != "" {
 				resp.Header.Set("Grpc-Status", tc.header)
+			}
+			if tc.ended {
+				resp.Body = http.NoBody
 			}
 			if code, ok := nativeGRPCStatus(resp); ok != tc.want || ok && code != codes.NotFound {
 				t.Fatalf("backend status = %v, attributed = %t; want NotFound only with terminal evidence (attributed=%t)", code, ok, tc.want)

@@ -20,7 +20,7 @@ import (
 
 type nativeObservationReader func(context.Context, server.LiveSnapshot, adminapi.Diagnosis, func() bool) adminapi.Diagnosis
 
-func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request, scope adminapi.DiagnosisScope, req adminapi.DiagnoseRequest, read nativeObservationReader) (adminapi.Diagnosis, int, error) {
+func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request, scope adminapi.DiagnosisScope, req adminapi.DiagnoseRequest, read nativeObservationReader, ownerPin ...*func() func()) (adminapi.Diagnosis, int, error) {
 	live := s.liveSnapshot()
 	d := adminapi.Diagnosis{
 		Schema: adminapi.DiagnosisSchemaV1, Scope: scope, Target: s.diagnosisTarget(live),
@@ -41,7 +41,8 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		return d, 0, nil
 	}
 	snapshotScope := scope.Question == adminapi.DiagnosisQuestionAuth || scope.Question == adminapi.DiagnosisQuestionPressure ||
-		scope.Question == adminapi.DiagnosisQuestionAdmission || scope.Question == adminapi.DiagnosisQuestionDiscovery
+		scope.Question == adminapi.DiagnosisQuestionAdmission || scope.Question == adminapi.DiagnosisQuestionDiscovery ||
+		scope.Question == adminapi.DiagnosisQuestionGRPCStream || scope.Question == adminapi.DiagnosisQuestionStream
 	if !snapshotScope && diagnose.TargetMismatch(req.Target, d.Target) {
 		return unknown(adminapi.DiagnosisTargetMismatch, "The supplied target is not serving. No evidence was read.")
 	}
@@ -92,6 +93,13 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		release := s.deps.TryPinServingPublication()
 		if release == nil {
 			return unknown(adminapi.DiagnosisStaleGeneration, "A serving publication is in progress. Refresh the diagnosis.")
+		}
+		defer release()
+	}
+	if len(ownerPin) != 0 && *ownerPin[0] != nil {
+		release := (*ownerPin[0])()
+		if release == nil {
+			return unknown(adminapi.DiagnosisStaleGeneration, "The native evidence owner changed publication during the read. Refresh the diagnosis.")
 		}
 		defer release()
 	}

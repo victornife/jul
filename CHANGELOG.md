@@ -15,6 +15,11 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Discover installed [native gRPC](docs/grpc-proxy.md#diagnose-a-native-grpc-call)
+  and [L4 TCP/UDP](docs/stream.md#diagnose-tcp-and-udp-serving) scopes in
+  Diagnose and read bounded admission, progress and terminal observations
+  from the CLI, API and Console without access logs or active probes.
+
 - Diagnose process and inspection resource pressure and pre-HTTP listener
   connection waits [without a request ID](docs/diagnostics.md#diagnose-resource-pressure).
 

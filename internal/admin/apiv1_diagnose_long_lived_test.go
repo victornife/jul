@@ -1,0 +1,233 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package admin
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"jul/internal/adminapi"
+	"jul/internal/buildcaps"
+	"jul/internal/config"
+	"jul/internal/rbac"
+	"jul/internal/server"
+	"jul/internal/streamevidence"
+)
+
+func TestDiagnoseNativeL4KeepsScopesSeparateAndDropsRevokedRead(t *testing.T) {
+	f := newDiagnoseFixture()
+	deps := f.deps()
+	deps.BuildCapabilities = func() buildcaps.Flags { return buildcaps.Flags{StreamProxy: true} }
+	first := streamevidence.Scope{Protocol: "tcp", Listen: "127.0.0.1:16000", Route: "tcp-first", Pool: "first"}
+	second := streamevidence.Scope{Protocol: "tcp", Listen: "127.0.0.1:16001", Route: "tcp-second", Pool: "second"}
+	var s *Server
+	var revoke bool
+	live := deps.LiveSnapshot
+	deps.LiveSnapshot = func() server.LiveSnapshot {
+		snap := live()
+		snap.ActivationID = 4
+		return snap
+	}
+	deps.TryPinStreamPublication = func(uint64) func() { return func() {} }
+	deps.ReadStreamEvidence = func(streamevidence.Scope) streamevidence.Inventory {
+		if revoke {
+			s.authState.Store(deriveAuthSnapshot(config.AdminConfig{Enabled: true}, nil, "revoked"))
+		}
+		return streamevidence.Inventory{Activation: 2, Publication: streamevidence.Publication{InstalledUnder: 4}, Snapshot: streamevidence.Snapshot{Records: []streamevidence.Record{
+			{Scope: first, Activation: 2, Ended: time.Now(), Stage: "upstream_admission", Outcome: "admission_refused"},
+			{Scope: second, Activation: 2, Ended: time.Now(), Stage: "upstream_admission", Outcome: "admission_refused"},
+		}}, Installed: []streamevidence.Installed{
+			{Scope: first, OccupancyKnown: true, Active: 1, PoolStateKnown: true, Members: 1, PoolActive: 1, PoolCap: 1},
+			{Scope: second, OccupancyKnown: true, Active: 1},
+		}}
+	}
+	s = newTestServer(t, config.AdminConfig{}, deps)
+	const req = `{"question":"stream","transport":"tcp"}`
+	_, observed, _ := diagnoseRequest(t, s, req, t.Context())
+	l := observed.LongLived
+	if l == nil || l.State != "observed" || len(l.Population) != 2 || l.Population[0].Scope.Pool != "first" ||
+		l.Population[1].Scope.Pool != "second" || l.Installed[0].PoolState.Active != 1 ||
+		!strings.Contains(observed.NextCheck.Confirm, "admission occupancy") {
+		t.Fatalf("native populations or operator hint were conflated: %+v", observed)
+	}
+	revoke = true
+	_, denied, raw := diagnoseRequest(t, s, req, t.Context())
+	if denied.Code != adminapi.DiagnosisPermissionDenied || denied.LongLived != nil || strings.Contains(raw, "tcp-first") {
+		t.Fatalf("read was disclosed after revocation: %s", raw)
+	}
+}
+
+func TestDiagnoseNativeLongLivedCapabilitiesAndDenial(t *testing.T) {
+	f := newDiagnoseFixture()
+	deps := f.deps()
+	var caps buildcaps.Flags
+	live := deps.LiveSnapshot
+	deps.LiveSnapshot = func() server.LiveSnapshot {
+		snap := live()
+		snap.ActivationID = 4
+		return snap
+	}
+	deps.TryPinStreamPublication = func(uint64) func() { return func() {} }
+	deps.BuildCapabilities = func() buildcaps.Flags { return caps }
+	reads := 0
+	deps.ReadStreamEvidence = func(streamevidence.Scope) streamevidence.Inventory {
+		reads++
+		return streamevidence.Inventory{Activation: 1, Publication: streamevidence.Publication{InstalledUnder: 4}}
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	statusOnly := rbac.WithIdentity(t.Context(), rbac.Identity{
+		Principal: "status", Permissions: []rbac.Permission{rbac.StatusRead},
+	})
+	for _, question := range []string{"grpc_stream", "stream"} {
+		body := `{"question":"` + question + `"}`
+		_, d, _ := diagnoseRequest(t, s, body, statusOnly)
+		if d.Code != adminapi.DiagnosisPermissionDenied || d.LongLived != nil || reads != 0 {
+			t.Fatalf("denied %s leaked evidence: %+v", question, d)
+		}
+		_, d, _ = diagnoseRequest(t, s, body, t.Context())
+		if d.Code != "stream.capability_unavailable" || d.LongLived == nil || d.LongLived.State != "unsupported" || reads != 0 {
+			t.Fatalf("missing capability not isolated: %+v", d)
+		}
+	}
+	caps.GRPC = true
+	_, d, _ := diagnoseRequest(t, s, `{"question":"stream","transport":"udp"}`, t.Context())
+	if d.Code != "stream.capability_unavailable" || reads != 0 {
+		t.Fatal("gRPC-only build used L4 evidence")
+	}
+	caps.GRPC, caps.StreamProxy = false, true
+	_, d, _ = diagnoseRequest(t, s, `{"question":"grpc_stream"}`, t.Context())
+	if d.Code != "stream.capability_unavailable" || reads != 0 {
+		t.Fatal("L4-only build used gRPC evidence")
+	}
+	_, d, _ = diagnoseRequest(t, s, `{"question":"stream","target":{"boot_id":"wrong"}}`, t.Context())
+	if d.Code != adminapi.DiagnosisTargetMismatch || reads != 0 {
+		t.Fatal("wrong target did not fence the owner read")
+	}
+	_, d, _ = diagnoseRequest(t, s, `{"question":"stream","transport":"udp"}`, t.Context())
+	if d.Code != "stream.not_installed" || d.LongLived.State != "uninstalled" || reads != 1 {
+		t.Fatalf("expected one independently scoped native read: %+v", d)
+	}
+	for _, body := range []string{
+		`{"question":"stream","transport":"http"}`,
+		`{"question":"stream","stream_ref":"gs_0123456789abcdef_1"}`,
+		`{"question":"grpc_stream","request_id":"caller-id"}`,
+		`{"question":"grpc_stream","stream_ref":"gs_0123456789abcdef_01"}`,
+		`{"question":"triage","transport":"udp"}`,
+	} {
+		if code, _, raw := diagnoseRequest(t, s, body, t.Context()); code != http.StatusBadRequest {
+			t.Fatalf("invalid scope returned %d: %s", code, raw)
+		}
+	}
+}
+
+func TestDiagnoseNativeGRPCExactKeepsOldActivation(t *testing.T) {
+	f := newDiagnoseFixture()
+	deps := f.deps()
+	store := streamevidence.New()
+	deps.BuildCapabilities = func() buildcaps.Flags { return buildcaps.Flags{GRPC: true} }
+	cfg := &f.cfg.Servers[0]
+	cfg.Locations[0].GRPC = true
+	routeID := "native-example"
+	cfg.Locations[0].RouteID = &routeID
+	f.cfg.Servers = append(f.cfg.Servers, config.ServerConfig{Listen: cfg.Listen, H2C: true})
+	live := deps.LiveSnapshot
+	deps.LiveSnapshot = func() server.LiveSnapshot {
+		snap := live()
+		snap.NativeGRPC, snap.ActivationID = store, 4
+		snap.Listeners = map[string]server.BoundListenerInfo{cfg.Listen: {}}
+		return snap
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	old := store.Start(streamevidence.Record{
+		Scope:      streamevidence.Scope{Protocol: "grpc", Listen: cfg.Listen, Route: routeID, Scheme: "http"},
+		Activation: 3, Generation: 1, Stage: "upstream_headers", Dispatched: true, Headers: true,
+	}, true)
+	old.Progress(false, 1)
+	read := func(ref, route string) adminapi.Diagnosis {
+		t.Helper()
+		request, _ := json.Marshal(adminapi.DiagnoseRequest{Question: "grpc_stream", StreamRef: ref, RouteID: route})
+		_, d, raw := diagnoseRequest(t, s, string(request), t.Context())
+		if strings.Contains(raw, "access_log.tail") {
+			t.Fatal("native answer consulted legacy access evidence")
+		}
+		return d
+	}
+	if d := read(old.Reference(), routeID); d.Code != adminapi.DiagnosisStaleGeneration ||
+		d.LongLived.Exact.Down != 1 || d.LongLived.Exact.Activation != 3 || d.LongLived.Activation != 4 || len(d.LongLived.Installed) != 1 {
+		t.Fatalf("old stream incorrectly rebound: %+v", d)
+	}
+	unbound := store.Start(streamevidence.Record{Scope: streamevidence.Scope{Protocol: "grpc", Listen: cfg.Listen, Route: routeID}}, true)
+	if d := read(unbound.Reference(), routeID); d.Code != adminapi.DiagnosisObservationUnavailable ||
+		d.LongLived.Exact.Freshness != "unknown" || d.Freshness.State != "unknown" {
+		t.Fatalf("unknown native provenance reported current: %+v", d)
+	}
+	if d := read(old.Reference(), "different-route"); d.Code != adminapi.DiagnosisObservationUnavailable || d.LongLived.Exact != nil {
+		t.Fatalf("different route leaked exact evidence: %+v", d)
+	}
+	foreign := streamevidence.New().Start(streamevidence.Record{}, true)
+	if d := read(foreign.Reference(), routeID); d.Code != adminapi.DiagnosisStaleGeneration || d.LongLived.Exact != nil {
+		t.Fatalf("foreign boot leaked exact evidence: %+v", d)
+	}
+}
+
+func TestDiagnoseNativeL4FencesOwnerInstallation(t *testing.T) {
+	f := newDiagnoseFixture()
+	deps := f.deps()
+	live := deps.LiveSnapshot
+	var httpActivation, revision atomic.Uint64
+	httpActivation.Store(10)
+	revision.Store(1)
+	deps.LiveSnapshot = func() server.LiveSnapshot {
+		snap := live()
+		snap.ActivationID = httpActivation.Load()
+		return snap
+	}
+	deps.BuildCapabilities = func() buildcaps.Flags { return buildcaps.Flags{StreamProxy: true} }
+	old := streamevidence.Scope{Listen: "old", Protocol: "tcp"}
+	inventory := streamevidence.Inventory{Activation: 5,
+		Publication: streamevidence.Publication{Revision: 1, AttemptedUnder: 10, InstalledUnder: 10},
+		Installed:   []streamevidence.Installed{{Scope: old}},
+		Snapshot: streamevidence.Snapshot{Records: []streamevidence.Record{
+			{Scope: old, Activation: 5, DecisionUncertain: true, Stage: "backend_dial"},
+		}},
+	}
+	deps.ReadStreamEvidence = func(streamevidence.Scope) streamevidence.Inventory { return inventory }
+	deps.TryPinStreamPublication = func(readRevision uint64) func() {
+		if readRevision != revision.Load() {
+			return nil
+		}
+		return func() {}
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	read := func() adminapi.Diagnosis {
+		t.Helper()
+		_, d, _ := diagnoseRequest(t, s, `{"question":"stream","transport":"tcp"}`, t.Context())
+		return d
+	}
+	if d := read(); d.LongLived.State != "observed" || len(d.LongLived.Installed) != 1 {
+		t.Fatalf("initial L4 result unbound: %+v", d)
+	}
+	httpActivation.Store(11)
+	for _, want := range []string{"pending", "degraded"} {
+		if want == "degraded" {
+			inventory.Publication.AttemptedUnder, inventory.Publication.Failed = 11, true
+			inventory.Publication.Revision = revision.Add(1)
+		}
+		d := read()
+		l := d.LongLived
+		if l.State != want || len(l.Installed) != 0 || d.Freshness.State != "stale" ||
+			l.Population[0].Freshness != "superseded" || l.Population[0].Activation != 5 ||
+			l.Population[0].DecisionProvenance != "unknown" {
+			t.Fatalf("previous inventory misrepresented during %s: %+v", want, d)
+		}
+	}
+	revision.Add(1) // an owner commit after inventory but before disclosure
+	if d := read(); d.Code != adminapi.DiagnosisStaleGeneration || d.LongLived != nil {
+		t.Fatalf("a superseded L4 read was disclosed: %+v", d)
+	}
+}

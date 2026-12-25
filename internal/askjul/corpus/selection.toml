@@ -698,7 +698,7 @@ exclude = ["Configuration reference", "GA status"]
 [[documents]]
 source = "docs/remote-cli.md"
 prefix = "remote"
-exclude = ["Diagnose route authentication", "Diagnose process pressure and listener admission", "Diagnose a discovery pool"]
+exclude = ["Diagnose route authentication", "Diagnose process pressure and listener admission", "Diagnose a discovery pool", "Diagnose long-lived traffic"]
 
 [documents.section_capabilities]
 "WAF outcome events (`jul waf events`)" = ["waf"]
@@ -846,7 +846,7 @@ capabilities = ["http3"]
 [[documents]]
 source = "docs/grpc-proxy.md"
 prefix = "grpc"
-exclude = ["Benchmarks", "See also", "GA status"]
+exclude = ["Benchmarks", "See also", "GA status", "Diagnose a native gRPC call"]
 capabilities = ["grpc"]
 
 [[documents]]

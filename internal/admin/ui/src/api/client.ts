@@ -4971,6 +4971,8 @@ export interface DiagnoseInput {
   intended_target?: string;
   sent_under?: DiagnosisTarget;
   window_seconds?: number;
+  transport?: "tcp" | "udp";
+  stream_ref?: string;
   change?: {
     recovery_apply_id?: string;
     restored_source_version?: string;

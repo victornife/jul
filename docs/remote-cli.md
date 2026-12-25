@@ -487,3 +487,19 @@ scopes; do not reapply or roll back solely to retry cache cleanup.
 
 See [cache reload behavior](cache.md#cache-data-across-reloads) and
 [ADR 0030](adr/0030-cache-purge-recovery-latency-and-cutover.md).
+## Diagnose long-lived traffic
+
+```sh
+jul diagnose --question grpc_stream --json
+jul diagnose --question grpc_stream --route-id RPC_ROUTE --stream-ref REF --json
+jul diagnose --question stream --transport tcp --pool POOL --json
+jul diagnose --question stream --transport udp --listen ADDR --json
+```
+
+Omit selectors to discover installed scopes. Both questions require
+`status:read` and `observability:read`. Find `REF` in the native gRPC response
+header `Jul-Stream-Reference`; UDP and TCP do not expose exact references.
+Diagnose reads bounded native observations without replaying traffic. Follow
+the [gRPC](grpc-proxy.md#diagnose-a-native-grpc-call) or
+[L4](stream.md#diagnose-tcp-and-udp-serving) next checks to verify recovery
+on a new activation or listener using independent traffic.

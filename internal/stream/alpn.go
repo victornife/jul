@@ -16,9 +16,15 @@ type alpnRoute struct {
 	serverName string
 	protocols  map[string]struct{}
 	pool       *upstream.Pool
+	id         string
 }
 
 func (r *route) selectPool(hello clientHelloInfo) *upstream.Pool {
+	p, _, _ := r.selectObservedPool(hello)
+	return p
+}
+
+func (r *route) selectObservedPool(hello clientHelloInfo) (*upstream.Pool, string, string) {
 	host := strings.ToLower(hello.serverName)
 	// Exact-SNI rules always outrank wildcard rules. Within a tier the first
 	// configured rule wins, independent of map iteration and client offer order.
@@ -33,16 +39,16 @@ func (r *route) selectPool(hello clientHelloInfo) *upstream.Pool {
 			}
 			for _, offered := range hello.protocols {
 				if _, ok := rule.protocols[offered]; ok {
-					return rule.pool
+					return rule.pool, "clienthello_alpn", rule.id
 				}
 			}
 		}
 	}
 	if host != "" && r.sniPools[host] != nil {
-		return r.sniPools[host]
+		return r.sniPools[host], "clienthello_sni", r.sniSelectorIDs[host]
 	}
 	if r.sniPools["*"] != nil {
-		return r.sniPools["*"]
+		return r.sniPools["*"], "clienthello_sni_fallback", r.sniSelectorIDs["*"]
 	}
-	return r.defaultPool
+	return r.defaultPool, "default", r.defaultID
 }

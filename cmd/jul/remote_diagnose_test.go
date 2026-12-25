@@ -339,6 +339,56 @@ func TestRemoteDiagnoseGRPCHumanEvidence(t *testing.T) {
 	})
 }
 
+func TestRemoteDiagnoseNativeTCPDistinguishesAdmissionFromDial(t *testing.T) {
+	scope := adminapi.DiagnosisStreamScope{Transport: "tcp", Listen: "127.0.0.1:16000", RouteID: "route", Pool: "tcp-echo"}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req adminapi.DiagnoseRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.Question != "stream" || req.Transport != "tcp" || req.Pool != scope.Pool || req.Listen != scope.Listen ||
+			req.RequestID != "" || req.StreamRef != "" {
+			t.Errorf("invalid native TCP scope: %+v", req)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(adminapi.Diagnosis{
+			Schema: adminapi.DiagnosisSchemaV1, Code: "stream.observed", Conclusion: adminapi.ConclusionObserved,
+			Scope: adminapi.DiagnosisScope{Question: req.Question},
+			LongLived: &adminapi.DiagnosisLongLived{
+				Owner: "l4_stream_server", State: "observed", Activation: 2, WindowSeconds: 60, ActiveCapacity: 256, RecentCapacity: 256,
+				Installed: []adminapi.DiagnosisStreamScope{scope},
+				Population: []adminapi.DiagnosisStreamPopulation{
+					{Scope: scope, Transport: "tcp", Activation: 2, Freshness: "current", Phase: "terminal", Stage: "upstream_admission",
+						Outcome: "admission_refused", Count: 1},
+					{Scope: scope, Transport: "tcp", Activation: 2, Freshness: "current", Phase: "terminal", Stage: "backend_dial",
+						Outcome: "backend_dial_failed", Reason: "connection_refused", Dispatched: true, Count: 1, DialAttempts: 1, DialFailures: 1},
+					{Scope: scope, Transport: "tcp", Activation: 1, Freshness: "superseded", Phase: "active", Stage: "backend_dial",
+						Dispatched: true, Count: 1, DialAttempts: 2, DialFailures: 1, LastDialFailure: "connection_refused", DecisionProvenance: "unknown"},
+				},
+			},
+		})
+	}))
+	defer ts.Close()
+	token := filepath.Join(t.TempDir(), "admin.token")
+	if err := os.WriteFile(token, []byte("test-diagnose-token-32-chars-00000"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--endpoint", ts.URL, "--token-file", token, "--question", "stream", "--transport", "tcp", "--listen", scope.Listen, "--pool", scope.Pool}
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		if code := cmdRemoteDiagnose(args); code != 0 {
+			t.Fatal(code, errOut.String())
+		}
+		text := out.String()
+		if !strings.Contains(text, "admission_refused; dispatch=false") ||
+			!strings.Contains(text, "backend_dial_failed; connection_refused; dispatch=true") ||
+			!strings.Contains(text, "dial attempts=1 failures=1") ||
+			!strings.Contains(text, "dial attempts=2 failures=1; last dial failure=connection_refused; pool decision provenance=unknown") {
+			t.Fatalf("TCP admission and attempted dial did not remain distinct: %s", text)
+		}
+	})
+}
+
 func TestRemoteDiagnoseCLI(t *testing.T) {
 	var got adminapi.DiagnoseRequest
 	var rawKeys map[string]json.RawMessage

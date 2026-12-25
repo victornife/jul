@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jul/internal/streamevidence"
 	"jul/internal/upstream"
 )
 
@@ -26,6 +27,7 @@ type udpSession struct {
 	pool     *upstream.Pool
 	b        upstream.Attempt
 	lastSeen atomic.Int64 // unix nano
+	evidence *streamevidence.Handle
 }
 
 // serveUDP reads client datagrams and forwards them to each client's backend
@@ -48,10 +50,11 @@ func (l *listener) serveUDP() {
 		}
 		sess.lastSeen.Store(time.Now().UnixNano())
 		if werr := writeUDPDatagram(sess.backend, buf[:n]); werr != nil {
-			l.closeUDPSession(clientAddr.String(), sess)
+			l.closeUDPSession(clientAddr.String(), sess, "backend_datagram_write_failed")
 			continue
 		}
 		l.server.addBytes("udp", "up", int64(n))
+		sess.evidence.Progress(true, 1)
 	}
 }
 
@@ -77,8 +80,13 @@ func writeUDPDatagram(dst io.Writer, packet []byte) error {
 func (l *listener) udpSessionFor(clientAddr *net.UDPAddr) *udpSession {
 	key := clientAddr.String()
 	l.udpMu.Lock()
+	if l.stopped.Load() {
+		l.udpMu.Unlock()
+		return nil
+	}
 	if sess, ok := l.udpSessions[key]; ok {
 		l.udpMu.Unlock()
+		sess.evidence.Reuse()
 		return sess
 	}
 	if p, ok := l.udpPending[key]; ok {
@@ -87,6 +95,7 @@ func (l *listener) udpSessionFor(clientAddr *net.UDPAddr) *udpSession {
 		l.udpMu.Unlock()
 		<-p.done
 		if p.sess != nil {
+			p.sess.evidence.Reuse()
 			return p.sess
 		}
 		return nil
@@ -101,8 +110,13 @@ func (l *listener) udpSessionFor(clientAddr *net.UDPAddr) *udpSession {
 	// unlocking (no backend I/O under udpMu).
 	victim, victimKey, ok := l.admitUDPLocked(r.maxUDPSessions, r.idleTimeout, time.Now().UnixNano())
 	if !ok {
+		outcome := "datagram_dropped_at_active_cap"
+		if len(l.udpSessions) < r.maxUDPSessions {
+			outcome = "datagram_dropped_at_reserved_cap"
+		}
 		l.udpMu.Unlock()
 		l.server.udpRejected()
+		l.server.evidence.Note(l.evidenceRecord(r, r.defaultPool, "session_admission", outcome))
 		return nil
 	}
 	p := &udpPending{done: make(chan struct{})}
@@ -110,6 +124,7 @@ func (l *listener) udpSessionFor(clientAddr *net.UDPAddr) *udpSession {
 	l.udpMu.Unlock()
 
 	if victim != nil {
+		victim.evidence.Finish("session_admission", "idle_session_reclaimed", "")
 		_ = victim.backend.Close()
 		victim.pool.Release(victim.b.Backend)
 		l.server.connDelta("udp", -1)
@@ -117,18 +132,31 @@ func (l *listener) udpSessionFor(clientAddr *net.UDPAddr) *udpSession {
 		l.server.log.Debug("stream: udp session evicted at cap", "addr", l.addr, "client", victimKey)
 	}
 
-	backend, b, err := l.dialBackend(r.defaultPool, "udp", r.connectTimeout, r.defaultPool.AffinityKeyForAddr(clientAddr))
+	ev := l.evidenceRecord(r, r.defaultPool, "session_admission", "")
+	ev.Selection = "default"
+	evidence := l.server.evidence.Start(ev, false)
+	backend, b, err := l.dialBackend(r.defaultPool, "udp", r.connectTimeout, clientAddr, r.activation, evidence)
 
 	l.udpMu.Lock()
 	delete(l.udpPending, key)
 	if err != nil {
 		l.udpMu.Unlock()
+		evidence.Finish("", "", "")
 		close(p.done) // p.sess stays nil: signal failure to any waiters
 		// Counted and logged (throttled once known-down) inside dialBackend, so
 		// a broken backend plus ordinary client volume cannot flood the log.
 		return nil
 	}
-	sess := &udpSession{backend: backend, pool: r.defaultPool, b: b}
+	if l.stopped.Load() {
+		l.udpMu.Unlock()
+		_ = backend.Close()
+		r.defaultPool.Release(b.Backend)
+		evidence.Finish("listener", "listener_stopped", "")
+		close(p.done)
+		return nil
+	}
+	evidence.Update(func(ev *streamevidence.Record) { ev.Stage = "session_installed" })
+	sess := &udpSession{backend: backend, pool: r.defaultPool, b: b, evidence: evidence}
 	sess.lastSeen.Store(time.Now().UnixNano())
 	l.udpSessions[key] = sess
 	l.udpMu.Unlock()
@@ -196,7 +224,7 @@ func (l *listener) udpDownstream(clientAddr *net.UDPAddr, sess *udpSession, idle
 		checkEvery = 15 * time.Second
 	}
 	buf := make([]byte, 64*1024)
-	idleReaped := false
+	outcome := "backend_datagram_read_failed"
 	for {
 		_ = sess.backend.SetReadDeadline(time.Now().Add(checkEvery))
 		n, err := sess.backend.Read(buf)
@@ -204,28 +232,27 @@ func (l *listener) udpDownstream(clientAddr *net.UDPAddr, sess *udpSession, idle
 			sess.lastSeen.Store(time.Now().UnixNano())
 			written, werr := l.udpLn.WriteToUDP(buf[:n], clientAddr)
 			if werr != nil || written != n {
+				outcome = "client_datagram_write_failed"
 				break
 			}
 			l.server.addBytes("udp", "down", int64(n))
+			sess.evidence.Progress(false, 1)
 		}
 		if err != nil {
 			if isTimeout(err) {
 				if time.Since(time.Unix(0, sess.lastSeen.Load())) < idle {
 					continue // still active via the client side
 				}
-				idleReaped = true
+				outcome = "idle_session_expired"
 			}
 			break
 		}
 	}
-	if idleReaped {
-		l.server.udpEvicted("idle")
-	}
-	l.closeUDPSession(clientAddr.String(), sess)
+	l.closeUDPSession(clientAddr.String(), sess, outcome)
 }
 
 // closeUDPSession removes and tears down a session exactly once.
-func (l *listener) closeUDPSession(key string, sess *udpSession) {
+func (l *listener) closeUDPSession(key string, sess *udpSession, outcome string) {
 	l.udpMu.Lock()
 	cur, ok := l.udpSessions[key]
 	if !ok || cur != sess {
@@ -235,6 +262,10 @@ func (l *listener) closeUDPSession(key string, sess *udpSession) {
 	delete(l.udpSessions, key)
 	l.udpMu.Unlock()
 
+	sess.evidence.Finish("session", outcome, "")
+	if outcome == "idle_session_expired" {
+		l.server.udpEvicted("idle")
+	}
 	_ = sess.backend.Close()
 	sess.pool.Release(sess.b.Backend)
 	l.server.connDelta("udp", -1)

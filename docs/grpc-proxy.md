@@ -234,3 +234,49 @@ HTTP/2 exclusively.
 A TLS gRPC route never falls back to cleartext h2c: a backend whose scheme is
 not `https` is refused rather than dialled, so no failover or discovery result
 can downgrade a call.
+
+## Diagnose a native gRPC call
+
+With a `grpc` build, start with `jul diagnose --question grpc_stream --json`
+to list installed native routes. Use `--route-id`, `--listen`, or `--pool`
+(optionally `--pool-scheme http|https`) to scope the active and recent
+population. In Console, open **Operations → Diagnose**, choose native gRPC
+streams, and select a route from the installed list. The authorized API is
+`POST /api/v1/diagnose` with `{"question":"grpc_stream","route_id":"..."}`.
+Both `status:read` and `observability:read` are required. These reads work
+without access logs, tracing or an Ask Jul provider, and never send a call.
+
+For one call, use the `Jul-Stream-Reference` response header as
+`--stream-ref` (`stream_ref` in the API), with an optional scope filter. Jul
+mints the reference only for a retained call. It has no client ID, is not an
+authorization credential, and only resolves on that boot. Before response
+headers, use the aggregate view to see retained work. If the reference is
+missing, evicted, expired or out of scope, Diagnose does not guess. The
+separate `grpc` question still uses the existing completed-request access
+record for the unary/transcoding workflow.
+
+Read the last observed setup stage, whether the native transport was called,
+and an opaque backend-member label where selection occurred. Wire message
+counts mean complete gRPC envelopes read at Jul, not decoded messages or
+delivery at either peer. Input EOF is a read-direction event, not teardown
+or cancellation. A local context cancellation does not identify who reset
+the stream or whether the client's own deadline fired; a valid advertised
+`grpc-timeout` is separate evidence. `upstream_status` requires an attributable
+upstream gRPC status, not HTTP 200, absent trailers or concurrent pool
+failures. A fixed-length response is checked for trailers at actual EOF.
+An initial, zero-length response is trailers-only only when its HTTP/2
+headers end the stream. Local body limits, forced withdrawal of the
+serving route, retired admission waiters, and Jul-owned dispatch failures
+are distinct from backend transport failures. A handler can keep its
+original activation while a reused pool changes; an overlapping admission
+or pick has unknown decision provenance. Native
+passthrough does not know RPC cardinality, so aggregate
+counts can include native unary calls, but not transcoded calls or HTTP/2
+sockets. Pool admission gauges, when available, use the pool's separate
+denominator.
+
+After an authorized recovery, establish a **new** call on the intended
+activation and a separate healthy control. Verify message progress and the
+expected terminal trailers at the client, and have the backend confirm
+receipt. The older call can finish on a superseded activation; its outcome
+does not verify recovery. A quiet or truncated sample is inconclusive.

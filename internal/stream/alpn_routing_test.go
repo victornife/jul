@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/streamevidence"
 	"jul/internal/upstream"
 )
 
@@ -68,7 +69,7 @@ func alpnTLSBackend(t *testing.T, marker byte, protocols []string) (string, *x50
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(int64(marker)), DNSNames: []string{"shared.example"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
+	template := &x509.Certificate{SerialNumber: big.NewInt(int64(marker)), DNSNames: []string{"shared.example", "fallback.example"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, pub, key)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +108,12 @@ func alpnTLSBackend(t *testing.T, marker byte, protocols []string) (string, *x50
 
 func dialALPN(t *testing.T, addr string, roots *x509.CertPool, offers []string, marker byte, negotiated string, cert *x509.Certificate) *tls.Conn {
 	t.Helper()
-	c, err := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp", addr, &tls.Config{ServerName: "shared.example", RootCAs: roots, MinVersion: tls.VersionTLS12, NextProtos: offers})
+	return dialALPNHost(t, addr, "shared.example", roots, offers, marker, negotiated, cert)
+}
+
+func dialALPNHost(t *testing.T, addr, host string, roots *x509.CertPool, offers []string, marker byte, negotiated string, cert *x509.Certificate) *tls.Conn {
+	t.Helper()
+	c, err := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp", addr, &tls.Config{ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12, NextProtos: offers})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +128,90 @@ func dialALPN(t *testing.T, addr string, roots *x509.CertPool, offers []string, 
 		t.Fatalf("backend negotiation/certificate: %+v", state)
 	}
 	return c
+}
+
+func TestNativeTCPExactSelectorsOnSharedListener(t *testing.T) {
+	a, certA := alpnTLSBackend(t, 'A', []string{"h2"})
+	b, certB := alpnTLSBackend(t, 'B', []string{"jul-demo/1"})
+	c, certC := alpnTLSBackend(t, 'C', nil)
+	fallback, certF := alpnTLSBackend(t, 'F', nil)
+	roots := x509.NewCertPool()
+	for _, cert := range []*x509.Certificate{certA, certB, certC, certF} {
+		roots.AddCert(cert)
+	}
+	addr := freeTCPAddr(t)
+	s := newTestServer(t, Hooks{})
+	st := config.StreamServer{
+		Listen: addr, ProxyPass: fallback, SNIRoutes: map[string]string{"shared.example": c, "*": fallback},
+		ALPNRoutes: []config.StreamALPNRoute{
+			{ServerName: "shared.example", Protocols: []string{"http/1.1", "h2"}, ProxyPass: a},
+			{ServerName: "shared.example", Protocols: []string{"jul-demo/1"}, ProxyPass: b},
+		},
+	}
+	publish := func() map[string]string {
+		t.Helper()
+		if err := s.Reload([]config.StreamServer{st}, nil); err != nil {
+			t.Fatal(err)
+		}
+		inventory := s.ReadEvidence(streamevidence.Scope{Listen: addr})
+		ids := map[string]string{}
+		for _, row := range inventory.Installed {
+			if row.Route == "" || ids[row.Match] != "" {
+				t.Fatalf("missing or duplicate exact inventory route: %+v", inventory.Installed)
+			}
+			ids[row.Match] = row.Route
+		}
+		return ids
+	}
+	ids := publish()
+	if len(ids) != 5 {
+		t.Fatalf("expected one listener aggregate and four independent selectors: %v", ids)
+	}
+	check := func(label, selection, host string, offers []string, negotiated string, marker byte, cert *x509.Certificate) *tls.Conn {
+		t.Helper()
+		if ids[label] == "" {
+			t.Fatalf("selector %q is missing from discovery: %v", label, ids)
+		}
+		wire := dialALPNHost(t, addr, host, roots, offers, marker, negotiated, cert)
+		scope := streamevidence.Scope{Listen: addr, Route: ids[label]}
+		got := awaitStreamRecord(t, s, scope, func(r streamevidence.Record) bool { return r.Down > 0 && r.Ended.IsZero() })
+		inv := s.ReadEvidence(scope)
+		if got.Selection != selection || got.Route != ids[label] || len(inv.Records) != 1 || len(inv.Installed) != 1 || inv.Installed[0].Route != got.Route {
+			t.Fatalf("selector %s crossed same-listener scopes: %+v", label, inv)
+		}
+		return wire
+	}
+	const alpnA = `sni="shared.example" alpn=["h2", "http/1.1"]`
+	const alpnB = `sni="shared.example" alpn=["jul-demo/1"]`
+	wires := []*tls.Conn{
+		check(alpnA, "clienthello_alpn", "shared.example", []string{"h2"}, "h2", 'A', certA),
+		check(alpnB, "clienthello_alpn", "shared.example", []string{"jul-demo/1"}, "jul-demo/1", 'B', certB),
+		check(`sni="shared.example"`, "clienthello_sni", "shared.example", nil, "", 'C', certC),
+		check(`sni="*"`, "clienthello_sni_fallback", "fallback.example", nil, "", 'F', certF),
+	}
+	aggregate := s.ReadEvidence(streamevidence.Scope{Listen: addr, Route: ids[""]})
+	if len(aggregate.Records) != len(wires) {
+		t.Fatalf("listener route no longer aggregates its selectors: %+v", aggregate)
+	}
+	defer func() {
+		for _, wire := range wires {
+			_ = wire.Close()
+		}
+	}()
+	st.ALPNRoutes[0].Protocols = []string{"h2", "http/1.1"}
+	st.ALPNRoutes[0], st.ALPNRoutes[1] = st.ALPNRoutes[1], st.ALPNRoutes[0]
+	delete(st.SNIRoutes, "*")
+	next := publish()
+	for _, existing := range []string{"", alpnA, alpnB, `sni="shared.example"`} {
+		if next[existing] != ids[existing] {
+			t.Fatalf("unrelated selector and ALPN offer reordering changed ID: %q", existing)
+		}
+	}
+	if next["default"] == "" || next["default"] == ids[`sni="*"`] {
+		t.Fatalf("default and wildcard fallback must have distinct identities: %v -> %v", ids, next)
+	}
+	ids = next
+	_ = check("default", "default", "fallback.example", nil, "", 'F', certF).Close()
 }
 
 func TestALPNRealTLSNegotiationReloadAndAdmission(t *testing.T) {
@@ -141,6 +231,12 @@ func TestALPNRealTLSNegotiationReloadAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := dialALPN(t, addr, roots, []string{"h2", "http/1.1"}, 'A', "http/1.1", certA)
+	attributed := awaitStreamRecord(t, s, streamevidence.Scope{Protocol: "tcp", Listen: addr, Pool: "app"}, func(record streamevidence.Record) bool {
+		return record.Stage == "relay" && record.Selection == "clienthello_alpn"
+	})
+	if attributed.Status != "" || !attributed.Dispatched {
+		t.Fatalf("ClientHello selection is not an application status: %+v", attributed)
+	}
 	r := s.listeners["tcp|"+addr].route.Load()
 	if r.alpnRoutes[0].pool.Admission().Active() != 1 {
 		t.Fatal("ALPN-selected pool did not acquire admission")

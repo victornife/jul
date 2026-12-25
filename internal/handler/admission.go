@@ -53,6 +53,9 @@ type admittedHandler struct {
 	inputIdentity string
 	inputRootCAs  *x509.CertPool
 	tlsEvidence   *backendtls.TransportEvidence
+	observe       func(http.ResponseWriter, *http.Request) (*http.Request, func(error))
+	admissionDone func(*http.Request)
+	bodyLimit     http.HandlerFunc
 
 	// retire is closed when this generation is torn down, so a request parked in
 	// the pending queue is rejected instead of being admitted onto a transport
@@ -72,8 +75,25 @@ func (h *admittedHandler) ReloadInputIdentity() (string, *x509.CertPool) {
 
 func (h *admittedHandler) InstalledBackendTLS() *backendtls.TransportEvidence { return h.tlsEvidence }
 
+func (h *admittedHandler) ObserveBodyLimit(w http.ResponseWriter, r *http.Request) {
+	if h.bodyLimit != nil {
+		h.bodyLimit(w, r)
+	}
+}
+
 func (h *admittedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if err := admitTraced(r, h.admission, h.retire); err != nil {
+	var finish func(error)
+	if h.observe != nil {
+		r, finish = h.observe(w, r)
+	}
+	err := admitTraced(r, h.admission, h.retire)
+	if h.admissionDone != nil {
+		h.admissionDone(r)
+	}
+	if finish != nil {
+		defer finish(err)
+	}
+	if err != nil {
 		writeAdmissionError(w, err)
 		return
 	}

@@ -37,6 +37,7 @@ import (
 	"jul/internal/observability"
 	"jul/internal/rbac"
 	"jul/internal/server"
+	"jul/internal/streamevidence"
 	"jul/internal/upstream"
 	"jul/internal/versionid"
 	"jul/internal/waf"
@@ -416,7 +417,9 @@ type Deps struct {
 	// stream is configured (panel omitted), "ok" when the running stream set
 	// matches the applied config, and "failed: <reason>" when the last reload was
 	// rejected and the prior listeners are still serving. Nil omits the field.
-	StreamStatus func() string
+	StreamStatus            func() string
+	ReadStreamEvidence      func(streamevidence.Scope) streamevidence.Inventory
+	TryPinStreamPublication func(uint64) func()
 	// ReadConfigRaw returns the raw configuration file contents for the GUI
 	// editor. Nil disables config viewing/editing.
 	ReadConfigRaw func() ([]byte, error)

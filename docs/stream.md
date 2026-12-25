@@ -237,3 +237,47 @@ go test -tags stream -fuzz=FuzzPeekSNI -fuzztime=15s ./internal/stream
 | ⑦ Threat model | **Met** | 6-row threat table above |
 | ⑧ Parser/input fuzzing | **Met** | `FuzzReadHeader` in `internal/proxyproto/proxyproto_test.go`; `FuzzPeekSNI` in `internal/stream/fuzz_test.go` |
 | ⑨ Console surface | **Met** | Stream status surfaced in admin `/api/stats` and Console v2 dashboard |
+## Diagnose TCP and UDP serving
+
+Use a `stream` build (`stream_proxy` in `jul capabilities --json`).
+`jul diagnose --question stream --json` lists the installed L4
+listener, TCP selector, and named-pool scopes. Repeat with `--transport tcp|udp`
+and `--listen ADDR`, or with `--pool NAME` independently. `--route-id` selects
+a listener aggregate or one compiled SNI, ALPN, or fallback rule. These
+selector IDs come from configuration, not the observed ClientHello; rules
+sharing a listener or pool can be queried separately. The same discovery
+and selection are in **Operations → Diagnose → TCP or UDP traffic**, or
+`POST /api/v1/diagnose` with `{"question":"stream","transport":"udp","listen":"..."}`.
+The grant is `status:read` plus `observability:read`. There are no exact
+L4 references and no diagnostic probes. If installation is degraded,
+check the authorized status and use native configuration preflight or the
+file owner's workflow before attempting recovery.
+
+- **TCP:** use listener occupancy, selected/default route and native
+  `upstream_admission` versus `backend_dial` to distinguish a refusal that
+  did not dispatch from a socket attempt with a native dial failure. The
+  relay records bytes and its first terminal observation, including local
+  idle timeout or directional peer EOF. EOF cannot tell whether the peer
+  used a half-close or closed completely. SNI/ALPN selectors only classify
+  the ClientHello; neither selection nor forwarding proves successful
+  backend TLS or application behavior. Shutdown cancels pending backend dials
+  without attributing failure to the backend. When the drain deadline is
+  reached, Jul closes both relay sockets; that is not a peer failure.
+- **UDP:** check listener-owned installed and pending session counts, cap,
+  datagram relay and reuse. Full-active-cap drops, idle reclamation and
+  idle expiry are different events. Backend read or write failure is a
+  local socket observation, not proof of external packet loss. UDP has no
+  TCP close semantics. Discovering a reused session after a reload does
+  not establish that any new session was installed on the new activation.
+
+L4 publications have an independent activation number. While L4 installation
+is pending or failed for the serving HTTP target, older listeners are not
+presented as installed for it. Live occupancy can still include older
+relays/sessions; stored outcomes retain their original route activation.
+Pool decision provenance is unknown if admission or selection crossed a
+policy publication. Dial attempts and their last failure are separate from
+the terminal connection outcome. After clearing a condition, use a new TCP
+connection or new UDP client/session on the intended listener, and a
+separate healthy control. Verify traffic with the peer, not just a Jul
+relay count. See the [native evidence contract](specs/ask-jul-diagnose.md#native-long-lived-evidence)
+for caps and qualification.

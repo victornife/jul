@@ -10,6 +10,7 @@ import (
 	"errors"
 
 	"jul/internal/config"
+	"jul/internal/streamevidence"
 )
 
 // Compiled reports whether this binary includes L4 stream-proxy support. It is
@@ -51,6 +52,18 @@ func (s *Server) PreflightListeners(_ context.Context, _ map[string]struct{}, _ 
 
 // BoundKeys is a no-op for the stub.
 func (s *Server) BoundKeys() []string { return nil }
+
+func (s *Server) ReadEvidence(_ streamevidence.Scope) streamevidence.Inventory {
+	return streamevidence.Inventory{}
+}
+
+func (s *Server) ReloadForPublication(streams []config.StreamServer, upstreams map[string]config.UpstreamConfig, _ uint64) error {
+	return s.Reload(streams, upstreams)
+}
+
+func (s *Server) RelateEvidencePublication(_, _ uint64) {}
+
+func (s *Server) TryPinEvidencePublication(_ uint64) func() { return nil }
 
 // Close is a no-op for the stub.
 func (s *Server) Close() error { return nil }
