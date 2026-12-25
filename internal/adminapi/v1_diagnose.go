@@ -85,6 +85,7 @@ const (
 	DiagnosisQuestionUpstream   = "upstream"
 	DiagnosisQuestionTraffic    = "traffic"
 	DiagnosisQuestionWAF        = "waf"
+	DiagnosisQuestionWAFVerify  = "waf_verify"
 	DiagnosisQuestionReload     = "reload"
 	DiagnosisQuestionDisk       = "disk"
 	DiagnosisQuestionTLS        = "tls"
@@ -152,16 +153,17 @@ type DiagnoseRequest struct {
 	// reload, or the configured-source versus serving route selection.
 	Question string `json:"question,omitempty"`
 	// Pool and PoolScheme select a named serving upstream (http by default).
-	Pool       string                     `json:"pool,omitempty"`
-	PoolScheme string                     `json:"pool_scheme,omitempty"`
-	RouteID    string                     `json:"route_id,omitempty"`
-	EventID    string                     `json:"event_id,omitempty"`
-	TraceID    string                     `json:"trace_id,omitempty"`
-	ApplyID    string                     `json:"apply_id,omitempty"`
-	SNI        string                     `json:"sni,omitempty"`
-	TLSCheck   bool                       `json:"tls_check,omitempty"`
-	WindowSec  int                        `json:"window_seconds,omitempty"`
-	Change     *DiagnosisChangeReferences `json:"change,omitempty"`
+	Pool            string                     `json:"pool,omitempty"`
+	PoolScheme      string                     `json:"pool_scheme,omitempty"`
+	RouteID         string                     `json:"route_id,omitempty"`
+	EventID         string                     `json:"event_id,omitempty"`
+	TraceID         string                     `json:"trace_id,omitempty"`
+	ApplyID         string                     `json:"apply_id,omitempty"`
+	SNI             string                     `json:"sni,omitempty"`
+	TLSCheck        bool                       `json:"tls_check,omitempty"`
+	WindowSec       int                        `json:"window_seconds,omitempty"`
+	Change          *DiagnosisChangeReferences `json:"change,omitempty"`
+	WAFVerification *WAFVerificationRequest    `json:"waf_verification,omitempty"`
 }
 
 // RouteCorrectionProposalRequest asks Jul to revalidate one selected finding
@@ -206,27 +208,28 @@ type Diagnosis struct {
 	Simulation DiagnosisSimulation `json:"simulation"`
 	// Attribution states whether the correlated record names the upstreams
 	// the request attempted: "observed", "unattributed" or "unknown".
-	Attribution string                     `json:"attribution"`
-	Target      DiagnosisTarget            `json:"target"`
-	Evidence    []DiagnosisEvidence        `json:"evidence"`
-	Limitations []string                   `json:"limitations,omitempty"`
-	Freshness   DiagnosisFreshness         `json:"freshness"`
-	Provenance  DiagnosisProvenance        `json:"provenance"`
-	NextCheck   DiagnosisNextCheck         `json:"next_check"`
-	Reload      *DiagnosisReload           `json:"reload,omitempty"`
-	Disk        *DiagnosisDisk             `json:"disk,omitempty"`
-	TLS         *DiagnosisTLS              `json:"tls,omitempty"`
-	BackendTLS  *DiagnosisBackendTLS       `json:"backend_tls,omitempty"`
-	CachePurge  *DiagnosisCachePurgeReview `json:"cache_purge_review,omitempty"`
-	CacheTool   *DiagnosisCacheToolContext `json:"cache_tool_context,omitempty"`
-	Triage      *DiagnosisTriage           `json:"triage,omitempty"`
-	Change      *DiagnosisChange           `json:"change,omitempty"`
-	Lifecycle   *DiagnosisLifecycle        `json:"lifecycle,omitempty"`
-	Auth        *DiagnosisAuth             `json:"auth,omitempty"`
-	Pressure    *DiagnosisPressure         `json:"pressure,omitempty"`
-	Admission   *DiagnosisAdmission        `json:"admission,omitempty"`
-	Discovery   *DiagnosisDiscovery        `json:"discovery,omitempty"`
-	HTTP3       *DiagnosisHTTP3            `json:"http3,omitempty"`
+	Attribution     string                     `json:"attribution"`
+	Target          DiagnosisTarget            `json:"target"`
+	Evidence        []DiagnosisEvidence        `json:"evidence"`
+	Limitations     []string                   `json:"limitations,omitempty"`
+	Freshness       DiagnosisFreshness         `json:"freshness"`
+	Provenance      DiagnosisProvenance        `json:"provenance"`
+	NextCheck       DiagnosisNextCheck         `json:"next_check"`
+	Reload          *DiagnosisReload           `json:"reload,omitempty"`
+	Disk            *DiagnosisDisk             `json:"disk,omitempty"`
+	TLS             *DiagnosisTLS              `json:"tls,omitempty"`
+	BackendTLS      *DiagnosisBackendTLS       `json:"backend_tls,omitempty"`
+	CachePurge      *DiagnosisCachePurgeReview `json:"cache_purge_review,omitempty"`
+	CacheTool       *DiagnosisCacheToolContext `json:"cache_tool_context,omitempty"`
+	Triage          *DiagnosisTriage           `json:"triage,omitempty"`
+	Change          *DiagnosisChange           `json:"change,omitempty"`
+	WAFVerification *DiagnosisWAFVerification  `json:"waf_verification,omitempty"`
+	HTTP3           *DiagnosisHTTP3            `json:"http3,omitempty"`
+	Lifecycle       *DiagnosisLifecycle        `json:"lifecycle,omitempty"`
+	Auth            *DiagnosisAuth             `json:"auth,omitempty"`
+	Pressure        *DiagnosisPressure         `json:"pressure,omitempty"`
+	Admission       *DiagnosisAdmission        `json:"admission,omitempty"`
+	Discovery       *DiagnosisDiscovery        `json:"discovery,omitempty"`
 }
 
 // DiagnosisLifecycle describes the retained exchange, not the simulated route.
@@ -508,11 +511,17 @@ type DiagnosisTrafficDecision struct {
 }
 
 type DiagnosisWAFEvent struct {
+	RuleBinding     string   `json:"-"`
+	Enforcement     string   `json:"enforcement,omitempty"`
+	Decision        string   `json:"decision,omitempty"`
 	EventID         string   `json:"event_id"`
 	EvaluationScope string   `json:"evaluation_scope,omitempty"`
 	Outcome         string   `json:"outcome"`
 	Mode            string   `json:"mode"`
 	PolicyDigest    string   `json:"policy_digest"`
+	ExternalDigest  string   `json:"external_digest,omitempty"`
+	RouteID         string   `json:"route_id,omitempty"`
+	Listen          string   `json:"listen,omitempty"`
 	Phases          []string `json:"phases_evaluated"`
 	WouldInterrupt  bool     `json:"would_interrupt"`
 	OriginReached   bool     `json:"origin_reached"`

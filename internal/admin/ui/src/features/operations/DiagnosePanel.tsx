@@ -19,6 +19,8 @@ import {
   type DiagnoseQuestion,
 } from "@/api/client.ts";
 import type { Diagnosis, DiagnosisEvidence, WAFEvaluationContext } from "@/api/diagnosis.ts";
+import { WAFVerificationFields, WAFVerificationFinding } from "./WAFVerification.tsx";
+import { emptyWAFVerification, wafVerificationInput } from "./wafVerificationForm.ts";
 import type {
   ProposalIntent,
   ProposalRecipe,
@@ -99,6 +101,8 @@ function EvidenceLine({
         would interrupt {String(e.would_interrupt)}; origin reached {String(e.origin_reached)}{" "}
         (status {e.origin_status ?? "-"}); client status {e.client_status ?? "-"}; partial response{" "}
         {String(e.partial_response_delivered)}
+        {e.enforcement ? `; transaction enforcement ${e.enforcement}` : ""}
+        {e.decision ? `; decision ${e.decision.replaceAll("_", " ")}` : ""}
       </li>
     );
   }
@@ -299,6 +303,7 @@ function Finding({ d, selectListener }: { readonly d: Diagnosis; readonly select
       </header>
       {d.triage ? <TriageFinding d={d.triage} /> : null}
       {d.change ? <ChangeFinding d={d.change} /> : null}
+      {d.waf_verification ? <WAFVerificationFinding result={d.waf_verification} /> : null}
       {d.lifecycle ? <LifecycleFinding d={d.lifecycle} /> : null}
       {d.auth ? <AuthFinding route={d.scope.route_id ?? ""} d={d.auth} /> : null}
       {d.pressure ? <PressureFinding d={d.pressure} /> : null}
@@ -1438,9 +1443,11 @@ function selectionText(
 function WAFEvaluationHandoff({
   finding,
   event,
+  onVerify,
 }: {
   readonly finding: Diagnosis;
   readonly event: NonNullable<DiagnosisEvidence["waf_event"]>;
+  readonly onVerify: () => void;
 }) {
   const [benign, setBenign] = useState(false);
   const [context, setContext] = useState<WAFEvaluationContext>();
@@ -1515,6 +1522,12 @@ function WAFEvaluationHandoff({
       {context ? (
         <pre aria-label="WAF evaluation context">{JSON.stringify(context, null, 2)}</pre>
       ) : null}
+      {context?.before ? (
+        <>
+          <p>Save this context and a protected copy of the original configuration, assets and native WAF manifest. Use the local evaluator to issue a signed candidate review.</p>
+          <button type="button" onClick={onVerify}>Continue to WAF verification</button>
+        </>
+      ) : null}
     </section>
   );
 }
@@ -1562,6 +1575,7 @@ export function DiagnosePanel() {
   const [eventId, setEventId] = useState("");
   const [traceId, setTraceId] = useState("");
   const [wafRequestId, setWafRequestId] = useState("");
+  const [wafVerification, setWAFVerification] = useState(emptyWAFVerification);
   const [applyId, setApplyId] = useState(() => handoffDiagnosis?.scope.apply_id ?? "");
   const [changeRoute, setChangeRoute] = useState("");
   const [recoveryApply, setRecoveryApply] = useState("");
@@ -1628,6 +1642,7 @@ export function DiagnosePanel() {
   useEffect(() => {
     if (previousIdentity.current === identityKey) return;
     previousIdentity.current = identityKey;
+    setWAFVerification(emptyWAFVerification);
     request.current?.abort();
     proposalRequest.current?.abort();
     setFinding(undefined);
@@ -1651,6 +1666,7 @@ export function DiagnosePanel() {
 
   const poolQuestion = question === "upstream";
   const wafQuestion = question === "waf";
+  const wafVerifyQuestion = question === "waf_verify";
   const reloadQuestion = question === "reload";
   const diskQuestion = question === "disk";
   const tlsQuestion = question === "tls";
@@ -1664,9 +1680,9 @@ export function DiagnosePanel() {
   const http3Question = question === "http3";
   const selectsPool = poolQuestion || discoveryQuestion || (triageQuestion && triageScope === "pool");
   const expectedTarget = reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || changeQuestion ||
-    authQuestion || admissionQuestion || pressureQuestion || discoveryQuestion || http3Question;
+    authQuestion || admissionQuestion || pressureQuestion || discoveryQuestion || http3Question || wafVerifyQuestion;
   const needsRoute =
-    !reloadQuestion && !wafQuestion && !tlsQuestion && !backendTLSQuestion && !triageQuestion && !authQuestion &&
+    !reloadQuestion && !wafQuestion && !wafVerifyQuestion && !tlsQuestion && !backendTLSQuestion && !triageQuestion && !authQuestion &&
     !admissionQuestion && !pressureQuestion && !discoveryQuestion && !http3Question &&
     (!poolQuestion || Boolean(requestId.trim()));
   const invalidPool =
@@ -1699,6 +1715,16 @@ export function DiagnosePanel() {
 
   async function submit(tlsCheck = false) {
     if (invalid || (tlsCheck && !canCheckTLS)) return;
+    let wafInput: DiagnoseInput["waf_verification"];
+    if (wafVerifyQuestion) {
+      try {
+        wafInput = wafVerificationInput(wafVerification);
+      } catch {
+        setFinding(undefined);
+        setError("Enter valid signed WAF artifact JSON and numeric references.");
+        return;
+      }
+    }
     request.current?.abort();
     proposalRequest.current?.abort();
     proposalRequest.current = null;
@@ -1716,6 +1742,7 @@ export function DiagnosePanel() {
     const target = optionalTarget(targetVersion, targetBoot);
     const input: DiagnoseInput = {
       ...(question !== "route" ? { question } : {}),
+      ...(wafInput ? { waf_verification: wafInput } : {}),
       ...(reloadQuestion || (changeQuestion && applyId.trim()) ? { apply_id: applyId.trim() } : {}),
       ...(expectedTarget && target ? { target } : {}),
       ...(authQuestion ? { route_id: authRoute.trim() } : {}),
@@ -2031,6 +2058,7 @@ export function DiagnosePanel() {
               ["upstream", "Is this upstream pool eligible to serve?"],
               ["traffic", "Which traffic control decided this request?"],
               ["waf", "What did WAF record for this transaction?"],
+              ["waf_verify", "Is the reviewed WAF policy change or recovery verified?"],
               ["reload", "What happened to this exact managed apply?"],
               ["change", "What changed, and is recovery verified?"],
               ["disk", "Does the configured source route differently than serving?"],
@@ -2230,6 +2258,8 @@ export function DiagnosePanel() {
               Enter one selector. Only a Jul-issued event ID can establish the transaction outcome.
             </p>
           </>
+        ) : wafVerifyQuestion ? (
+          <WAFVerificationFields form={wafVerification} setForm={setWAFVerification} />
         ) : discoveryQuestion ? (
           <p className="col-span-2 text-xs text-jul-muted">
             Reads the current discovery worker and pool health without calling the provider.
@@ -2307,7 +2337,7 @@ export function DiagnosePanel() {
       has("status:read") &&
       has("observability:read") &&
       has("config:write") ? (
-        <WAFEvaluationHandoff finding={finding} event={finding.evidence[0].waf_event} />
+        <WAFEvaluationHandoff finding={finding} event={finding.evidence[0].waf_event} onVerify={() => { setQuestion("waf_verify"); }} />
       ) : null}
       {finding?.cache_purge_review && has("cache:purge") ? (
         <details>

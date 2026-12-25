@@ -65,6 +65,118 @@ func prepareAndCommit(t *testing.T, f *HandlerFactory, cfg *config.Config) uint6
 	return genID
 }
 
+func TestWAFVerificationRechecksPublishedOverrideAssets(t *testing.T) {
+	f, cleanup := minimalFactory(t)
+	defer cleanup()
+	const route, original = "reviewed-api", "SecAction \"id:40010,phase:1,pass,nolog\"\n# apple\n"
+	path := filepath.Join(t.TempDir(), "api.conf")
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(original)
+	cfg := wafFactoryConfig(path)
+	id := route
+	cfg.Servers[0].Locations[1].RouteID = &id
+	generation := prepareAndCommit(t, f, cfg)
+	check := func(ctx context.Context, scope, id, want string, wantRecords int) {
+		t.Helper()
+		state, records := f.wafVerificationAssets(ctx, generation, scope, id, 1)
+		if state != want || records != wantRecords {
+			t.Fatalf("asset check %s/%s = %q, %d records; want %q, %d records",
+				scope, id, state, records, want, wantRecords)
+		}
+	}
+
+	check(t.Context(), "override", route, "verified", 1)
+	check(t.Context(), "override", "different-route", "asset_check_unavailable", 0)
+	check(t.Context(), "global", "", "asset_check_unavailable", 0)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	check(ctx, "override", route, "asset_check_unavailable", 0)
+
+	write(strings.Replace(original, "apple", "pears", 1))
+	check(t.Context(), "override", route, "asset_changed", 1)
+	write(original + "# additional bytes\n")
+	check(t.Context(), "override", route, "asset_changed", 1)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	check(t.Context(), "override", route, "asset_changed", 1)
+	write(original)
+	check(t.Context(), "override", route, "verified", 1)
+}
+
+func TestWAFVerificationRechecksLargePublishedAssets(t *testing.T) {
+	const rule = "SecAction \"id:40010,phase:1,pass,nolog\"\n"
+	const route = "reviewed-api"
+	for _, tc := range []struct {
+		name        string
+		size, files int
+	}{
+		{"above_evidence_limit", 114 * (1 << 20) / 100, 1}, // 1.14 MiB
+		{"two_assets_at_native_file_limit", waf.MaxExternalRuleFileBytes, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, cleanup := minimalFactory(t)
+			defer cleanup()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "api.conf")
+			line := "#" + strings.Repeat("a", 126) + "\n"
+			lines, rest := (tc.size-len(rule)-2)/len(line), (tc.size-len(rule)-2)%len(line)
+			payload := []byte(rule + strings.Repeat(line, lines) + "#" + strings.Repeat("a", rest) + "\n")
+			if err := os.WriteFile(path, payload, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := wafFactoryConfig(path)
+			if tc.files == 2 {
+				second := filepath.Join(dir, "extra.conf")
+				copy(payload, strings.Replace(rule, "40010", "40012", 1))
+				if err := os.WriteFile(second, payload, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				copy(payload, rule)
+				cfg.Servers[0].Locations[1].WAF.DirectivesFiles = append(cfg.Servers[0].Locations[1].WAF.DirectivesFiles, second)
+			}
+			cfg.WAF.CRSEnabled = false
+			cfg.WAF.InlineRules = `SecAction "id:40011,phase:1,pass,nolog"`
+			id := route
+			cfg.Servers[0].Locations[1].RouteID = &id
+			generation := prepareAndCommit(t, f, cfg)
+			check := func(t *testing.T, want string, wantRecords int) {
+				t.Helper()
+				state, records := f.wafVerificationAssets(t.Context(), generation, "override", route, tc.files)
+				if state != want || records != wantRecords {
+					t.Fatalf("asset check = %q, %d records; want %q, %d records", state, records, want, wantRecords)
+				}
+			}
+			check(t, "verified", tc.files)
+			// Keep the file valid and the size identical to isolate digest drift.
+			payload[len(payload)-2] = 'b'
+			if err := os.WriteFile(path, payload, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			check(t, "asset_changed", 1)
+			t.Run("identical_bytes_at_another_path", func(t *testing.T) {
+				other := filepath.Join(dir, "identical-copy.conf")
+				payload[len(payload)-2] = 'a'
+				if err := os.WriteFile(other, payload, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(other, path); err != nil {
+					t.Skipf("symlink creation unavailable in this environment: %v", err)
+				}
+				check(t, "asset_changed", 1)
+			})
+		})
+	}
+}
+
 func TestFactoryWAFEffectiveTracksServingGeneration(t *testing.T) {
 	f, cleanup := minimalFactory(t)
 	defer cleanup()

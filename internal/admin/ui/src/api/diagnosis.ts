@@ -21,8 +21,65 @@ export const WAFEvaluationContextSchema = z.object({
   scope: z.string(),
   expires_at: z.string(),
   binding: z.string().min(1),
+  before_binding: z.string().optional(),
+  before: z.object({
+    activation: z.number(),
+    authority: z.string(),
+    route_id: z.string(),
+    listen: z.string(),
+    route_binding: z.string(),
+    rule_binding: z.string(),
+    raw_version: z.string(),
+    external_digest: z.string(),
+    asset_state: z.string(),
+    asset_set: z.string(),
+    outcome: z.string(),
+    status: z.number(),
+  }).optional(),
 });
 export type WAFEvaluationContext = z.infer<typeof WAFEvaluationContextSchema>;
+
+export const WAFVerificationReviewSchema = z.object({
+  context: WAFEvaluationContextSchema,
+  candidate_version: z.string(),
+  candidate_raw_version: z.string(),
+  candidate_policy: z.string(),
+  candidate_external: z.string(),
+  candidate_asset_state: z.string(),
+  candidate_asset_set: z.string(),
+  benign_control: z.string(),
+  restored_benign_control: z.string().optional(),
+  protection_control: z.string(),
+  evaluation: z.string(),
+  evaluated_at: z.string(),
+  expires_at: z.string(),
+  binding: z.string(),
+});
+
+export const WAFAssetProofSchema = z.object({
+  review_binding: z.string(),
+  started_at: z.string(),
+  checked_at: z.string(),
+  state: z.string(),
+  asset_state: z.string(),
+  asset_set: z.string(),
+  binding: z.string(),
+});
+
+export interface WAFVerificationInput {
+  review?: z.infer<typeof WAFVerificationReviewSchema>;
+  assets?: z.infer<typeof WAFAssetProofSchema>;
+  recovery?: boolean;
+  apply_id?: string;
+  promotion_apply_id?: string;
+  activation?: number;
+  benign_observation?: string;
+  protection_observation?: string;
+  sibling_observation?: string;
+  sibling_route_id?: string;
+  expected_benign_status?: number;
+  expected_sibling_status?: number;
+}
 
 export const DiagnosisEvidenceSchema = z.object({
   type: z.enum(["simulated", "observed", "unavailable"]),
@@ -117,7 +174,12 @@ export const DiagnosisEvidenceSchema = z.object({
       evaluation_scope: z.string().optional(),
       outcome: z.string(),
       mode: z.string(),
+      enforcement: z.string().optional(),
+      decision: z.string().optional(),
       policy_digest: z.string(),
+      external_digest: z.string().optional(),
+      route_id: z.string().optional(),
+      listen: z.string().optional(),
       phases_evaluated: z.array(z.string()),
       would_interrupt: z.boolean(),
       origin_reached: z.boolean(),
@@ -465,7 +527,7 @@ export const DiagnosisSchema = z.object({
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
     question: z
-      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle", "change", "auth", "pressure", "admission", "discovery", "http3"])
+      .enum(["route", "cache", "upstream", "traffic", "waf", "waf_verify", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle", "change", "auth", "pressure", "admission", "discovery", "http3"])
       .optional(),
     sni: z.string().optional(),
     tls_check: z.boolean().optional(),
@@ -485,6 +547,21 @@ export const DiagnosisSchema = z.object({
   disk: DiagnosisDiskSchema.optional(),
   triage: DiagnosisTriageSchema.optional(),
   change: DiagnosisChangeSchema.optional(),
+  waf_verification: z.object({
+    state: z.string(),
+    authority: z.string().optional(),
+    activation: z.number().optional(),
+    evaluation: z.string(),
+    publication: z.string(),
+    installed_policy: z.string(),
+    previous_policy: z.string().optional(),
+    assets: z.string(),
+    benign_exchange: z.string(),
+    protection_control: z.string(),
+    sibling_control: z.string(),
+    observation_capacity: z.number().optional(),
+    observation_ttl_seconds: z.number().optional(),
+  }).optional(),
   auth: DiagnosisAuthSchema.optional(),
   pressure: DiagnosisPressureSchema.optional(),
   admission: DiagnosisAdmissionSchema.optional(),

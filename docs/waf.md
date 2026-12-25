@@ -639,6 +639,176 @@ Run the disposable tagged real-server fixture from `internal/admin/ui` with
 `npx playwright test --project=diagnose-real-server --grep 'Diagnose never shows a resolved secret' --workers=1`.
 Set `JUL_DIAGNOSE_NO_WAF=1` to exercise the capability-absent build.
 
+### Verify a policy change and exact recovery
+
+For an exact **pre-origin WAF rule interruption** on a stable `route_id`, the
+evaluation context also binds the original authority, activation, effective
+route selector, compiled assets, and a keyed identity of the denying rule.
+Start native evaluation within two minutes of the event. Request or trace IDs, unrelated 403s, body limits,
+admission refusals, response-phase interruptions, and detect-only matches
+cannot establish this before-state. Eligible response-phase or detect-only
+events can still use the separate evaluation handoff above.
+Diagnose distinguishes policy decisions from parse, size and inspection
+guards and records the engine mode at the transaction's native phase
+boundaries, not just the declared policy mode. Review requires a uniquely
+attributed direct request-rule denial or a bound embedded CRS inbound
+anomaly-score decision. A CRS binding includes the ordered native match path,
+matched field keys (not values), and final score under the exact policy, not
+just the shared blocking rule. Field keys are not disclosed by the binding.
+Ambiguous matches, other aggregate decisions, and missing native evidence
+cannot prove exact verification.
+
+1. Keep a protected copy of the original TOML and external rule/data files.
+   Save a native manifest for the context's evaluation scope. Keep the
+   manifest local; it includes paths and raw file hashes.
+2. Author a separate candidate and your own synthetic fixture pack. Include
+   a benign case that is interrupted by the same rule or CRS match path under the exact baseline
+   and passes under the candidate, and a separate protection case
+   interrupted before dispatch by both. Use harmless test-only markers,
+   not captured application traffic. Review fixture files are limited to 256 KiB.
+   For the live verification handoff, use distinct controls where
+   the engine remains enforcing. Jul compares their method, HTTP version
+   (the evaluator uses HTTP/1.1), Host, evaluated request target (including
+   query) and single-valued headers at the WAF boundary using the node's
+   private key. For body-dependent controls, Jul also compares the exact
+   bytes of the fully buffered body, up to 64 KiB with a known content length.
+   A policy denial during request headers binds only the request head and
+   declared length; Jul does not read the body to prove that denial.
+   The passing exchange must independently match the full inspected body.
+   Use a protection fixture with the same inspected input under both policies.
+   Chunked, partial, or uninspected bodies cannot prove a full match. Generated Jul correlation and WAF
+   support headers and peer metadata are not compared; no captured inputs
+   appear in the artifact. Keep client-added headers consistent with the
+   fixtures, including headers like `Connection` for HTTP/1.1. An unsupported
+   or mismatched input cannot count as the reviewed control. The original
+   interrupted transaction is not replayed; only its native denial identity,
+   not its request inputs, is compared with the synthetic case.
+
+   ```sh
+   jul waf manifest -config original.toml -scope "$scope" -out original-manifest.json
+   jul waf evaluate -config candidate.toml -baseline original.toml \
+     -diagnosis-context waf-context.json -fixtures synthetic-fixtures.json \
+     -verification-review-out review.json -json
+   ```
+
+   Run both commands locally with the protected node version key (see below).
+   The 24-hour review binds the native evaluation to the before-state and to
+   the exact candidate config, compiled policy and assets. It does not authorize
+   publication or prove live behavior.
+3. Review and publish separately. With managed authority, use native
+   configuration preview/apply and keep the terminal apply ID. With file
+   authority, the file owner publishes and reloads the reviewed source; supply
+   the resulting activation rather than a managed receipt. A rejected,
+   staged, superseded or out-of-order publication is not a successful check.
+   Let the native file watcher publish an atomic file replacement; do not
+   also signal a second reload for the same file change.
+4. From an independent client, send fresh benign, protection and sibling
+   requests after publication; add `X-Jul-WAF-Observation: 1` to each. Inspect
+   their actual responses and confirm independently which origins received
+   them. The protection control must not reach the origin. The sibling must
+   have a different stable route ID and its own current observation. It can
+   have no WAF policy (for example, when only the affected route has an
+   override), but this never substitutes for enforced affected-route controls.
+   The operator selects the sibling separately; the signed evaluator review
+   binds only the benign and protection inputs.
+   Copy the opaque `wob_…` reference from each response's
+   `X-Jul-WAF-Observation` header. The opted-in WAF strips the selector before
+   inspection and forwarding; the observation does not influence policy.
+   For positive origin proof, both success routes need a direct HTTP(S)
+   backend or a static named upstream pool with up to 64 members. Jul checks the exact
+   configured logical pool and that the responding backend is one of its
+   configured members. This does not pin a specific pool member or a physical
+   DNS destination. Cache hits or local responses do not prove an origin
+   response, and a header alone does not prove evidence was retained.
+5. In **Operations → Diagnose**, select **Is the reviewed WAF policy change
+   or recovery verified?** Paste the signed review, publication receipt or
+   file activation, and the three observations with their expected statuses.
+   The CLI and authorized API read the same postconditions without replaying
+   any requests. For a managed publication, for example:
+
+   ```sh
+   jq -n --slurpfile review review.json \
+     --arg apply "$apply_id" --arg benign "$benign_observation" \
+     --arg protection "$protection_observation" --arg sibling "$sibling_observation" \
+     --arg sibling_route "$sibling_route_id" \
+     '{review:$review[0],apply_id:$apply,benign_observation:$benign,
+       protection_observation:$protection,sibling_observation:$sibling,
+       sibling_route_id:$sibling_route,expected_benign_status:200,expected_sibling_status:200}' \
+     > verification.json
+   jul diagnose --question waf_verify --waf-verification-file verification.json --json
+   ```
+
+   For a file-owned deployment use the numeric `activation` instead of
+   `apply_id`; if unknown, read a partial verification and use its reported
+   current activation. API clients post `{"question":"waf_verify","waf_verification":{…}}`
+   to `/api/v1/diagnose`, with `verification.json` as the inner object.
+   Reads need `status:read` and `observability:read`; context export
+   additionally needs `config:write`. Diagnose does not grant publication or
+   asset access. `waf.live_verified` requires all three observations, not only
+   a synthetic evaluation pass and a matching installed policy.
+
+To verify **exact recovery**, restore the actual original files, then use
+managed History/`jul rollback` or the file owner's native reload. After it is
+serving, use the native asset verifier with the saved manifest and review:
+
+```sh
+jul waf verify-assets -config original.toml -manifest original-manifest.json \
+  -verification-review review.json -verification-proof-out asset-proof.json -json
+```
+
+Send three **new** controls; the old benign fixture must again be interrupted
+by the original rule before dispatch, the separate protection control must
+still be interrupted, and the sibling must still reach its origin. Select **Verify exact recovery**
+in the Console, or add `recovery: true` and `assets` (the redacted proof JSON)
+to the verification references. For managed deployments use the rollback ID
+as `apply_id` and the candidate's receipt as `promotion_apply_id`. For
+file-owned deployments use the exact consecutive restored `activation` and no
+receipt IDs. Both authorities require an uninterrupted sequence from the
+reviewed baseline to the signed candidate and then the restored policy.
+The previous native activation must have installed the reviewed route at the
+same listener and effective selector under the reviewed WAF scope, with the
+compiled candidate and deployment-resolved asset set. A matching source or
+global policy alone does not prove the route was served under it. Jul retains
+one predecessor proof per configured protected stable route.
+Run the verifier in the deployment's asset resolution context, including its
+working directory for relative paths. A
+byte-identical copy at a different resolved path cannot certify deployment
+assets. A compiled policy with positively no external assets instead reports
+`no_external_assets`; missing provenance is not equivalent. The asset proof
+requires the entire check, including its first read, to occur after restoration.
+It expires two minutes after the check began. Diagnose rechecks the restored
+policy's recorded external files against the installed paths and bytes, so a
+later edit at the same path invalidates recovery even while the proof is fresh.
+Diagnose streams the files through SHA-256 without retaining their contents.
+This check permits the native 16 MiB file limit plus one growth-check byte per
+file. The remaining diagnosis record slots bound the number of files, and
+the scan shares the two-second diagnosis deadline. At most four bounded
+filesystem workers run concurrently across the process. File I/O is
+separate from `provenance.bytes_read`, which counts diagnosis evidence bytes;
+checked files still count toward the record budget. If the asset check
+cannot finish within these limits or the diagnosis deadline, recovery remains
+unverified. `waf.recovery_verified` requires the exact installed original policy
+and config as well as asset and live proofs.
+
+Verification is same-boot. The observation ring stores up to 64 opted-in
+exchanges for two minutes, separately from the WAF incident ring. If a
+reference expires or is evicted, take fresh independent observations. A
+superseding publication, changed scope or mode, changed asset, or another
+process makes this verification inconclusive. Without a unique stable route,
+current WAF policy, or proxy-origin response, use the native evaluation,
+publication and origin-side checks without claiming live verification.
+
+The disposable WAF + Console fixture covers a managed global policy and a
+file-owned route override, with access logs and provider use off:
+
+```sh
+cd internal/admin/ui
+pnpm exec playwright test --project=diagnose-real-server \
+  e2e/diagnose-waf-verification-real-server.spec.ts --workers=1
+```
+
+Set `JUL_WAF_VERIFY_NO_WAF=1` to qualify the Console build without WAF.
+
 ### Native evaluation and asset recovery
 
 - `jul waf evaluate -config jul.toml [-baseline baseline.toml] [-fixtures fixtures.json] [-scope global|<route_id>|<path>] [-version-key-file path] [-json]`

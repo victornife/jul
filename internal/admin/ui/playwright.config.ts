@@ -81,6 +81,7 @@ export default defineConfig({
       name: "diagnose-real-server",
       testMatch: [
         "e2e/diagnose-real-server.spec.ts",
+        "e2e/diagnose-waf-verification-real-server.spec.ts",
         "e2e/diagnose-admission-real-server.spec.ts",
         "e2e/diagnose-http3-real-server.spec.ts",
         "e2e/diagnose-auth-real-server.spec.ts",

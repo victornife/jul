@@ -144,6 +144,9 @@ func (s *Server) readWAFDiagnosis(ctx context.Context, live server.LiveSnapshot,
 		}
 		if ev.Route.Scope == "override" {
 			n := len(policy.Overrides)
+			if ev.Route.RouteID != "" {
+				n = 1
+			}
 			if ev.Route.IdentityTruncated || len(ev.Route.ServerNames) > 8 || n > maxDiagnosisWAFOverrides ||
 				n > diagnose.MaxRecords-d.Provenance.RecordsRead ||
 				n*diagnosisWAFOverrideBytes > diagnose.MaxBytes-d.Provenance.BytesRead {
@@ -166,7 +169,7 @@ func (s *Server) readWAFDiagnosis(ctx context.Context, live server.LiveSnapshot,
 		return d
 	}
 	d.Evidence = append(d.Evidence, adminapi.DiagnosisEvidence{
-		Type: "observed", Source: "waf.investigation", Generation: ev.Generation, Time: adminapi.Timestamp(ev.Time), WAF: projection,
+		Type: "observed", Source: "waf.investigation", Generation: ev.Generation, Time: ev.Time.UTC().Format(time.RFC3339Nano), WAF: projection,
 	})
 	if historical {
 		d.Code, d.Freshness.State = adminapi.DiagnosisStaleGeneration, "stale"
@@ -185,21 +188,29 @@ func diagnosisWAFPolicyDigest(policy *WAFEffectivePolicy, ev waf.TransactionEven
 			return policy.Global.PolicyDigest, true
 		}
 	case "override":
-		var found *WAFRouteOverride
 		names := canonicalPostureNames(ev.Route.ServerNames)
-		for i := range policy.Overrides {
-			ov := &policy.Overrides[i]
-			if ov.Listen != ev.Route.Listen || ov.MatchType != ev.Route.MatchType ||
-				ov.Path != ev.Route.PathPattern || ov.MatchOrdinal != ev.Route.MatchOrdinal ||
-				ov.RouteID != ev.Route.RouteID ||
-				len(ov.ServerNames) != len(ev.Route.ServerNames) ||
-				!diagnosisWAFNamesMatch(ov.ServerNames, names) {
-				continue
+		matches := func(ov *WAFRouteOverride) bool {
+			return ov != nil && ov.Listen == ev.Route.Listen && ov.MatchType == ev.Route.MatchType &&
+				ov.Path == ev.Route.PathPattern && ov.MatchOrdinal == ev.Route.MatchOrdinal &&
+				ov.RouteID == ev.Route.RouteID && len(ov.ServerNames) == len(ev.Route.ServerNames) &&
+				diagnosisWAFNamesMatch(ov.ServerNames, names)
+		}
+		var found *WAFRouteOverride
+		if ev.Route.RouteID != "" {
+			if ov := policy.overrideIDs[ev.Route.RouteID]; matches(ov) {
+				found = ov
 			}
-			if found != nil {
-				return "", false
+		} else {
+			for i := range policy.Overrides {
+				ov := &policy.Overrides[i]
+				if !matches(ov) {
+					continue
+				}
+				if found != nil {
+					return "", false
+				}
+				found = ov
 			}
-			found = ov
 		}
 		if found != nil {
 			if !found.Enabled || found.Policy == nil {
@@ -232,9 +243,16 @@ func projectWAFDiagnosisEvent(ev waf.TransactionEvent, historical bool) *adminap
 	}
 	p := &adminapi.DiagnosisWAFEvent{
 		EventID: ev.EventID, Outcome: ev.Outcome, Mode: ev.Mode, PolicyDigest: ev.PolicyDigest,
+		Enforcement: ev.Enforcement, Decision: ev.Decision, RuleBinding: ev.RuleBinding,
 		WouldInterrupt: ev.WouldInterrupt, OriginReached: ev.OriginReached, OriginStatus: ev.OriginStatus,
 		ClientStatus: ev.ClientStatus, PartialResponse: ev.PartialResponseDelivered, Historical: historical,
 		Phases: []string{},
+	}
+	if !ev.Route.IdentityTruncated && ev.Route.RouteID != "" {
+		p.RouteID, p.Listen = ev.Route.RouteID, ev.Route.Listen
+	}
+	if _, ok := versionid.Parse(ev.ExternalDigest); ok {
+		p.ExternalDigest = ev.ExternalDigest
 	}
 	switch ev.Outcome {
 	case waf.OutcomeMatchedObserved, waf.OutcomeInterruptedRequest, waf.OutcomeInterruptedResponse:

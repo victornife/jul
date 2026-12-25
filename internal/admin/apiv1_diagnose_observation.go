@@ -24,11 +24,12 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	auth := s.requestAdminSnapshot(r)
 	authorized := func() bool { return s.currentAuth() == auth }
 	http3 := scope.Question == adminapi.DiagnosisQuestionHTTP3
+	credentialRequired := http3 || scope.Question == adminapi.DiagnosisQuestionWAFVerify
 	mayRead := authorized
-	if http3 {
+	if credentialRequired {
 		mayRead = func() bool {
 			return authorized() && callerHas(r, rbac.StatusRead) && callerHas(r, rbac.ObservabilityRead) &&
-				currentObservationCredential(r, auth)
+				currentObservationCredential(r, auth, rbac.StatusRead, rbac.ObservabilityRead)
 		}
 	}
 	var live server.LiveSnapshot
@@ -61,7 +62,7 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	}
 	snapshotScope := scope.Question == adminapi.DiagnosisQuestionAuth || scope.Question == adminapi.DiagnosisQuestionPressure ||
 		scope.Question == adminapi.DiagnosisQuestionAdmission || scope.Question == adminapi.DiagnosisQuestionDiscovery ||
-		scope.Question == adminapi.DiagnosisQuestionHTTP3
+		credentialRequired
 	if !snapshotScope && diagnose.TargetMismatch(req.Target, d.Target) {
 		return unknown(adminapi.DiagnosisTargetMismatch, "The supplied target is not serving. No evidence was read.")
 	}
@@ -73,8 +74,8 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		!callerHas(r, rbac.ObservabilityRead) {
 		return unknown(adminapi.DiagnosisPermissionDenied, "This evidence requires current status:read and observability:read permissions.")
 	}
-	if http3 && !mayRead() {
-		return unknown(adminapi.DiagnosisPermissionDenied, "The listener evidence requires a current credential. No evidence is disclosed.")
+	if credentialRequired && !mayRead() {
+		return unknown(adminapi.DiagnosisPermissionDenied, "This evidence requires a current credential. No evidence is disclosed.")
 	}
 	if snapshotScope && diagnose.TargetMismatch(req.Target, d.Target) {
 		return unknown(adminapi.DiagnosisTargetMismatch, "The supplied target is not serving. No evidence was read.")
@@ -120,10 +121,7 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		defer release()
 	}
 	end := s.liveSnapshot()
-	if http3 && !mayRead() {
-		return unknown(adminapi.DiagnosisPermissionDenied, "Authorization changed during the read. No evidence is disclosed.")
-	}
-	if snapshotScope && !authorized() {
+	if snapshotScope && !mayRead() {
 		return unknown(adminapi.DiagnosisPermissionDenied, "Authorization changed during the read. No evidence is disclosed.")
 	}
 	if s.diagnosisTarget(end) != d.Target || end.ActivationID != live.ActivationID || http3 && end.ListenersChanging {

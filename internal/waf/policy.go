@@ -89,6 +89,9 @@ type TransactionEvent struct {
 	Time                     time.Time            `json:"time"`
 	Outcome                  string               `json:"outcome"`
 	Mode                     string               `json:"mode"`
+	Enforcement              string               `json:"enforcement,omitempty"`
+	Decision                 string               `json:"decision,omitempty"`
+	RuleBinding              string               `json:"-"`
 	WouldInterrupt           bool                 `json:"would_interrupt"`
 	InterruptedAction        string               `json:"interrupted_action,omitempty"`
 	InterruptedRuleID        int                  `json:"interrupted_rule_id,omitempty"`
@@ -122,6 +125,7 @@ type TransactionEvent struct {
 // from the engine build that serves it rather than re-read from TOML (#440).
 // It never carries a rule file path, rule text, or rule message.
 type PolicyInfo struct {
+	AssetState, AssetSet string
 	// Mode is the enforcement mode Jul appended last: "block" or "detect".
 	Mode string
 	// BlockStatus is the SecDefaultAction status Jul emitted. It applies to

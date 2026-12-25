@@ -19,6 +19,41 @@ import (
 	"jul/internal/waf"
 )
 
+func TestCLIWAFVerificationEvaluationRequiresFullPassingBodyAfterHeaderDenial(t *testing.T) {
+	before := waf.VerificationExchange{Enforcement: "enforced", Decision: "policy_interruption", ControlBinding: "post-head", RuleBinding: "incident"}
+	protection := waf.VerificationExchange{Enforcement: "enforced", Decision: "policy_interruption", ControlBinding: "protection"}
+	reviewed := adminapi.WAFEvaluationContext{Before: &adminapi.WAFVerificationBefore{
+		RouteBinding: "route", RuleBinding: "incident", Outcome: waf.OutcomeInterruptedRequest, Status: http.StatusForbidden,
+	}}
+	for _, tc := range []struct {
+		name, head, full, want string
+	}{
+		{"matching inspected head and full passing body", "post-head", "post-body", "verified"},
+		{"passing body not fully inspected", "post-head", "", "fixture_coverage_missing"},
+		{"different inspected head", "different-head", "post-body", "fixture_coverage_missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := &waf.WAFEvaluationReport{Cases: []waf.WAFFixtureCaseResult{
+				{Category: "legitimate", BaselineOutcome: waf.OutcomeInterruptedRequest, BaselineStatus: http.StatusForbidden,
+					CandidateOutcome: waf.OutcomeClean, CandidateStatus: http.StatusCreated, CandidateOriginReached: true,
+					BaselineVerification: before, CandidateVerification: waf.VerificationExchange{
+						Enforcement: "enforced", RequestHeadBinding: tc.head, ControlBinding: tc.full,
+					}},
+				{Category: "malicious", BaselineOutcome: waf.OutcomeInterruptedRequest, CandidateOutcome: waf.OutcomeInterruptedRequest,
+					BaselineVerification: protection, CandidateVerification: protection},
+			}}
+			rep.Summary.AssetSet = "installed-assets"
+			state, passing, restored, protective := wafVerificationEvaluation(rep, reviewed)
+			if state != tc.want {
+				t.Fatalf("evaluation = %s, want %s", state, tc.want)
+			}
+			if state == "verified" && (passing != tc.full || restored != before.ControlBinding || protective != protection.ControlBinding) {
+				t.Fatalf("passing=%q restored=%q protective=%q", passing, restored, protective)
+			}
+		})
+	}
+}
+
 func TestResolveWAFScopeConfigPrecedenceAndAmbiguity(t *testing.T) {
 	idApp2 := "rt-app2-api"
 	idNamedSlash := "/api" // durable route_id on server 2 that matches server 1's path
@@ -132,6 +167,20 @@ proxy_pass = "http://127.0.0.1:8000"
 	}
 	now := time.Now()
 	fresh := export("context.json", now.Add(time.Hour))
+	verifiedArgs := []string{"-baseline", original, "-fixtures", filepath.Join(dir, "fixtures.json"), "-verification-review-out", filepath.Join(dir, "review.json")}
+	data, err := os.ReadFile(fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var altered adminapi.WAFEvaluationContext
+	if err := json.Unmarshal(data, &altered); err != nil {
+		t.Fatal(err)
+	}
+	altered.Before = &adminapi.WAFVerificationBefore{Activation: 2, RouteID: "unrelated", Outcome: waf.OutcomeInterruptedRequest}
+	data, err = json.Marshal(altered)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, config, context, want string
 		extra                       []string
@@ -141,6 +190,8 @@ proxy_pass = "http://127.0.0.1:8000"
 		{name: "malformed context", config: original, context: write("malformed.json", []byte("{")), want: "invalid WAF evaluation context JSON"},
 		{name: "expired context", config: original, context: export("expired.json", now.Add(-time.Hour)), want: "invalid or expired"},
 		{name: "changed local target", config: changed, context: fresh, want: "does not match the reviewed serving target"},
+		{name: "older evaluation-only context", config: original, context: fresh, extra: verifiedArgs, want: "does not bind an exact pre-origin interruption"},
+		{name: "unsigned before-state appended to valid context", config: original, context: write("altered.json", data), extra: verifiedArgs, want: "original policy binding does not match"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withRemoteOutput(t, func(out, errOut *bytes.Buffer) {

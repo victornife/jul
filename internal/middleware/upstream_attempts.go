@@ -5,6 +5,7 @@ package middleware
 
 import (
 	"context"
+	"net/http"
 	"sync"
 )
 
@@ -46,6 +47,9 @@ type UpstreamAttempts struct {
 	Plugin         PluginInvocationOutcome
 	CacheExchange  uint64
 	WAFEventID     string
+	responseStatus uint16
+	responsePool   string
+	responseScheme string
 	cacheAmbiguous bool
 	wafAmbiguous   bool
 }
@@ -109,6 +113,29 @@ func (a *UpstreamAttempts) Truncated() bool { return a.Total > a.N }
 type upstreamAttemptsHolder struct {
 	mu sync.Mutex
 	v  UpstreamAttempts
+}
+
+// EnableUpstreamResponseObservation lets a native handler correlate a proxy
+// response for an opt-in exchange even when the access log is disabled.
+func EnableUpstreamResponseObservation(r *http.Request) *http.Request {
+	if scope := requestScopeFrom(r.Context()); scope != nil && scope.attempts != nil {
+		return r
+	}
+	return enableUpstreamReason(r)
+}
+
+// ObservedHTTPUpstreamResponse returns the native responder and status, not values inferred
+// from headers. Cache hits and locally generated responses lack a responder.
+func ObservedHTTPUpstreamResponse(ctx context.Context) (backend, pool, scheme string, status int) {
+	if scope := requestScopeFrom(ctx); scope != nil && scope.attempts != nil {
+		h := scope.attempts
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.v.NotAttempted == "" && h.v.responseStatus != 0 {
+			return h.v.Responder, h.v.responsePool, h.v.responseScheme, int(h.v.responseStatus)
+		}
+	}
+	return "", "", "", 0
 }
 
 func (h *upstreamAttemptsHolder) snapshot() UpstreamAttempts {
@@ -183,6 +210,16 @@ func RecordUpstreamNotAttempted(ctx context.Context, reason string) {
 
 // SetUpstreamResponder records the backend whose response Jul relayed.
 func SetUpstreamResponder(ctx context.Context, backend string) {
+	setUpstreamResponder(ctx, backend, "", "", 0)
+}
+
+// SetHTTPUpstreamResponder records the concrete responder and its wire status
+// before any later response handler can change the status.
+func SetHTTPUpstreamResponder(ctx context.Context, backend, pool, scheme string, status int) {
+	setUpstreamResponder(ctx, backend, pool, scheme, uint16(status))
+}
+
+func setUpstreamResponder(ctx context.Context, backend, pool, scheme string, status uint16) {
 	if backend == "" {
 		return
 	}
@@ -192,6 +229,9 @@ func SetUpstreamResponder(ctx context.Context, backend string) {
 	}
 	scope.attempts.mu.Lock()
 	scope.attempts.v.Responder = backend
+	scope.attempts.v.responseStatus = status
+	scope.attempts.v.responsePool = pool
+	scope.attempts.v.responseScheme = scheme
 	scope.attempts.mu.Unlock()
 }
 
@@ -205,6 +245,9 @@ func ClearUpstreamResponder(ctx context.Context) {
 
 	scope.attempts.mu.Lock()
 	scope.attempts.v.Responder = ""
+	scope.attempts.v.responseStatus = 0
+	scope.attempts.v.responsePool = ""
+	scope.attempts.v.responseScheme = ""
 	scope.attempts.mu.Unlock()
 }
 

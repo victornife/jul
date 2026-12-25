@@ -8704,6 +8704,238 @@
           "trace_id": {
             "type": "string"
           },
+          "waf_verification": {
+            "type": "object",
+            "properties": {
+              "activation": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "apply_id": {
+                "type": "string"
+              },
+              "assets": {
+                "type": "object",
+                "properties": {
+                  "asset_set": {
+                    "type": "string"
+                  },
+                  "asset_state": {
+                    "type": "string"
+                  },
+                  "binding": {
+                    "type": "string"
+                  },
+                  "checked_at": {
+                    "type": "string"
+                  },
+                  "review_binding": {
+                    "type": "string"
+                  },
+                  "started_at": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "asset_set",
+                  "asset_state",
+                  "binding",
+                  "checked_at",
+                  "review_binding",
+                  "started_at",
+                  "state"
+                ],
+                "additionalProperties": false
+              },
+              "benign_observation": {
+                "type": "string"
+              },
+              "expected_benign_status": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "expected_sibling_status": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "promotion_apply_id": {
+                "type": "string"
+              },
+              "protection_observation": {
+                "type": "string"
+              },
+              "recovery": {
+                "type": "boolean"
+              },
+              "review": {
+                "type": "object",
+                "properties": {
+                  "benign_control": {
+                    "type": "string"
+                  },
+                  "binding": {
+                    "type": "string"
+                  },
+                  "candidate_asset_set": {
+                    "type": "string"
+                  },
+                  "candidate_asset_state": {
+                    "type": "string"
+                  },
+                  "candidate_external": {
+                    "type": "string"
+                  },
+                  "candidate_policy": {
+                    "type": "string"
+                  },
+                  "candidate_raw_version": {
+                    "type": "string"
+                  },
+                  "candidate_version": {
+                    "type": "string"
+                  },
+                  "context": {
+                    "type": "object",
+                    "properties": {
+                      "before": {
+                        "type": "object",
+                        "properties": {
+                          "activation": {
+                            "type": "integer",
+                            "format": "int64"
+                          },
+                          "asset_set": {
+                            "type": "string"
+                          },
+                          "asset_state": {
+                            "type": "string"
+                          },
+                          "authority": {
+                            "type": "string"
+                          },
+                          "external_digest": {
+                            "type": "string"
+                          },
+                          "listen": {
+                            "type": "string"
+                          },
+                          "outcome": {
+                            "type": "string"
+                          },
+                          "raw_version": {
+                            "type": "string"
+                          },
+                          "route_binding": {
+                            "type": "string"
+                          },
+                          "route_id": {
+                            "type": "string"
+                          },
+                          "rule_binding": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "integer",
+                            "format": "int64"
+                          }
+                        },
+                        "required": [
+                          "activation",
+                          "asset_set",
+                          "asset_state",
+                          "authority",
+                          "external_digest",
+                          "listen",
+                          "outcome",
+                          "raw_version",
+                          "route_binding",
+                          "route_id",
+                          "rule_binding",
+                          "status"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "before_binding": {
+                        "type": "string"
+                      },
+                      "binding": {
+                        "type": "string"
+                      },
+                      "event_id": {
+                        "type": "string"
+                      },
+                      "expires_at": {
+                        "type": "string"
+                      },
+                      "policy_digest": {
+                        "type": "string"
+                      },
+                      "schema": {
+                        "type": "string"
+                      },
+                      "scope": {
+                        "type": "string"
+                      },
+                      "target": {
+                        "$ref": "#/components/schemas/DiagnosisTarget"
+                      }
+                    },
+                    "required": [
+                      "binding",
+                      "event_id",
+                      "expires_at",
+                      "policy_digest",
+                      "schema",
+                      "scope",
+                      "target"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "evaluated_at": {
+                    "type": "string"
+                  },
+                  "evaluation": {
+                    "type": "string"
+                  },
+                  "expires_at": {
+                    "type": "string"
+                  },
+                  "protection_control": {
+                    "type": "string"
+                  },
+                  "restored_benign_control": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "benign_control",
+                  "binding",
+                  "candidate_asset_set",
+                  "candidate_asset_state",
+                  "candidate_external",
+                  "candidate_policy",
+                  "candidate_raw_version",
+                  "candidate_version",
+                  "context",
+                  "evaluated_at",
+                  "evaluation",
+                  "expires_at",
+                  "protection_control"
+                ],
+                "additionalProperties": false
+              },
+              "sibling_observation": {
+                "type": "string"
+              },
+              "sibling_route_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
           "window_seconds": {
             "type": "integer",
             "format": "int64"
@@ -10856,6 +11088,64 @@
               "state"
             ],
             "additionalProperties": false
+          },
+          "waf_verification": {
+            "type": "object",
+            "properties": {
+              "activation": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "assets": {
+                "type": "string"
+              },
+              "authority": {
+                "type": "string"
+              },
+              "benign_exchange": {
+                "type": "string"
+              },
+              "evaluation": {
+                "type": "string"
+              },
+              "installed_policy": {
+                "type": "string"
+              },
+              "observation_capacity": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "observation_ttl_seconds": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "previous_policy": {
+                "type": "string"
+              },
+              "protection_control": {
+                "type": "string"
+              },
+              "publication": {
+                "type": "string"
+              },
+              "sibling_control": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "assets",
+              "benign_exchange",
+              "evaluation",
+              "installed_policy",
+              "protection_control",
+              "publication",
+              "sibling_control",
+              "state"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -11190,14 +11480,26 @@
                 "type": "integer",
                 "format": "int64"
               },
+              "decision": {
+                "type": "string"
+              },
+              "enforcement": {
+                "type": "string"
+              },
               "evaluation_scope": {
                 "type": "string"
               },
               "event_id": {
                 "type": "string"
               },
+              "external_digest": {
+                "type": "string"
+              },
               "historical": {
                 "type": "boolean"
+              },
+              "listen": {
+                "type": "string"
               },
               "mode": {
                 "type": "string"
@@ -11222,6 +11524,9 @@
                 }
               },
               "policy_digest": {
+                "type": "string"
+              },
+              "route_id": {
                 "type": "string"
               },
               "would_interrupt": {
@@ -18041,6 +18346,67 @@
       "WAFEvaluationContext": {
         "type": "object",
         "properties": {
+          "before": {
+            "type": "object",
+            "properties": {
+              "activation": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "asset_set": {
+                "type": "string"
+              },
+              "asset_state": {
+                "type": "string"
+              },
+              "authority": {
+                "type": "string"
+              },
+              "external_digest": {
+                "type": "string"
+              },
+              "listen": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "raw_version": {
+                "type": "string"
+              },
+              "route_binding": {
+                "type": "string"
+              },
+              "route_id": {
+                "type": "string"
+              },
+              "rule_binding": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "activation",
+              "asset_set",
+              "asset_state",
+              "authority",
+              "external_digest",
+              "listen",
+              "outcome",
+              "raw_version",
+              "route_binding",
+              "route_id",
+              "rule_binding",
+              "status"
+            ],
+            "additionalProperties": false
+          },
+          "before_binding": {
+            "type": "string"
+          },
           "binding": {
             "type": "string"
           },

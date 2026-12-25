@@ -15,6 +15,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Verify reviewed [WAF policy changes and exact recovery](docs/waf.md#verify-a-policy-change-and-exact-recovery)
+  from Diagnose using terminal publication, native asset verification and
+  independent live traffic evidence. Diagnose neither replays nor publishes.
+
 - Diagnose [HTTP/3 listener state](docs/http3.md#diagnose-a-listener) from
   CLI, API and Console. Distinguishes installed advertisement, local UDP
   bind and accept-loop failures, QUIC waits, and recent local TCP/HTTP/3

@@ -492,8 +492,10 @@ type Deps struct {
 
 	// WAFEffective returns the WAF policy the serving handler generation
 	// enforces (#440). Nil omits waf_effective from /api/security.
-	WAFEffective       func() *WAFEffectivePolicy
-	WAFDiagnosisPolicy func() *WAFEffectivePolicy
+	WAFEffective          func() *WAFEffectivePolicy
+	WAFDiagnosisPolicy    func() *WAFEffectivePolicy
+	WAFVerification       func(string, time.Time) (waf.VerificationExchange, string)
+	WAFVerificationAssets func(ctx context.Context, generation uint64, scope, routeID string, maxRecords int) (state string, records int)
 
 	// EvaluateWAF runs or records a bounded synthetic fixture evaluation for
 	// the serving or candidate WAF policy (#630).

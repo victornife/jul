@@ -443,8 +443,8 @@ type httpProxyFailure struct {
 
 func (e *httpProxyFailure) Unwrap() error { return e.error }
 
-func recordProxyResponder(ctx context.Context, backend string, status int) {
-	middleware.SetUpstreamResponder(ctx, backend)
+func (t *balancingTransport) recordProxyResponder(ctx context.Context, backend, scheme string, status int) {
+	middleware.SetHTTPUpstreamResponder(ctx, backend, t.pool.Name(), scheme, status)
 	if status >= 500 && status < 600 {
 		middleware.RecordHTTPOutcome(ctx, middleware.HTTPRelayedBackend5xx, status)
 	} else {
@@ -643,7 +643,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 				resp = r
 				// A retained final response is the one Jul relays, so this
 				// backend is the responder; a Jul-generated error never is.
-				recordProxyResponder(req.Context(), backendLabel, r.StatusCode)
+				t.recordProxyResponder(req.Context(), backendLabel, b.Scheme(), r.StatusCode)
 				return upstream.AttemptResult{Retain: true, RetainContext: &finishRetryContext}
 			}
 
@@ -653,7 +653,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 				if berr != nil {
 					t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
 					resp = r
-					recordProxyResponder(req.Context(), backendLabel, r.StatusCode)
+					t.recordProxyResponder(req.Context(), backendLabel, b.Scheme(), r.StatusCode)
 					rewindStopped = true
 					return upstream.AttemptResult{Retain: true, RetainContext: &finishRetryContext}
 				}
@@ -675,7 +675,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 					if retainedStopResp != nil {
 						*retainedStopResp = r
 					}
-					recordProxyResponder(req.Context(), backendLabel, r.StatusCode)
+					t.recordProxyResponder(req.Context(), backendLabel, b.Scheme(), r.StatusCode)
 				},
 				Abandon: func() {
 					_ = r.Body.Close()

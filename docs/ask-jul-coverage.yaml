@@ -214,9 +214,23 @@ families:
       the policy owner authors and promotes any change separately.
     evidence: https://github.com/victornife/jul/pull/842
   apply_verify:
-    level: deferred
-    note: Native WAF promotion and asset verification remain the owners.
-    evidence: https://github.com/victornife/jul/issues/804
+    level: qualified
+    note: The provider-off waf+console fixture compares CLI, API and Console
+      for a retained pre-dispatch false positive (managed global policy and
+      file-owned route override). It checks reviewed HTTP/1.1 controls,
+      including bounded inspected bodies, a static named pool and an
+      unprotected sibling origin. Exact recovery requires the native
+      candidate activation and the original deployment-resolved assets, or
+      positive evidence that the original policy had no external assets.
+      A stale exchange finishing after publication, a different control, and
+      a byte-identical copy at a different location cannot prove recovery.
+      A same-status denial by another rule does not reproduce the incident.
+      Recovery rejects a reassigned candidate route, an asset check that
+      began before restoration, and same-path drift after asset attestation.
+      Embedded CRS inbound anomaly-score attribution has a separate native
+      regression. Response-phase interruptions and verification across
+      restarts are not qualified.
+    evidence: ../internal/admin/ui/e2e/diagnose-waf-verification-real-server.spec.ts
 
 - id: wasm
   name: WebAssembly plugins

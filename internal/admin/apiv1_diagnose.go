@@ -128,6 +128,9 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 	if question != adminapi.DiagnosisQuestionChange && req.Change != nil {
 		return sc, "change references apply to the change question only"
 	}
+	if question != adminapi.DiagnosisQuestionWAFVerify && req.WAFVerification != nil {
+		return sc, "waf_verification applies to the waf_verify question only"
+	}
 	if question != adminapi.DiagnosisQuestionTLS && (req.SNI != "" || req.TLSCheck) {
 		return sc, "sni and tls_check apply to the tls question only"
 	}
@@ -164,6 +167,12 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 	case adminapi.DiagnosisQuestionWAF:
 		sc.Question = q
 		return normalizeWAFDiagnosisScope(sc)
+	case adminapi.DiagnosisQuestionWAFVerify:
+		if sc != (adminapi.DiagnosisScope{}) || req.SentUnder != nil || req.WAFVerification == nil {
+			return sc, "waf_verify takes only waf_verification references and an optional target"
+		}
+		sc.Question = q
+		return sc, validateWAFVerification(*req.WAFVerification)
 	case adminapi.DiagnosisQuestionReload:
 		sc.Question = q
 		sc.ApplyID = strings.TrimSpace(req.ApplyID)
@@ -234,7 +243,7 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, ""
 		}
 	default:
-		return sc, "question must be route, cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, auth, pressure, admission, discovery or http3"
+		return sc, "question must be route, cache, upstream, traffic, waf, waf_verify, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, auth, pressure, admission, discovery or http3"
 	}
 	if sc.EventID != "" || sc.TraceID != "" {
 		return sc, "event_id and trace_id apply to the waf question only"
@@ -276,6 +285,11 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 // abandons the rest. The worker keeps the principal's slot until it finishes,
 // so an abandoned read still counts against the one-diagnosis limit.
 func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.DiagnosisScope, req adminapi.DiagnoseRequest) (adminapi.Diagnosis, int, error) {
+	if scope.Question == adminapi.DiagnosisQuestionWAFVerify {
+		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
+			return s.readWAFVerification(ctx, r, live, d, *req.WAFVerification, authorized)
+		})
+	}
 	if scope.Question == adminapi.DiagnosisQuestionChange {
 		return s.diagnoseNativeObservation(ctx, r, scope, req, func(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
 			return s.readChangeDiagnosis(ctx, r, live, d, req, authorized)

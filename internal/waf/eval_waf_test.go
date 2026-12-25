@@ -183,7 +183,7 @@ func TestValidateEvaluationReportAndMalformedFixtures(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
-		out, status, reached, _ := runSingleFixture(fw, config.WAFConfig{Enabled: true, Mode: "block"}, badCase)
+		out, status, reached, _ := runFixture(fw, badCase, nil)
 		_ = fw.Close()
 		if out != OutcomeInspectionError || status != 400 || reached {
 			t.Fatalf("runSingleFixture(%q) = (%q, %d, %v), want (inspection_error, 400, false)", badCase.ID, out, status, reached)

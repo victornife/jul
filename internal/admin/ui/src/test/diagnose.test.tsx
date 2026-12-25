@@ -1753,6 +1753,8 @@ describe("diagnose panel", () => {
           event_id: eventId,
           outcome: "interrupted_request",
           mode: "block",
+          enforcement: "enforced",
+          decision: "policy_interruption",
           policy_digest: policyDigest,
           evaluation_scope: scope,
           phases_evaluated: ["request_headers"],
@@ -1790,6 +1792,7 @@ describe("diagnose panel", () => {
     fireEvent.change(screen.getByLabelText("WAF event ID"), { target: { value: eventId } });
     fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
     const exportButton = await screen.findByRole("button", { name: "Export WAF evaluation context" });
+    expect(screen.getByText(/transaction enforcement enforced; decision policy interruption/)).toBeVisible();
     const classify = screen.getByRole("checkbox", { name: /suspected false positive/ });
     expect(exportButton).toBeDisabled();
     expect(api).toHaveBeenCalledTimes(1);
@@ -1804,6 +1807,37 @@ describe("diagnose panel", () => {
     expect(await screen.findByText(/exported scope differs/)).toBeVisible();
     expect(screen.queryByLabelText("WAF evaluation context")).not.toBeInTheDocument();
     expect(api).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps an incomplete WAF live check separate from evaluation and refuses malformed review input", async () => {
+    const d = finding();
+    d.scope = { question: "waf_verify", method: "", host: "", path: "" };
+    d.code = "waf.verification_incomplete";
+    d.waf_verification = {
+      state: "unverified", authority: "managed", activation: 2, evaluation: "verified",
+      publication: "confirmed", installed_policy: "matched", assets: "not_required",
+      benign_exchange: "missing", protection_control: "expected_waf_interruption_missing", sibling_control: "not_checked",
+    };
+    const api = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(requestBody(init)).toEqual({
+        question: "waf_verify", waf_verification: { recovery: false, expected_benign_status: 200 },
+      });
+      return Promise.resolve(json(d));
+    });
+    globalThis.fetch = api;
+    renderDiagnosePanel();
+    fireEvent.click(screen.getByRole("radio", { name: "Is the reviewed WAF policy change or recovery verified?" }));
+    const review = screen.getByLabelText("Signed WAF review JSON");
+    const submit = screen.getByRole("button", { name: "Diagnose" });
+    fireEvent.change(review, { target: { value: "not JSON" } });
+    fireEvent.click(submit);
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(api).not.toHaveBeenCalled();
+    fireEvent.change(review, { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Expected benign HTTP status"), { target: { value: "200" } });
+    fireEvent.click(submit);
+    expect(await screen.findByRole("heading", { name: "WAF verification: unverified" })).toBeVisible();
+    expect(screen.getByText("expected waf interruption missing")).toBeVisible();
   });
 
   it("requires a traffic request ID and renders only its authorized owner evidence", async () => {

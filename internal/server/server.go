@@ -37,6 +37,7 @@ import (
 	"jul/internal/respwriter"
 	"jul/internal/upstream"
 	"jul/internal/versionid"
+	"jul/internal/waf"
 )
 
 // ReloadSource identifies which mechanism requested a configuration reload.
@@ -295,6 +296,8 @@ type Server struct {
 	// WAFSourceDigests returns the engine-owned external source digests of the
 	// compiled global and per-location WAF policies for generation genID (#642, #563).
 	WAFSourceDigests func(genID uint64) (string, map[[2]int]string)
+	// WAFVerificationPublication projects the installed WAF identity for a newly published generation.
+	WAFVerificationPublication func(generation uint64, cfg *config.Config) *waf.InstalledVerification
 	// InspectionRequirement returns generation genID's route-aware minimum
 	// inspection budget and the route that needs it (ADR 0032 §7).
 	InspectionRequirement func(genID uint64) (minimum uint64, route string, ok bool)
@@ -407,14 +410,17 @@ type runtimeState struct {
 	newActivation bool
 	publishedAt   time.Time
 	previous      ServingPublication
+	wafInstalled  *waf.InstalledVerification
 }
 
 // ServingPublication identifies one installed activation, not a prepared
 // handler generation. A failed candidate never becomes a publication.
 type ServingPublication struct {
-	Generation   uint64
-	ActivationID uint64
-	At           time.Time
+	Generation       uint64
+	ActivationID     uint64
+	At               time.Time
+	EffectiveVersion string                     `json:"-"`
+	WAF              *waf.InstalledVerification `json:"-"`
 }
 
 // storeRuntimeState publishes state, stamping when it began serving. A
@@ -422,6 +428,11 @@ type ServingPublication struct {
 // listener-set refresh, keeps the earlier activation time.
 func (s *Server) storeRuntimeState(state *runtimeState) {
 	prev := s.runtimeState.Load()
+	if prev != nil && prev.Generation == state.Generation {
+		state.wafInstalled = prev.wafInstalled
+	} else if s.WAFVerificationPublication != nil {
+		state.wafInstalled = s.WAFVerificationPublication(state.Generation, state.EffectiveConfig)
+	}
 	same := prev != nil && !prev.ActivatedAt.IsZero() &&
 		prev.Generation == state.Generation && prev.EffectiveVersion == state.EffectiveVersion
 	if same {
@@ -438,7 +449,7 @@ func (s *Server) storeRuntimeState(state *runtimeState) {
 		if same {
 			state.publishedAt = time.Now()
 		}
-		state.previous = ServingPublication{Generation: prev.Generation, ActivationID: prev.ActivationID, At: prev.publishedAt}
+		state.previous = ServingPublication{Generation: prev.Generation, ActivationID: prev.ActivationID, At: prev.publishedAt, EffectiveVersion: prev.EffectiveVersion, WAF: prev.wafInstalled}
 	} else {
 		state.ActivationID = prev.ActivationID
 		state.publishedAt, state.previous = prev.publishedAt, prev.previous

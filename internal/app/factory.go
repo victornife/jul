@@ -73,6 +73,7 @@ type HandlerFactory struct {
 	Inspection       *inspection.Governor    // process-owned; shared by the plugin and WAF request paths
 	Versions         *versionid.Context      // private effective-version context (#649)
 	WAFInvestigation *waf.InvestigationStore // bounded WAF transaction investigation buffer (#632)
+	wafVerification  *waf.VerificationStore
 	QuotaRuntime     *quotaRuntime           // process-owned admission state for named application quotas
 	AdmissionRuntime *admissionRuntime       // process-owned early-attempt and reserved-slot state
 	DownloadBudget   *downloadbudget.Manager // process-owned response-byte budget and transition fence
@@ -95,6 +96,7 @@ type HandlerFactory struct {
 	// liveWAF is the serving generation's compiled WAF policy (#440), also
 	// guarded by moduleMu.
 	liveWAF               *admin.WAFEffectivePolicy
+	liveWAFAssetGen       uint64
 	wafDigests            wafDigestRecord
 	inspectionReq         inspectionRequirementRecord
 	liveGlobalPolicySHA   string
@@ -335,7 +337,7 @@ func (f *HandlerFactory) Build(ctx context.Context, c *config.Config, commit boo
 		f.publishPluginPhases(gen.pluginResponse)
 		f.publishWAFDigests(0, gen.wafGlobalDigest, gen.wafDigestByLoc)
 		f.publishInspectionRequirement(0, gen.inspectionReq)
-		f.publishWAFAssets(gen.wafGlobalPolicyRaw, gen.wafGlobalAssets, gen.wafOverridePolicyRaw, gen.wafOverrideExtRaw, gen.wafOverrideAssets)
+		f.publishWAFAssets(0, gen.wafGlobalPolicyRaw, gen.wafGlobalAssets, gen.wafOverridePolicyRaw, gen.wafOverrideExtRaw, gen.wafOverrideAssets)
 		f.publishWAF(0, gen.wafPolicy, gen.wafActiveCounts, c)
 		retirePrev = combineRetirement(retireHandlers, retiredEgress)
 	}
@@ -441,7 +443,7 @@ func (f *HandlerFactory) Prepare(ctx context.Context, c *config.Config) (handler
 		f.publishPluginModules(genID, gen.pluginModules)
 		f.publishPluginPhases(gen.pluginResponse)
 		f.publishWAFDigests(genID, gen.wafGlobalDigest, gen.wafDigestByLoc)
-		f.publishWAFAssets(gen.wafGlobalPolicyRaw, gen.wafGlobalAssets, gen.wafOverridePolicyRaw, gen.wafOverrideExtRaw, gen.wafOverrideAssets)
+		f.publishWAFAssets(genID, gen.wafGlobalPolicyRaw, gen.wafGlobalAssets, gen.wafOverridePolicyRaw, gen.wafOverrideExtRaw, gen.wafOverrideAssets)
 		f.publishWAF(genID, gen.wafPolicy, gen.wafActiveCounts, c)
 		if commitMetricLabels != nil {
 			commitMetricLabels()
@@ -926,6 +928,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 					},
 					Versions:      f.Versions,
 					Investigation: invStore,
+					Verification:  f.wafVerification,
 					Governor:      f.Inspection,
 				})
 				if err != nil {
@@ -971,6 +974,9 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		gen.wafGlobalAssets = globalFW.ExternalAssets()
 	}
 	gen.wafPolicy = wafReport.finish(time.Now())
+	if waf.Compiled {
+		gen.wafPolicy.IndexRouteIDs(c)
+	}
 	gen.wafActiveCounts = wafReport.activeCounts
 	// Route-aware minimum budget (ADR 0032 §7): every inspected route's
 	// single worst-case request must fit the aggregate budget. Checked here so
@@ -1001,6 +1007,18 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		route := wafRouteAttrByLocation[location]
 		source := f.wafRouteAttributionSource(route, rawWAFConfig, c.Servers[i].Locations[j].Match, i, j, gen.PublishedGeneration)
 		return fw.RouteMiddlewareSource(source, gen.PublishedGeneration)
+	}
+	locWAFSibling := func(srv config.ServerConfig, loc config.LocationConfig) middleware.Middleware {
+		if len(wafByLocation) == 0 || f.wafVerification == nil || loc.RouteID == nil || *loc.RouteID == "" || loc.Withdrawn {
+			return nil
+		}
+		scope := "global"
+		if loc.WAF != nil {
+			scope = "override"
+		}
+		return waf.UnprotectedVerificationMiddleware(f.wafVerification, f.Versions, waf.RouteAttribution{
+			RouteID: *loc.RouteID, Listen: srv.Listen, Scope: scope,
+		}, gen.PublishedGeneration)
 	}
 
 	// locPreflightRateLimit is the CORS preflight terminator's own rate guard
@@ -1064,6 +1082,10 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		}
 		qm := quotaMiddleware(qb, loc.QuotaOperation, f.Log, observeQuota)
 		wf := locWAF(i, j)
+		var sibling middleware.Middleware
+		if wf == nil {
+			sibling = locWAFSibling(srv, loc)
+		}
 		// The CORS preflight terminator (ADR 0018 §10) needs no config surface
 		// of its own: an enabled cors policy is what turns it on, and it reuses
 		// this same location's WAF (wf) and a rate limiter in its own scope.
@@ -1112,7 +1134,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		if f.UploadBudget != nil {
 			up = uploadPacingMiddleware(c, srv, loc, f.Metrics)
 		}
-		if au == nil && rl == nil && qm == nil && cc == nil && wf == nil && pf == nil && len(pluginMW) == 0 && ab == nil && up == nil {
+		if au == nil && rl == nil && qm == nil && cc == nil && wf == nil && sibling == nil && pf == nil && len(pluginMW) == 0 && ab == nil && up == nil {
 			return nil
 		}
 		return func(next http.Handler) http.Handler {
@@ -1127,6 +1149,8 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			// rules inspect the response body uncompressed.
 			if wf != nil {
 				h = wf(h)
+			} else if sibling != nil {
+				h = sibling(h)
 			}
 			// Upload pacing wraps the WAF so inspection reads the paced body
 			// and each byte is charged once across inspection and forwarding,

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"reflect"
@@ -438,6 +439,7 @@ type bodyRead struct {
 	readErr   error // client read failure (413 for MaxBytesError, else 400)
 	writeErr  error
 	admission error // governor refusal or body-arrival failure
+	complete  bool
 }
 
 // readRequestBody replaces Coraza's ReadRequestBodyFrom (ADR 0032 §3). It
@@ -447,7 +449,7 @@ type bodyRead struct {
 // ProcessPartial evaluates phase 2 implicitly. Like ReadRequestBodyFrom it
 // leaves the remaining body unread at the limit. If ctl raised the limit,
 // read one extra byte to detect overflow without writing it into Coraza.
-func (f *Firewall) readRequestBody(w http.ResponseWriter, r *http.Request, tx types.Transaction, a *wafAdmission, limit int64) (res bodyRead, phase2 bool) {
+func (f *Firewall) readRequestBody(w http.ResponseWriter, r *http.Request, tx types.Transaction, a *wafAdmission, limit int64, controlHash hash.Hash) (res bodyRead, phase2 bool) {
 	if limit <= 0 {
 		return res, false
 	}
@@ -551,9 +553,13 @@ func (f *Firewall) readRequestBody(w http.ResponseWriter, r *http.Request, tx ty
 				}
 				return res, phase2
 			}
+			if controlHash != nil && res.written <= r.ContentLength {
+				_, _ = controlHash.Write(chunk)
+			}
 		}
 		if rerr == io.EOF {
 			a.drained = true
+			res.complete = true
 			return res, phase2
 		}
 		if rerr != nil {

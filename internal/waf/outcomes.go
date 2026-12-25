@@ -8,11 +8,14 @@ package waf
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,12 +24,14 @@ import (
 	"time"
 
 	"github.com/corazawaf/coraza/v3/types"
+	"github.com/corazawaf/coraza/v3/types/variables"
 
 	"jul/internal/clientaddr"
 	"jul/internal/config"
 	"jul/internal/inspection"
 	"jul/internal/middleware"
 	"jul/internal/reqdeadline"
+	"jul/internal/versionid"
 	"jul/internal/websocketx"
 )
 
@@ -87,6 +92,160 @@ func isBodyLimitInterruption(it *types.Interruption) bool {
 		return false
 	}
 	return it.RuleID == 0 && (it.Status == http.StatusRequestEntityTooLarge || it.Status == http.StatusInternalServerError)
+}
+
+func verificationRuleMode(tx types.Transaction) string {
+	v, ok := innerTx(tx)
+	if ok {
+		if field := v.FieldByName("RuleEngine"); field.IsValid() && field.Type() == reflect.TypeOf(types.RuleEngineOn) {
+			switch types.RuleEngineStatus(field.Int()) {
+			case types.RuleEngineOn:
+				return "enforced"
+			case types.RuleEngineDetectionOnly:
+				return "detect"
+			case types.RuleEngineOff:
+				return "off"
+			}
+		}
+	}
+	return "unavailable"
+}
+
+func requestVerificationDecision(tx types.Transaction, it *types.Interruption) string {
+	switch {
+	case it == nil:
+		return ""
+	case isBodyLimitInterruption(it) || it.RuleID == config.WAFArgumentLimitGuardRuleID:
+		return "size_guard"
+	case it.RuleID == 200002 || it.RuleID == 200003 || it.RuleID == config.WAFRequestBodyErrorRuleID:
+		return "parse_guard"
+	case it.RuleID <= 0:
+		return "inspection_guard"
+	}
+	if failed, err := requestBodyProcessingFailed(tx); failed || err != nil {
+		return "inspection_guard"
+	}
+	return "policy_interruption"
+}
+
+func verificationRuleBinding(versions *versionid.Context, policy string, crsEnabled bool, it *types.Interruption, phase types.RulePhase, matched []types.MatchedRule) string {
+	// Require a unique direct rule denial or positive native evidence for one
+	// of the two supported embedded inbound CRS finalizers.
+	if versions == nil || policy == "" || it == nil || it.RuleID <= 0 || it.Action != "deny" || len(matched) > 64 {
+		return ""
+	}
+	var match types.MatchedRule
+	for _, candidate := range matched {
+		if candidate == nil || candidate.Rule() == nil || candidate.Rule().ID() != it.RuleID {
+			continue
+		}
+		if match != nil {
+			return ""
+		}
+		match = candidate
+	}
+	if match == nil || !match.Disruptive() || match.Rule().Phase() != phase {
+		return ""
+	}
+	if crsEnabled && match.Rule().File() == "@owasp_crs/REQUEST-949-BLOCKING-EVALUATION.conf" &&
+		(it.RuleID == 949110 && phase == types.PhaseRequestBody || it.RuleID == 949111 && phase == types.PhaseRequestHeaders) {
+		return verificationCRSBinding(versions, policy, match, matched)
+	}
+	data := match.MatchedDatas()
+	if len(data) == 0 || len(data) > 64 {
+		return ""
+	}
+	for _, md := range data {
+		if md == nil || md.ChainLevel() != 0 {
+			return ""
+		}
+		if !verificationRequestVariable(md.Variable()) {
+			return ""
+		}
+	}
+	// The already-keyed exact compiled policy binds the rule definition; no
+	// raw rule text, file name, matched values or rule number is exposed here.
+	return versions.Digest("waf-verification-interruption-v1", []byte(policy+":"+strconv.Itoa(it.RuleID)+":"+strconv.Itoa(int(phase))))
+}
+
+func verificationRequestVariable(v variables.RuleVariable) bool {
+	switch v {
+	case variables.RequestHeaders, variables.RequestHeadersNames, variables.RequestURI, variables.RequestURIRaw,
+		variables.RequestFilename, variables.RequestMethod, variables.QueryString, variables.Args, variables.ArgsGet,
+		variables.ArgsPost, variables.ArgsNames, variables.ArgsGetNames, variables.ArgsPostNames, variables.RequestBody:
+		return true
+	default:
+		return false
+	}
+}
+
+// The embedded CRS finalizer alone is shared by unrelated interruptions.
+// Bind the bounded native path to it, including the score it actually matched
+// and the ordered request-rule matches, including field keys but not values.
+func verificationCRSBinding(versions *versionid.Context, policy string, finalizer types.MatchedRule, matched []types.MatchedRule) string {
+	var score int
+	seenScore, requestMatch := false, false
+	for _, md := range finalizer.MatchedDatas() {
+		if md == nil || md.Variable() != variables.TX || md.ChainLevel() > 1 {
+			return ""
+		}
+		if md.ChainLevel() == 1 && strings.EqualFold(md.Key(), "early_blocking") {
+			continue
+		}
+		if seenScore || md.ChainLevel() != 0 || !strings.EqualFold(md.Key(), "blocking_inbound_anomaly_score") {
+			return ""
+		}
+		var err error
+		score, err = strconv.Atoi(md.Value())
+		if err != nil || score <= 0 {
+			return ""
+		}
+		seenScore = true
+	}
+	if !seenScore {
+		return ""
+	}
+	var path strings.Builder
+	path.WriteString(policy)
+	fmt.Fprintf(&path, ":%d", score)
+	fieldKeyBudget := 16 << 10
+	for i, m := range matched {
+		if m == nil || m.Rule() == nil {
+			return ""
+		}
+		rule := m.Rule()
+		data := m.MatchedDatas()
+		var fieldSlots [64]string
+		if rule.ID() <= 0 || len(rule.File()) > 4096 || len(data) > len(fieldSlots) {
+			return ""
+		}
+		fmt.Fprintf(&path, ":%d/%d/%d/%q", rule.ID(), rule.Phase(), rule.Line(), rule.File())
+		fields := fieldSlots[:len(data)]
+		for j, md := range data {
+			if md == nil {
+				return ""
+			}
+			key := md.Key()
+			if len(key) > 4096 || len(key) > fieldKeyBudget {
+				return ""
+			}
+			fieldKeyBudget -= len(key)
+			fields[j] = fmt.Sprintf("/%d/%d/%q", md.Variable(), md.ChainLevel(), key)
+			requestMatch = requestMatch || verificationRequestVariable(md.Variable())
+		}
+		// Coraza enumerates fields in input order, including Go's header map order.
+		slices.Sort(fields)
+		for _, field := range fields {
+			path.WriteString(field)
+		}
+		if rule.ID() == finalizer.Rule().ID() {
+			if i != len(matched)-1 || !requestMatch {
+				return ""
+			}
+			return versions.Digest("waf-verification-crs-interruption-v2", []byte(path.String()))
+		}
+	}
+	return ""
 }
 
 func classifyRuleSource(id int, file string) string {
@@ -228,6 +387,9 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 	// WAF interruption on this transaction can emit HeaderWAFEvent.
 	r.Header.Del(HeaderWAFEvent)
 	w.Header().Del(HeaderWAFEvent)
+	observe := r.Header.Get(HeaderWAFObservation) == "1"
+	r.Header.Del(HeaderWAFObservation)
+	w.Header().Del(HeaderWAFObservation)
 
 	// Admission (lease reuse or creation, R5) precedes the transaction:
 	// once it exists, phase 5 can no longer be refused (ADR 0032 R5).
@@ -238,7 +400,37 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 	endLease := sync.OnceFunc(admitted)
 	defer endLease()
 
+	var observationID, controlBinding, controlHead, requestHeadBinding string
+	if observe && f.opts.Verification != nil && route.RouteID != "" {
+		observationID = "wob_" + strings.TrimPrefix(f.opts.Investigation.NewEventID(), "wev_")
+		controlBinding = verificationControl(r, f.opts.Versions)
+		if r.ContentLength > 0 {
+			controlHead = verificationControlHead(r, f.opts.Versions)
+			if controlHead != "" {
+				requestHeadBinding = verificationBodyRequestHead(controlHead, r.ContentLength, f.opts.Versions)
+			}
+		}
+		w.Header().Set(HeaderWAFObservation, observationID)
+		r = middleware.EnableUpstreamResponseObservation(r)
+	}
+
 	tx := f.newTransaction()
+	var enforcement, decision, ruleBinding string
+	captureMode := func() {
+		if enforcement == "" || enforcement == "enforced" {
+			enforcement = verificationRuleMode(tx)
+		}
+	}
+	if observationID != "" {
+		captureMode()
+	}
+	captureDenial := func(it *types.Interruption, phase types.RulePhase) {
+		decision = requestVerificationDecision(tx, it)
+		if decision == "policy_interruption" && enforcement == "enforced" &&
+			(observationID != "" || f.opts.Investigation != nil && f.opts.Investigation.Enabled()) {
+			ruleBinding = verificationRuleBinding(f.opts.Versions, f.info.PolicyDigest, f.info.CRSEnabled, it, phase, tx.MatchedRules())
+		}
+	}
 	if a.governed() && f.audit.writer.hasOutput() {
 		a.txID = tx.ID()
 		a.audit = &auditTxCtx{gov: a.gov, lease: a.lease}
@@ -261,6 +453,9 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 	)
 
 	addPhase := func(p string) {
+		if observationID != "" && (p == "response_headers" || p == "response_body") {
+			captureMode()
+		}
 		if !slices.Contains(phases, p) {
 			phases = append(phases, p)
 		}
@@ -288,6 +483,7 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 			errorCategory = "transaction_state_unavailable"
 			clientStatus = http.StatusInternalServerError
 		} else {
+			decision = "parse_guard"
 			errorCategory = "request_body_processing_error"
 			clientStatus = http.StatusBadRequest
 		}
@@ -333,6 +529,9 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 	var txBody *txBodyReader
 	finish := func() {
 		finishOnce.Do(func() {
+			if observationID != "" {
+				captureMode()
+			}
 			addPhase("logging")
 			status := clientStatus
 			if it := tx.Interruption(); it != nil {
@@ -388,6 +587,34 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 			if f.opts.Hooks.OnTransaction != nil {
 				f.opts.Hooks.OnTransaction(f.info.Mode, outcome)
 			}
+			if decision == "" {
+				switch outcome {
+				case OutcomeRejectedBodyLimit:
+					decision = "size_guard"
+				case OutcomeInspectionRefused, OutcomeInspectionError:
+					decision = "inspection_guard"
+				}
+			}
+
+			if observationID != "" {
+				var generation uint64
+				if genFn != nil {
+					generation = genFn()
+				}
+				responderBinding, poolBinding, upstreamStatus := verificationResponder(r, f.opts.Versions)
+				f.opts.Verification.Record(VerificationExchange{
+					ID: observationID, Time: startTime, Generation: generation,
+					RouteID: route.RouteID, Listen: route.Listen, Scope: route.Scope, Mode: f.info.Mode,
+					PolicyDigest: f.info.PolicyDigest, ExternalDigest: f.info.ExternalDigest, Outcome: outcome,
+					Status: clientStatus, OriginStatus: upstreamStatus, EnteredHandler: originReached,
+					ResponderBinding: responderBinding, PoolBinding: poolBinding,
+					RequestHeadBinding: requestHeadBinding,
+					ControlBinding:     controlBinding, RuleBinding: ruleBinding, Enforcement: enforcement, Decision: decision,
+					UpstreamResponse:  responderBinding != "",
+					PartialOrHijacked: partialResponseDelivered || hijacked,
+					Incomplete:        !slices.Contains(phases, "request_headers"),
+				})
+			}
 
 			if outcome != OutcomeClean && f.opts.Investigation != nil && f.opts.Investigation.Enabled() {
 				if eventID == "" {
@@ -402,6 +629,9 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 					Time:                     startTime,
 					Outcome:                  outcome,
 					Mode:                     f.info.Mode,
+					Enforcement:              enforcement,
+					Decision:                 decision,
+					RuleBinding:              ruleBinding,
 					WouldInterrupt:           wouldInterrupt,
 					InterruptedAction:        interruptedAction,
 					InterruptedRuleID:        interruptedRuleID,
@@ -491,7 +721,14 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 		a.trueDown(a.r1, &a.r1Amount, r1Estimate(n, h))
 	}
 
+	if observationID != "" || phase1 != nil {
+		captureMode()
+	}
 	if it := phase1; it != nil {
+		captureDenial(it, types.PhaseRequestHeaders)
+		if decision == "policy_interruption" && enforcement == "enforced" && requestHeadBinding != "" {
+			controlBinding = requestHeadBinding
+		}
 		outcome = OutcomeInterruptedRequest
 		clientStatus = interruptionStatus(it, f.info.BlockStatus)
 		mintSupportHeader(w.Header())
@@ -525,12 +762,19 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 			return
 		}
 		origBody := r.Body
-		res, ran := f.readRequestBody(w, r, tx, a, limit)
+		var controlHash hash.Hash
+		if controlHead != "" {
+			controlHash = sha256.New()
+		}
+		res, ran := f.readRequestBody(w, r, tx, a, limit, controlHash)
 		phase2 = ran
 		a.bodyBytes = uint64(max(res.written, 0))
 		if res.admission != nil {
 			refuse(res.admission)
 			return
+		}
+		if controlHash != nil && res.complete && res.written == r.ContentLength && len(r.Trailer) == 0 {
+			controlBinding = f.opts.Versions.Digest("waf-reviewed-body-control-v1", controlHash.Sum([]byte(controlHead)))
 		}
 		if err := errors.Join(res.readErr, res.writeErr); err != nil {
 			var maxBytesErr *http.MaxBytesError
@@ -553,6 +797,8 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 			return
 		}
 		if it := res.it; it != nil {
+			captureMode()
+			captureDenial(it, types.PhaseRequestBody)
 			if isBodyLimitInterruption(it) {
 				outcome = OutcomeRejectedBodyLimit
 				errorCategory = "request_body_limit"
@@ -607,6 +853,9 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 	if n, ok := argsHeld(tx, false); ok {
 		a.trueDown(a.r2, &a.r2Amount, r2Estimate(n, a.bodyBytes))
 	}
+	if observationID != "" || it != nil {
+		captureMode()
+	}
 	if err != nil && it == nil {
 		outcome = OutcomeInspectionError
 		errorCategory = "request_body_process_error"
@@ -616,6 +865,7 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 		return
 	}
 	if it != nil {
+		captureDenial(it, types.PhaseRequestBody)
 		if isBodyLimitInterruption(it) {
 			outcome = OutcomeRejectedBodyLimit
 			errorCategory = "request_body_limit"
@@ -638,6 +888,7 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 	originReached = true
 	var wrappedWriter http.ResponseWriter
 	ic, wrappedWriter = newWAFResponseInterceptor(w, r, tx, f.info.BlockStatus, addPhase, mintSupportHeader)
+	ic.observationID = observationID
 	ic.admission = a
 	ic.onAdmissionFailure = refuse
 	ic.responseBodyLimit = f.state.responseBodyLimit
@@ -714,6 +965,7 @@ type wafResponseInterceptor struct {
 	blockStatus                   int
 	addPhase                      func(string)
 	mintSupportHeader             func(http.Header)
+	observationID                 string
 	originStatus                  int
 	statusCode                    int
 	flushedStatus                 int
@@ -821,6 +1073,7 @@ func (i *wafResponseInterceptor) WriteHeader(statusCode int) {
 		// informational header without latching final response state or running
 		// phase-3 response-header inspection prematurely.
 		i.w.Header().Del(HeaderWAFEvent)
+		i.w.Header().Del(HeaderWAFObservation)
 		i.w.WriteHeader(statusCode)
 		return
 	}
@@ -828,6 +1081,7 @@ func (i *wafResponseInterceptor) WriteHeader(statusCode int) {
 	i.originStatus = statusCode
 	// Prevent an upstream from forging a WAF event support header.
 	i.w.Header().Del(HeaderWAFEvent)
+	i.w.Header().Del(HeaderWAFObservation)
 
 	headerBytes := responseHeaderShape(i.w.Header())
 	headerLimit := uint64(config.InspectionDefaultMaxResponseHeaderBytes)
@@ -1225,6 +1479,9 @@ func (i *wafResponseInterceptor) writeBufferedResponseBodyToDownstream() error {
 
 func (i *wafResponseInterceptor) flushWriteHeader() {
 	if !i.isWriteHeaderFlush {
+		if i.observationID != "" {
+			i.w.Header().Set(HeaderWAFObservation, i.observationID)
+		}
 		i.w.WriteHeader(i.statusCode)
 		i.flushedStatus = i.statusCode
 		i.isWriteHeaderFlush = true

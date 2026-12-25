@@ -78,25 +78,28 @@ type WAFFixtureCase struct {
 // WAFFixtureCaseResult records the observed candidate (and optional baseline)
 // behavior for one WAFFixtureCase (#630).
 type WAFFixtureCaseResult struct {
-	ID                     string `json:"id"`
-	Category               string `json:"category"`
-	PassedExpectation      bool   `json:"passed_expectation"`
-	ExpectedOutcome        string `json:"expected_outcome"`
-	ExpectedStatus         int    `json:"expected_status"`
-	CandidateOutcome       string `json:"candidate_outcome"`
-	CandidateStatus        int    `json:"candidate_status"`
-	CandidateOriginReached bool   `json:"candidate_origin_reached"`
-	CandidateMatchedRules  []int  `json:"candidate_matched_rules,omitempty"`
-	BaselineOutcome        string `json:"baseline_outcome,omitempty"`
-	BaselineStatus         int    `json:"baseline_status,omitempty"`
-	BehaviorChanged        bool   `json:"behavior_changed,omitempty"`
-	RegressionKind         string `json:"regression_kind,omitempty"` // "legitimate_blocked", "malicious_allowed", "expectation_mismatch"
+	ID                     string               `json:"id"`
+	Category               string               `json:"category"`
+	PassedExpectation      bool                 `json:"passed_expectation"`
+	ExpectedOutcome        string               `json:"expected_outcome"`
+	ExpectedStatus         int                  `json:"expected_status"`
+	CandidateOutcome       string               `json:"candidate_outcome"`
+	CandidateStatus        int                  `json:"candidate_status"`
+	CandidateOriginReached bool                 `json:"candidate_origin_reached"`
+	CandidateMatchedRules  []int                `json:"candidate_matched_rules,omitempty"`
+	BaselineOutcome        string               `json:"baseline_outcome,omitempty"`
+	BaselineStatus         int                  `json:"baseline_status,omitempty"`
+	BehaviorChanged        bool                 `json:"behavior_changed,omitempty"`
+	RegressionKind         string               `json:"regression_kind,omitempty"` // "legitimate_blocked", "malicious_allowed", "expectation_mismatch"
+	CandidateVerification  VerificationExchange `json:"-"`
+	BaselineVerification   VerificationExchange `json:"-"`
 }
 
 // WAFEvaluationSummary is the bounded, status-safe summary of a candidate or
 // serving WAF policy evaluation (#630). It carries context-keyed policy
 // digests and never exposes raw file paths or unkeyed file digests (#649).
 type WAFEvaluationSummary struct {
+	AssetState, AssetSet string   `json:"-"`
 	State                string   `json:"state"`                  // "current", "stale_asset_changed", "stale_policy_changed", "stale_engine_or_crs_changed", "unrun", "unavailable"
 	Source               string   `json:"source,omitempty"`       // "server_observed" or "supplied_report"
 	EvaluatedAt          string   `json:"evaluated_at,omitempty"` // RFC 3339 UTC
@@ -438,6 +441,20 @@ func EvaluatePolicyForDigest(
 	versions *versionid.Context,
 	expectedDigest string,
 ) (*WAFEvaluationReport, error) {
+	return evaluatePolicyBound(ctx, scope, candidateCfg, baselineCfg, pack, versions, expectedDigest, "", "", "")
+}
+
+// EvaluatePolicyForReview binds the compiled baseline used by the native
+// evaluator to the retained interruption, including its external assets.
+func EvaluatePolicyForReview(ctx context.Context, scope string, candidateCfg, baselineCfg config.WAFConfig,
+	pack *WAFFixturePack, versions *versionid.Context, baselinePolicy, baselineExternal, baselineAssetSet string,
+) (*WAFEvaluationReport, error) {
+	return evaluatePolicyBound(ctx, scope, candidateCfg, &baselineCfg, pack, versions, "", baselinePolicy, baselineExternal, baselineAssetSet)
+}
+
+func evaluatePolicyBound(ctx context.Context, scope string, candidateCfg config.WAFConfig, baselineCfg *config.WAFConfig,
+	pack *WAFFixturePack, versions *versionid.Context, expectedDigest, baselinePolicy, baselineExternal, baselineAssetSet string,
+) (*WAFEvaluationReport, error) {
 	if pack == nil {
 		pack = DefaultFixturePack()
 	}
@@ -463,12 +480,16 @@ func EvaluatePolicyForDigest(
 
 	var baseFW *Firewall
 	if baselineCfg != nil && baselineCfg.Enabled {
-		_, bfw, bErr := BuildPolicyManifest(ctx, scope+":baseline", *baselineCfg, versions)
+		bm, bfw, bErr := BuildPolicyManifest(ctx, scope+":baseline", *baselineCfg, versions)
 		if bErr != nil {
 			return nil, fmt.Errorf("baseline policy: %w", bErr)
 		}
 		baseFW = bfw
 		defer func() { _ = baseFW.Close() }()
+		if baselinePolicy != "" && (bm.PolicyDigest != baselinePolicy || bm.ExternalDigest != baselineExternal ||
+			baselineAssetSet == "" || bm.AssetSet != baselineAssetSet) {
+			return nil, fmt.Errorf("compiled baseline policy or external assets do not match the reviewed WAF event")
+		}
 	}
 	compileDurationMs := float64(time.Since(compileStart).Microseconds()) / 1000.0
 
@@ -497,17 +518,18 @@ func EvaluatePolicyForDigest(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		candOut, candStatus, candOrigin, candRules := runSingleFixture(candFW, candidateCfg, fc)
 		res := WAFFixtureCaseResult{
-			ID:                     fc.ID,
-			Category:               fc.Category,
-			ExpectedOutcome:        fc.ExpectedOutcome,
-			ExpectedStatus:         fc.ExpectedStatus,
-			CandidateOutcome:       candOut,
-			CandidateStatus:        candStatus,
-			CandidateOriginReached: candOrigin,
-			CandidateMatchedRules:  candRules,
+			ID:              fc.ID,
+			Category:        fc.Category,
+			ExpectedOutcome: fc.ExpectedOutcome,
+			ExpectedStatus:  fc.ExpectedStatus,
 		}
+		var candidateProof, baselineProof *VerificationExchange
+		if baselinePolicy != "" {
+			candidateProof, baselineProof = &res.CandidateVerification, &res.BaselineVerification
+		}
+		candOut, candStatus, candOrigin, candRules := runFixture(candFW, fc, candidateProof)
+		res.CandidateOutcome, res.CandidateStatus, res.CandidateOriginReached, res.CandidateMatchedRules = candOut, candStatus, candOrigin, candRules
 
 		passed := candOut == fc.ExpectedOutcome && candStatus == fc.ExpectedStatus && candOrigin == fc.ExpectedOriginReached
 		if passed && len(fc.ExpectedRuleIDs) > 0 {
@@ -543,7 +565,7 @@ func EvaluatePolicyForDigest(
 		}
 
 		if baseFW != nil {
-			baseOut, baseStatus, _, _ := runSingleFixture(baseFW, *baselineCfg, fc)
+			baseOut, baseStatus, _, _ := runFixture(baseFW, fc, baselineProof)
 			res.BaselineOutcome = baseOut
 			res.BaselineStatus = baseStatus
 			if baseOut != candOut || baseStatus != candStatus {
@@ -563,6 +585,7 @@ func EvaluatePolicyForDigest(
 		summary.State = "failed"
 	}
 	summary.EvalDurationMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
+	summary.AssetState, summary.AssetSet = candManifest.AssetState, candManifest.AssetSet
 
 	return &WAFEvaluationReport{
 		SchemaVersion:     EvaluationReportSchemaVersion,
@@ -573,11 +596,14 @@ func EvaluatePolicyForDigest(
 	}, nil
 }
 
-func runSingleFixture(fw *Firewall, cfg config.WAFConfig, fc WAFFixtureCase) (outcome string, status int, originReached bool, matchedRules []int) {
+func runFixture(fw *Firewall, fc WAFFixtureCase, proof *VerificationExchange) (outcome string, status int, originReached bool, matchedRules []int) {
 	inv := NewInvestigationStore(4, time.Minute)
 	var lastOutcome string
 	localFW := *fw
 	localFW.opts.Investigation = inv
+	if proof != nil {
+		localFW.opts.Verification = &VerificationStore{}
+	}
 	localFW.opts.Hooks = Hooks{
 		OnTransaction: func(_, out string) {
 			lastOutcome = out
@@ -606,7 +632,7 @@ func runSingleFixture(fw *Firewall, cfg config.WAFConfig, fc WAFFixtureCase) (ou
 		_, _ = io.WriteString(w, origBody)
 	})
 
-	h := localFW.RouteMiddleware(RouteAttribution{Scope: "eval"}, func() uint64 { return 1 })(origin)
+	h := localFW.RouteMiddleware(RouteAttribution{Scope: "eval", RouteID: "verification-fixture"}, func() uint64 { return 1 })(origin)
 	host := strings.TrimSpace(fc.Host)
 	if host == "" {
 		host = "fixture.example.test"
@@ -625,13 +651,19 @@ func runSingleFixture(fw *Firewall, cfg config.WAFConfig, fc WAFFixtureCase) (ou
 	req.RemoteAddr = "192.0.2.1:12345"
 	req.Host = host
 	for k, v := range fc.Headers {
-		req.Header.Set(k, v)
+		req.Header.Add(k, v)
 	}
 	if fc.Body != "" && req.Header.Get("Content-Length") == "" && len(req.TransferEncoding) == 0 {
 		req.Header.Set("Content-Length", strconv.Itoa(len(fc.Body)))
 	}
 	rr := httptest.NewRecorder()
+	if proof != nil {
+		req.Header.Set(HeaderWAFObservation, "1")
+	}
 	h.ServeHTTP(rr, req)
+	if proof != nil {
+		*proof, _ = localFW.opts.Verification.Lookup(rr.Header().Get(HeaderWAFObservation), time.Now())
+	}
 
 	snap := inv.Snapshot(time.Now().UTC(), InvestigationFilter{Limit: 1})
 	if len(snap.Events) > 0 {
@@ -645,7 +677,6 @@ func runSingleFixture(fw *Firewall, cfg config.WAFConfig, fc WAFFixtureCase) (ou
 			matchedRules = append(matchedRules, ev.InterruptedRuleID)
 		}
 	}
-	_ = cfg
 	return lastOutcome, rr.Code, hits.Load() > 0, matchedRules
 }
 

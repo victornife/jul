@@ -7,6 +7,7 @@ import "encoding/json"
 
 const WAFEvaluationContextSchema = "jul.waf-evaluation-context.v1"
 const WAFEvaluationBindingDomain = "waf-evaluation-context-v1"
+const WAFBeforeBindingDomain = "waf-verification-before-v1"
 
 type WAFEvaluationContextRequest struct {
 	Target         DiagnosisTarget `json:"target"`
@@ -24,9 +25,19 @@ type WAFEvaluationContext struct {
 	Scope        string          `json:"scope"`
 	ExpiresAt    string          `json:"expires_at"`
 	Binding      string          `json:"binding"`
+	// Before is present only for an exact policy interruption on a stable route.
+	Before        *WAFVerificationBefore `json:"before,omitempty"`
+	BeforeBinding string                 `json:"before_binding,omitempty"`
 }
 
 func (c WAFEvaluationContext) BindingBytes() ([]byte, error) {
 	c.Binding = ""
+	// Preserve the original v1 evaluation binding for older local evaluators.
+	c.Before, c.BeforeBinding = nil, ""
+	return json.Marshal(c)
+}
+
+func (c WAFEvaluationContext) BeforeBindingBytes() ([]byte, error) {
+	c.BeforeBinding = ""
 	return json.Marshal(c)
 }
