@@ -160,9 +160,11 @@ the aggregate protocol samples.
   this listener view: a rejected candidate is never installed state. A
   TCP-only startup does not finalize a staged restart or discard its backup
   if required QUIC activation failed or its accept loop already failed when
-  startup reconciliation ran. In managed mode the authorized native
-  discard can restore the verified backup on disk; it does not change
-  the running TCP-only boot. Restart Jul to activate the restored config.
+  startup reconciliation ran. A healthy startup only finalizes a staged
+  restart if it loaded the exact staged file. In managed mode, a degraded
+  boot serving the staged configuration blocks replacements of that stage,
+  so the authorized native discard can still restore the verified backup.
+  Discard restores disk only; restart Jul to activate the restored config.
 
 From the affected network, independently request a known benign endpoint
 with a trusted CA bundle and a curl build that supports both protocols:

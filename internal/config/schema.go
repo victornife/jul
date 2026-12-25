@@ -73,6 +73,7 @@ type Config struct {
 	// corresponding secret mask set across Clones and subsequent preflight calls.
 	secretsResolved bool
 	redaction       StateAlias
+	sourceSHA256    string
 }
 
 // StreamServer is one L4 (TCP or UDP) reverse-proxy listener ([[stream]]). It

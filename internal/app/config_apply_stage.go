@@ -18,14 +18,26 @@ import (
 	"jul/internal/server"
 )
 
-// ReconcileStartupPlannedRestart finalizes staged recovery only if startup did
-// not leave a configured QUIC listener degraded. It runs once after initial
+// ReconcileStartupPlannedRestart finalizes only the staged bytes that were
+// loaded and started without a QUIC failure. It runs once after initial
 // publication, before managed-baseline reconciliation.
-func (c *ConfigApplyCoordinator) ReconcileStartupPlannedRestart() (quicFailed bool, err error) {
-	if startupQUICFailed(c.LiveSnapshot()) {
-		return true, c.PlannedRestart.Refresh()
+func (c *ConfigApplyCoordinator) ReconcileStartupPlannedRestart(loadedRawSHA256 string) (quicFailed bool, err error) {
+	// A mutation may already be waiting to dispatch a reload to the startup
+	// goroutine. Never wait for it here or reconcile around its disk writes.
+	if !c.applyMu.TryLock() {
+		return false, errors.New("planned-restart startup: configuration mutation in progress; recovery files preserved")
 	}
-	return false, c.PlannedRestart.Reconcile()
+	defer c.applyMu.Unlock()
+	quicFailed = startupQUICFailed(c.LiveSnapshot())
+	return quicFailed, c.PlannedRestart.refresh(&plannedRestartStartup{loadedRawSHA256: loadedRawSHA256, quicFailed: quicFailed})
+}
+
+func degradedStagedBoot(live server.LiveSnapshot) bool {
+	// The publication before the initial serving generation is a declaration
+	// with no handlers. A later reload is not a degraded staged boot.
+	return live.Generation != 0 &&
+		live.PreviousPublication.ActivationID != 0 && live.PreviousPublication.Generation == 0 &&
+		!live.ListenersChanging && startupQUICFailed(live)
 }
 
 // DiscardPlannedRestart clears any staged planned restart. When the store is
@@ -125,20 +137,13 @@ func (c *ConfigApplyCoordinator) DiscardPlannedRestartWithContext(reqCtx admin.A
 			}
 		}
 		var liveVersion string
-		var degradedStagedBoot bool
+		var degradedBoot bool
 		if c.LiveSnapshot != nil {
 			live := c.LiveSnapshot()
-			liveVersion = live.EffectiveVersion
-			if liveVersion == "" {
-				liveVersion = c.Versions.Config(live.EffectiveConfig)
-			}
-			// The server publishes a declaration before its first serving
-			// generation. That publication has no handler generation.
-			degradedStagedBoot = live.Generation != 0 &&
-				live.PreviousPublication.ActivationID != 0 && live.PreviousPublication.Generation == 0 &&
-				!live.ListenersChanging && startupQUICFailed(live)
+			liveVersion = c.servingVersion(live)
+			degradedBoot = degradedStagedBoot(live)
 		}
-		restoredBytes, needsRestart, err := c.PlannedRestart.discardSafe(liveVersion, degradedStagedBoot)
+		restoredBytes, needsRestart, err := c.PlannedRestart.discardSafe(liveVersion, degradedBoot)
 		if release != nil {
 			release()
 		}

@@ -166,6 +166,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	// (cache, metrics, tracing/ACME/stream runtime, access-log sinks, egress)
 	// reads the same secret generation, and the handler factory receives the
 	// same effective config without re-resolving (R7-05).
+	startupRawSHA256 := cfg.SourceSHA256()
 	startupCand, err := config.NewCandidate(cfg)
 	if err != nil {
 		log.Error("failed to resolve secret references", "error", err)
@@ -759,7 +760,7 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		// TCP can be ready without QUIC. Do not treat that as adoption of
 		// a staged restart or remove the operator's rollback files.
 		srv.OnInitialGenerationReady = func() {
-			quicFailed, reconcileErr := coordinator.ReconcileStartupPlannedRestart()
+			quicFailed, reconcileErr := coordinator.ReconcileStartupPlannedRestart(startupRawSHA256)
 			if quicFailed {
 				log.Warn("QUIC startup incomplete; preserving planned-restart recovery files")
 			}
