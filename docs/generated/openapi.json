@@ -10298,6 +10298,9 @@
                       },
                       "transport": {
                         "type": "string"
+                      },
+                      "withdrawn": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -10419,6 +10422,9 @@
                     },
                     "transport": {
                       "type": "string"
+                    },
+                    "withdrawn": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -10557,6 +10563,9 @@
                         },
                         "transport": {
                           "type": "string"
+                        },
+                        "withdrawn": {
+                          "type": "boolean"
                         }
                       },
                       "required": [

@@ -290,7 +290,7 @@ families:
       status under both authorities. Native requests cannot propose a mapping.
       The native grpc_stream question separately exposes bounded logs-off live
       scope discovery, exact progress and terminal trailers, and holds prior
-      activation evidence separate after a reload. Cancellation and deadline
+      activation evidence separate from current withdrawal. Cancellation and deadline
       fixtures attribute only what the proxy context actually observed.
     evidence: ../internal/admin/ui/e2e/diagnose-grpc-real-server.spec.ts
   propose:
@@ -392,8 +392,10 @@ families:
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: partial
-    note: Logs-off L4 owner inventory, scoped TCP admission refusal versus dial
-      failure, UDP relay and sampled session lifecycle. Use independent origin
+    note: Logs-off L4 owner inventory, named-pool discovery and selection,
+      scoped TCP admission refusal versus dial failure, UDP relay and sampled
+      session lifecycle. Terminal refusals can be retained even when the
+      active sample store is full. Use independent origin
       and control traffic to verify recovery; no exact L4 correlation.
     evidence: ../internal/admin/ui/e2e/diagnose-long-lived-real-server.spec.ts
   propose: {level: unavailable, note: Edit stream rules with jul plan and jul apply.}

@@ -685,19 +685,19 @@ proxy_pass = "${lifecycleTarget}"
     expect(await reject.message).toBe("");
     expect(tcpOrigin.count()).toBe(previousOriginConnections + 1);
     await page.getByLabel("L4 transport").selectOption("tcp");
-    const installed = (await parity({ question: "stream", transport: "tcp" }, poolFlags.slice(0, 4)))
+    const installedPool = (await parity({ question: "stream", transport: "tcp" }, poolFlags.slice(0, 4)))
       .long_lived?.installed.find((scope) => scope.pool === poolScope.pool);
-    if (!installed?.route_id) throw new Error("named TCP pool not discovered");
+    if (!installedPool?.route_id) throw new Error("named TCP pool not discovered");
     await page.getByRole("button", { name: "Select edge:read", exact: true }).press("Enter");
     await expect(page.getByLabel("Native upstream pool")).toHaveValue(poolScope.pool);
-    const tcpFinding = await parity({ ...poolScope, listen: tcp, route_id: installed.route_id },
-      [...poolFlags, "--listen", tcp, "--route-id", installed.route_id]);
+    const tcpFinding = await parity({ ...poolScope, listen: tcp, route_id: installedPool.route_id },
+      [...poolFlags, "--listen", tcp, "--route-id", installedPool.route_id]);
     expect(tcpFinding.long_lived?.population).toContainEqual(expect.objectContaining({ outcome: "admission_refused", dispatched: false }));
     await expect(page.getByRole("region", { name: "Native stream evidence" })).toContainText("admission_refused");
     held.halfClose();
     await expect.poll(async () => (await read(poolScope)).long_lived?.installed[0]?.pool_state?.active).toBe(0);
-    expect((await parity({ ...poolScope, listen: tcp, route_id: installed.route_id },
-      [...poolFlags, "--listen", tcp, "--route-id", installed.route_id])).long_lived?.population).toContainEqual(expect.objectContaining({
+    expect((await parity({ ...poolScope, listen: tcp, route_id: installedPool.route_id },
+      [...poolFlags, "--listen", tcp, "--route-id", installedPool.route_id])).long_lived?.population).toContainEqual(expect.objectContaining({
       outcome: "peer_read_eof", reason: "client_to_backend", selection: "default", up: 4, down: 4,
     }));
     const recovered = tcpExchange(tcp, "after-cap");
