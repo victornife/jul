@@ -4,7 +4,6 @@
 package admin
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -401,6 +400,215 @@ func TestWAFVerificationRequiresUnambiguousDirectOrigin(t *testing.T) {
 	}
 }
 
+func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
+	const boot, promotion, rollback = "abcdef123456", "rl_abcdef123456_1", "rl_abcdef123456_2"
+	const route, sibling, baseline, candidate, assetSet = "affected", "sibling", "baseline-policy", "candidate-policy", "no-assets"
+	at := time.Now().UTC().Add(-time.Minute)
+	versions := versionid.Process()
+	fixtureConfig := func(blockStatus int) *config.Config {
+		cfg := newDiagnoseFixture().cfg
+		cfg.Servers[0].Locations[0].RouteID = ptr(route)
+		cfg.Servers[0].Locations[0].WAF = &config.WAFConfig{Enabled: true, Mode: "block", BlockStatus: blockStatus}
+		cfg.Servers[0].Locations[1].RouteID = ptr(sibling)
+		return cfg
+	}
+	original, promoted := fixtureConfig(403), fixtureConfig(406)
+	before, after := versions.Config(original), versions.Config(promoted)
+	listen := original.Servers[0].Listen
+	selector := wafVerificationRouteBinding(original, route, versions)
+	benignID := "wob_" + strings.Repeat("a", 32)
+	protectionID := "wob_" + strings.Repeat("b", 32)
+	siblingID := "wob_" + strings.Repeat("c", 32)
+
+	for _, tc := range []struct {
+		name, publication, policy, assets, code  string
+		recovery, fileOwned, missing, pending    bool
+		rejected, stale, wrongOperation          bool
+		wrongPrevious, wrongAuthority, duplicate bool
+		noPrior, presentAssets, noObservations   bool
+	}{
+		{name: "missing receipt", missing: true, publication: "receipt_unavailable"},
+		{name: "pending receipt", pending: true, publication: "receipt_pending"},
+		{name: "native rejection", rejected: true, publication: "not_published"},
+		{name: "matching fingerprint on an older receipt", stale: true, publication: "stale_receipt"},
+		{name: "rollback cannot promote", wrongOperation: true, publication: "promotion_receipt_required"},
+		{name: "different predecessor", wrongPrevious: true, publication: "reviewed_baseline_superseded"},
+		{name: "file activation cannot substitute for receipt", wrongAuthority: true, publication: "authority_mismatch"},
+		{name: "file owner cannot use a managed receipt", wrongAuthority: true, fileOwned: true, publication: "authority_mismatch"},
+		{name: "file owner must supply activation", fileOwned: true, missing: true, publication: "activation_required"},
+		{name: "file owner must restore from reviewed predecessor", fileOwned: true, wrongPrevious: true, publication: "stale_activation"},
+		{name: "duplicate override is not installed proof", duplicate: true, publication: "confirmed", policy: "uninstalled"},
+		{name: "terminal receipt alone", noObservations: true, publication: "confirmed", policy: "matched"},
+		{name: "promotion and exact live controls", publication: "confirmed", policy: "matched", code: "waf.live_verified"},
+		{name: "apply cannot prove rollback", recovery: true, wrongOperation: true, publication: "rollback_required"},
+		{name: "rollback missing exact promotion", recovery: true, missing: true, publication: "promotion_receipt_unavailable_or_stale"},
+		{name: "old candidate installation unavailable", recovery: true, noPrior: true, publication: "confirmed", policy: "matched"},
+		{name: "restored with no current external asset proof", recovery: true, presentAssets: true, publication: "confirmed", policy: "matched", assets: "missing"},
+		{name: "rollback and fresh restored controls", recovery: true, publication: "confirmed", policy: "matched", assets: "no_external_assets", code: "waf.recovery_verified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode := "managed"
+			if tc.fileOwned {
+				mode = "file_owned"
+			}
+			assetState := "none"
+			if tc.presentAssets {
+				assetState = "present"
+			}
+			cfg, installedVersion, installedPolicy := promoted, after, candidate
+			live := server.LiveSnapshot{Generation: 2, ActivationID: 2, PublishedAt: at.Add(20 * time.Second),
+				PreviousPublication: server.ServingPublication{ActivationID: 1, EffectiveVersion: before}}
+			if tc.recovery {
+				cfg, installedVersion, installedPolicy = original, before, baseline
+				live.Generation, live.ActivationID = 3, 3
+				live.PreviousPublication = server.ServingPublication{Generation: 2, ActivationID: 2, EffectiveVersion: after, At: at.Add(10 * time.Second)}
+				if !tc.noPrior {
+					live.PreviousPublication.WAF = &waf.InstalledVerification{Generation: 2, Routes: map[string]waf.VerificationRoute{
+						route: {Listen: listen, Scope: "override", Binding: selector,
+							Policy: waf.VerificationPolicy{Mode: "block", Policy: candidate, AssetState: assetState, AssetSet: assetSet}},
+					}}
+				}
+			}
+			if tc.wrongPrevious {
+				live.PreviousPublication.EffectiveVersion = "ev1:intermediate"
+			}
+			live.RawConfig, live.EffectiveConfig = cfg, cfg
+			live.ActivatedAt, live.EffectiveVersion = live.PublishedAt, installedVersion
+			review := adminapi.WAFVerificationReview{
+				Context: adminapi.WAFEvaluationContext{
+					Target: adminapi.DiagnosisTarget{BootID: boot, ServingVersion: before, Generation: 1},
+					Scope:  route, PolicyDigest: baseline, Before: &adminapi.WAFVerificationBefore{
+						Activation: 1, Authority: mode, RouteID: route, Listen: listen, RouteBinding: selector, RuleBinding: "original-rule",
+						Status: 403, RawVersion: before, AssetState: assetState, AssetSet: assetSet,
+					},
+				},
+				CandidateVersion: after, CandidateRaw: after, CandidatePolicy: candidate, CandidateAssetState: assetState, CandidateAssetSet: assetSet,
+				BenignControl: "reviewed-benign", ProtectionControl: "reviewed-protection", Evaluation: "verified",
+				EvaluatedAt: adminapi.Timestamp(at), ExpiresAt: adminapi.Timestamp(at.Add(adminapi.WAFReviewLifetime)),
+			}
+			review.Binding = review.Sign(versions)
+			req := adminapi.WAFVerificationRequest{
+				Review: &review, ApplyID: promotion, Recovery: tc.recovery, BenignObservation: benignID, ProtectionObservation: protectionID,
+				SiblingObservation: siblingID, SiblingRouteID: sibling, ExpectedBenignStatus: 200, ExpectedSiblingStatus: 200,
+			}
+			registry := NewManagedApplyRegistry(0, 0)
+			record := func(id string, operation ApplyOperation, activation uint64, version string, rejected bool) ManagedApplyRecord {
+				result := &server.ReloadResult{Outcome: server.ReloadAppliedLive, Published: true, Persisted: true,
+					ServingVersion: version, PublicationActivation: activation}
+				if rejected {
+					result.Outcome, result.Published = server.ReloadNotApplied, false
+				}
+				return ManagedApplyRecord{ID: id, Operation: operation, Result: ConfigApplyResult{
+					ApplyID: id, OK: !rejected, Mode: "hot", Persisted: !rejected, Reload: result,
+				}}
+			}
+			complete := func(rec ManagedApplyRecord) {
+				t.Helper()
+				if err := registry.Complete(rec); err != nil {
+					t.Fatal(err)
+				}
+			}
+			op := ApplyOperationConfigApply
+			if tc.wrongOperation && !tc.recovery {
+				op = ApplyOperationRollback
+			}
+			switch {
+			case tc.fileOwned:
+				if !tc.wrongAuthority {
+					req.ApplyID = ""
+					if !tc.missing {
+						req.Activation = live.ActivationID
+					}
+				}
+			case tc.recovery:
+				req.ApplyID, req.PromotionApplyID = rollback, promotion
+				if !tc.missing {
+					complete(record(promotion, ApplyOperationConfigApply, 2, after, false))
+				}
+				op = ApplyOperationRollback
+				if tc.wrongOperation {
+					op = ApplyOperationConfigApply
+				}
+				complete(record(rollback, op, 3, before, false))
+			case tc.pending:
+				if err := registry.BeginPending(ManagedApplyRecord{ID: promotion, Operation: op}); err != nil {
+					t.Fatal(err)
+				}
+			case !tc.missing:
+				activation := uint64(2)
+				if tc.stale {
+					activation = 1
+				}
+				complete(record(promotion, op, activation, after, tc.rejected))
+			}
+			if tc.wrongAuthority && !tc.fileOwned {
+				req.Activation = live.ActivationID
+			}
+			deps := newDiagnoseFixture().deps()
+			deps.BootID = func() string { return boot }
+			deps.LiveSnapshot = func() server.LiveSnapshot { return live }
+			deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: mode} }
+			deps.ManagedApplies, deps.EffectiveVersions, deps.WAFCompiled = registry, versions, true
+			deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy {
+				overrides := []WAFRouteOverride{{RouteID: route, Listen: listen, Enabled: true, Policy: &WAFPolicySummary{
+					Mode: "block", PolicyDigest: installedPolicy, AssetState: assetState, AssetSet: assetSet,
+				}}}
+				if tc.duplicate {
+					overrides = append(overrides, overrides[0])
+				}
+				return &WAFEffectivePolicy{Generation: live.Generation, Overrides: overrides, Global: &WAFPolicySummary{Mode: "block", PolicyDigest: "sibling-policy"}}
+			}
+			reads := 0
+			if !tc.noObservations {
+				deps.WAFVerification = func(id string, _ time.Time) (waf.VerificationExchange, string) {
+					reads++
+					ev := waf.VerificationExchange{
+						ID: id, Time: live.PublishedAt.Add(time.Second), Generation: live.Generation, RouteID: route,
+						Listen: listen, Scope: "override", PolicyDigest: installedPolicy, Mode: "block", Enforcement: "enforced",
+						Outcome: waf.OutcomeClean, Status: 200, OriginStatus: 200, EnteredHandler: true, UpstreamResponse: true,
+						ResponderBinding: wafVerificationOrigin(cfg, route, versions), ControlBinding: review.BenignControl,
+					}
+					switch id {
+					case siblingID:
+						ev.RouteID, ev.Scope, ev.PolicyDigest = sibling, "global", "sibling-policy"
+						ev.ResponderBinding = wafVerificationOrigin(cfg, sibling, versions)
+					case protectionID:
+						ev.ControlBinding = review.ProtectionControl
+					}
+					if id == protectionID || (id == benignID && tc.recovery) {
+						ev.Outcome, ev.Decision, ev.Status = waf.OutcomeInterruptedRequest, "policy_interruption", 403
+						ev.EnteredHandler, ev.UpstreamResponse, ev.OriginStatus, ev.ResponderBinding = false, false, 0, ""
+						ev.RuleBinding = "original-rule"
+					}
+					return ev, "observed"
+				}
+			}
+			s := newTestServer(t, config.AdminConfig{}, deps)
+			raw, err := json.Marshal(adminapi.DiagnoseRequest{Question: "waf_verify", WAFVerification: &req})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, d, got := diagnoseRequest(t, s, string(raw), t.Context())
+			v := d.WAFVerification
+			code := tc.code
+			if code == "" {
+				code = "waf.verification_incomplete"
+			}
+			if d.Code != code || v == nil || v.Publication != tc.publication ||
+				(tc.policy != "" && v.Policy != tc.policy) || (tc.assets != "" && v.Assets != tc.assets) {
+				t.Fatal(got)
+			}
+			wantReads := 0
+			if tc.code != "" || tc.presentAssets {
+				wantReads = 3
+			}
+			if reads != wantReads || (tc.code != "" && (v.Benign != "confirmed" || v.Protection != "confirmed" || v.Sibling != "confirmed")) {
+				t.Fatalf("incorrect control attribution, reads %d: %s", reads, got)
+			}
+		})
+	}
+}
+
 func TestWAFVerificationRejectsPublicationDuringObservation(t *testing.T) {
 	fixture := newDiagnoseFixture()
 	route := "affected"
@@ -434,16 +642,18 @@ func TestWAFVerificationRejectsPublicationDuringObservation(t *testing.T) {
 	review.Binding = review.Sign(versions)
 	deps := fixture.deps()
 	deps.LiveSnapshot = func() server.LiveSnapshot { return live }
-	deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: "file_owned"} }
+	mode := "file_owned"
+	deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: mode} }
 	deps.EffectiveVersions = versions
 	deps.WAFCompiled = true
 	deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy {
 		return &WAFEffectivePolicy{Generation: 2, Global: &WAFPolicySummary{Mode: "block", PolicyDigest: policy, ExternalDigest: external, AssetState: "present", AssetSet: "set"}}
 	}
 	reads := 0
+	changeDuringRead := func() { live.ActivationID++ }
 	deps.WAFVerification = func(id string, _ time.Time) (waf.VerificationExchange, string) {
 		reads++
-		live.ActivationID++
+		changeDuringRead()
 		return waf.VerificationExchange{
 			ID: id, Time: publication.Add(time.Second), Generation: 2, RouteID: route, Scope: "global",
 			Listen: cfg.Servers[0].Listen, PolicyDigest: policy, ExternalDigest: external, Mode: "block",
@@ -454,23 +664,51 @@ func TestWAFVerificationRejectsPublicationDuringObservation(t *testing.T) {
 	input := adminapi.DiagnoseRequest{Question: "waf_verify", WAFVerification: &adminapi.WAFVerificationRequest{
 		Review: &review, Activation: 2, BenignObservation: "wob_" + strings.Repeat("a", 32), ExpectedBenignStatus: 200,
 	}}
-	run := func() adminapi.Diagnosis {
+	run := func(server *Server) adminapi.Diagnosis {
 		raw, err := json.Marshal(input)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, d, _ := diagnoseRequest(t, s, string(raw), context.Background())
+		_, d, _ := diagnoseRequest(t, server, string(raw), t.Context())
 		return d
 	}
-	changed := run()
+	changed := run(s)
 	if changed.Code != adminapi.DiagnosisStaleGeneration || changed.WAFVerification != nil || reads != 1 {
 		t.Fatalf("publication did not fence disclosure: %+v, reads %d", changed, reads)
+	}
+	live.ActivationID = 2
+	changeDuringRead = func() { mode = "managed" }
+	changed = run(s)
+	if changed.Code != adminapi.DiagnosisStaleGeneration || changed.WAFVerification != nil || reads != 2 {
+		t.Fatalf("authority changed during evidence disclosure: %+v, reads %d", changed, reads)
+	}
+	changed = run(s)
+	if changed.WAFVerification == nil || changed.WAFVerification.Publication != "authority_changed" || reads != 2 {
+		t.Fatalf("file-owned review offered under managed authority: %+v, reads %d", changed, reads)
+	}
+	mode = "file_owned"
+	review.ProtectionControl = ""
+	if d := run(s); d.WAFVerification == nil || d.WAFVerification.Evaluation != "invalid_review" || reads != 2 {
+		t.Fatalf("tampered review accessed observations: %+v, reads %d", d, reads)
+	}
+	review.Binding = review.Sign(versions)
+	if d := run(s); d.WAFVerification == nil || d.WAFVerification.Evaluation != "control_binding_unavailable" || reads != 2 {
+		t.Fatalf("signed review with missing control accessed observations: %+v, reads %d", d, reads)
 	}
 	review.ExpiresAt = adminapi.Timestamp(at)
 	review.EvaluatedAt = adminapi.Timestamp(at.Add(-adminapi.WAFReviewLifetime))
 	review.Binding = review.Sign(versions)
-	stale := run()
-	if stale.WAFVerification == nil || stale.WAFVerification.Evaluation != "stale_review" || reads != 1 {
+	stale := run(s)
+	if stale.WAFVerification == nil || stale.WAFVerification.Evaluation != "stale_review" || reads != 2 {
 		t.Fatalf("stale review accessed observations: %+v, reads %d", stale, reads)
+	}
+	input.WAFVerification.Review = nil
+	if d := run(s); d.WAFVerification == nil || d.WAFVerification.Evaluation != "unavailable" || reads != 2 {
+		t.Fatalf("missing review accessed observations: %+v, reads %d", d, reads)
+	}
+	deps.WAFCompiled = false
+	if d := run(newTestServer(t, config.AdminConfig{}, deps)); d.Code != adminapi.DiagnosisWAFUnavailable ||
+		d.WAFVerification != nil || reads != 2 {
+		t.Fatalf("uncompiled WAF exposed verification evidence: %+v, reads %d", d, reads)
 	}
 }

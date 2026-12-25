@@ -52,6 +52,25 @@ func TestWAFVerificationPublicationRequiresNativeRouteProtection(t *testing.T) {
 	if reassigned.Binding == before.Binding || reassigned.Policy.Policy != before.Policy.Policy {
 		t.Fatalf("did not distinguish reassigned selector under the same policy: %+v", reassigned)
 	}
+	t.Run("only a unique enabled override proves its installed policy", func(t *testing.T) {
+		loc.WAF = &config.WAFConfig{Enabled: true, Mode: "block"}
+		cfg.Servers[0].Locations[0] = loc
+		overrides := makeFactory(true)
+		installed := overrides.wafVerificationPublication(generation, cfg)
+		if installed == nil || installed.Routes[id].Scope != "override" || installed.Routes[id].Policy.Policy != summary.PolicyDigest {
+			t.Fatalf("override lost its own installed identity: %+v", installed)
+		}
+		p := overrides.liveWAF
+		p.Overrides[0].Enabled = false
+		if got := overrides.wafVerificationPublication(generation, cfg); got == nil || len(got.Routes) != 0 {
+			t.Fatalf("disabled override appeared installed: %+v", got)
+		}
+		p.Overrides[0].Enabled = true
+		p.Overrides = append(p.Overrides, p.Overrides[0])
+		if got := overrides.wafVerificationPublication(generation, cfg); got != nil {
+			t.Fatalf("ambiguous installed override bound exact recovery: %+v", got)
+		}
+	})
 }
 
 func TestWAFReportClassifiesRoutes(t *testing.T) {

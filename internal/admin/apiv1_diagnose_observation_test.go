@@ -20,7 +20,9 @@ import (
 	"jul/internal/middleware"
 	"jul/internal/observability"
 	"jul/internal/rbac"
+	"jul/internal/server"
 	"jul/internal/upstream"
+	"jul/internal/versionid"
 	"jul/internal/waf"
 )
 
@@ -491,10 +493,12 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                                    string
 		disabled, unclassified, expired, future, stalePolicy, noEvent, nonMatch bool
-		denied, incomplete                                                      bool
+		denied, incomplete, noDenialProof, publishing                           bool
 		want                                                                    int
 	}{
 		{name: "scoped", want: http.StatusOK},
+		{name: "context without original interruption identity", noDenialProof: true, want: http.StatusOK},
+		{name: "publication cannot be pinned", publishing: true, want: http.StatusConflict},
 		{name: "capability absent", disabled: true, want: http.StatusNotImplemented},
 		{name: "missing write permission", denied: true, want: http.StatusForbidden},
 		{name: "incomplete target", incomplete: true, want: http.StatusBadRequest},
@@ -506,8 +510,23 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 		{name: "not a rule match", nonMatch: true, want: http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			deps := newDiagnoseFixture().deps()
+			f := newDiagnoseFixture()
+			route := "affected"
+			f.cfg.Servers[0].Locations[0].RouteID = &route
+			listen := f.cfg.Servers[0].Listen
+			deps := f.deps()
 			deps.WAFCompiled = !tc.disabled
+			deps.EffectiveVersions = versionid.Process()
+			snapshot := deps.LiveSnapshot()
+			snapshot.ActivationID, snapshot.PublishedAt = 4, f.activated
+			deps.LiveSnapshot = func() server.LiveSnapshot { return snapshot }
+			deps.Authority = func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: "managed"} }
+			deps.TryPinServingPublication = func() func() {
+				if tc.publishing {
+					return nil
+				}
+				return func() {}
+			}
 			at := time.Now().Add(-time.Second)
 			if tc.expired {
 				at = at.Add(-proposalEvidenceLifetime)
@@ -529,9 +548,14 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 				if tc.nonMatch {
 					outcome = waf.OutcomeInspectionRefused
 				}
+				rule := "original-interruption"
+				if tc.noDenialProof {
+					rule = ""
+				}
 				return waf.InvestigationSnapshot{Enabled: true, Scanned: 1, Events: []waf.TransactionEvent{{
 					EventID: id, Time: at, Generation: 1, Mode: "block",
-					Outcome: outcome, PolicyDigest: digest, Route: waf.RouteAttribution{Scope: "global"},
+					Outcome: outcome, PolicyDigest: digest, Route: waf.RouteAttribution{Scope: "global", RouteID: route, Listen: listen},
+					Enforcement: "enforced", Decision: "policy_interruption", RuleBinding: rule, WouldInterrupt: true, ClientStatus: 403,
 				}}}
 			}
 			deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy {
@@ -539,7 +563,9 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 				if tc.stalePolicy {
 					current = strings.ReplaceAll(digest, "2", "3")
 				}
-				return &WAFEffectivePolicy{Generation: 1, Global: &WAFPolicySummary{PolicyDigest: current}}
+				return &WAFEffectivePolicy{Generation: 1, Global: &WAFPolicySummary{
+					Mode: "block", PolicyDigest: current, AssetState: "present", AssetSet: "deployment-assets",
+				}}
 			}
 			s := newTestServer(t, config.AdminConfig{}, deps)
 			target := s.diagnosisTarget(s.liveSnapshot())
@@ -571,6 +597,15 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 					got.EventID != id || got.Target != target || got.PolicyDigest != digest ||
 					got.ExpiresAt != adminapi.Timestamp(at.Add(proposalEvidenceLifetime)) || got.Binding == "" {
 					t.Fatalf("unexpected retained context: %+v, %v", got, err)
+				}
+				if tc.noDenialProof {
+					if got.Before != nil || got.BeforeBinding != "" {
+						t.Fatal("signed an unverifiable before-state")
+					}
+				} else if got.Before == nil || got.BeforeBinding == "" || got.Before.Activation != snapshot.ActivationID ||
+					got.Before.RouteID != route || got.Before.Listen != listen || got.Before.AssetSet != "deployment-assets" ||
+					got.Before.RuleBinding != "original-interruption" || got.Before.Status != 403 || got.Before.Authority != "managed" {
+					t.Fatalf("native policy before-state was not preserved: %+v", got.Before)
 				}
 			}
 		})
