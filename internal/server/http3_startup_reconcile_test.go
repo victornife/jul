@@ -105,6 +105,10 @@ func TestHTTP3StartupSocketLossPreservesPlannedRestart(t *testing.T) {
 	if err := store.PromoteToStaged(staged); err != nil {
 		t.Fatal(err)
 	}
+	loaded, err := config.NewTOMLSource(path).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 	markerPath, backupPath := path+".pending-restart.json", path+".pending-restart.bak"
 	marker := read(markerPath)
 
@@ -133,7 +137,7 @@ func TestHTTP3StartupSocketLossPreservesPlannedRestart(t *testing.T) {
 		for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
 			got := state()
 			if got.Failure == server.HTTP3AcceptLoopFailed && !got.Active && got.AltSvcMode == "clear" {
-				_, err := coordinator.ReconcileStartupPlannedRestart()
+				_, err := coordinator.ReconcileStartupPlannedRestart(loaded.SourceSHA256())
 				ready <- err
 				return
 			}
