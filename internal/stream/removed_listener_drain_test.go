@@ -56,11 +56,19 @@ func TestNativeTCPShutdownClosesBothSidesOfBlockedRelay(t *testing.T) {
 	local.udpMu.Unlock()
 	_ = client.SetWriteBuffer(4096)
 	_ = peer.SetReadBuffer(4096)
-	const size = 2 << 20
+	// Some loopback stacks accept significantly more than the requested
+	// socket buffer sizes. Bound the write without allocating a 64 MiB body.
+	const size = 64 << 20
 	writer := make(chan error, 1)
 	go func() {
-		_, err := client.Write(bytes.Repeat([]byte("w"), size))
-		writer <- err
+		chunk := bytes.Repeat([]byte("w"), 32<<10)
+		for written := 0; written < size; written += len(chunk) {
+			if _, err := client.Write(chunk); err != nil {
+				writer <- err
+				return
+			}
+		}
+		writer <- nil
 	}()
 	awaitStreamRecord(t, s, scope, func(r streamevidence.Record) bool { return r.Up > 0 && r.Up < size })
 	select {

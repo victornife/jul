@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,12 +41,16 @@ func TestNativeGRPCDispatchResourceFailureAndRetirement(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://example.test/example/Stream", nil)
 	req = req.WithContext(streamevidence.WithSource(req.Context(), streamevidence.Source{Store: store, Activation: 1, Generation: 1}))
 	pool := grpcAttributionPool(t, time.Minute)
+	exhausted := syscall.EMFILE
+	if runtime.GOOS == "windows" {
+		exhausted = syscall.Errno(10024) // WSAEMFILE
+	}
 	tr := &grpcBalancingTransport{pool: pool, base: grpcRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.EMFILE}
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: exhausted}
 	})}
 	w := httptest.NewRecorder()
 	observed, finish := observeNativeGRPC("echo", "pool", "http")(w, req)
-	if _, err := tr.RoundTrip(observed); !errors.Is(err, syscall.EMFILE) {
+	if _, err := tr.RoundTrip(observed); !errors.Is(err, exhausted) {
 		t.Fatalf("unexpected dispatch result: %v", err)
 	}
 	finish(nil)
