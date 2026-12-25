@@ -4,6 +4,7 @@
 package admin
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -77,7 +78,38 @@ func TestDiagnoseHTTP3ListenerSelectionAndFences(t *testing.T) {
 			Principal: "status", Permissions: []rbac.Permission{rbac.StatusRead},
 		})
 		_, d, raw := diagnoseRequest(t, s, `{"question":"http3","target":{"boot_id":"old"}}`, statusOnly)
-		if d.Code != adminapi.DiagnosisPermissionDenied || d.HTTP3 != nil || d.Provenance.EvidenceReads != 0 {
+		if d.Code != adminapi.DiagnosisPermissionDenied || d.HTTP3 != nil || d.Provenance.EvidenceReads != 0 ||
+			d.Target != (adminapi.DiagnosisTarget{}) {
+			t.Fatal(raw)
+		}
+	})
+	t.Run("a bounded inventory does not prevent selecting a known listener", func(t *testing.T) {
+		for i := 0; i < maxHTTP3Listeners; i++ {
+			addr := fmt.Sprintf("127.0.0.1:%d", 15000+i)
+			live.Listeners[addr] = server.BoundListenerInfo{}
+			defer delete(live.Listeners, addr)
+		}
+		_, d, raw := diagnoseRequest(t, s, `{"question":"http3"}`, t.Context())
+		if d.HTTP3 == nil || !d.HTTP3.MoreListeners || len(d.HTTP3.Listeners) != maxHTTP3Listeners ||
+			slices.Contains(d.HTTP3.Listeners, second) {
+			t.Fatal(raw)
+		}
+		_, d, raw = diagnoseRequest(t, s, `{"question":"http3","listen":"`+second+`"}`, t.Context())
+		if d.HTTP3 == nil || d.HTTP3.Listener == nil || d.HTTP3.Listener.Listen != second {
+			t.Fatal(raw)
+		}
+	})
+	t.Run("mismatched and unbound targets do not expose listener detail", func(t *testing.T) {
+		_, d, raw := diagnoseRequest(t, s, `{"question":"http3","target":{"boot_id":"old"}}`, t.Context())
+		if d.Code != adminapi.DiagnosisTargetMismatch || d.HTTP3 != nil || d.Provenance.EvidenceReads != 0 {
+			t.Fatal(raw)
+		}
+		_, d, raw = diagnoseRequest(t, s, `{"question":"http3","listen":"127.0.0.1:19001"}`, t.Context())
+		if d.Code != adminapi.DiagnosisObservationUnavailable || d.HTTP3 == nil || d.HTTP3.Listener != nil {
+			t.Fatal(raw)
+		}
+		_, d, raw = diagnoseRequest(t, s, `{"question":"http3","host":"two.test.example","listen":"127.0.0.1:19001"}`, t.Context())
+		if d.Code != adminapi.DiagnosisObservationUnavailable || d.HTTP3 == nil || d.HTTP3.Listener != nil {
 			t.Fatal(raw)
 		}
 	})
@@ -96,4 +128,31 @@ func TestDiagnoseHTTP3ListenerSelectionAndFences(t *testing.T) {
 			t.Fatal(raw)
 		}
 	})
+}
+
+func TestHTTP3QuietEvidenceCannotVerifyANewConnection(t *testing.T) {
+	active := server.ListenerHTTP3State{Configured: true, Active: true}
+	finding := adminapi.DiagnosisHTTP3Listener{TLS: true, HTTP3Observation: "fresh_connection_unverified"}
+	if code, _ := classifyHTTP3(&finding, true, active, nil, nil); code != adminapi.DiagnosisHTTP3Quiet {
+		t.Fatalf("a reused connection verified current acceptance: %s", code)
+	}
+	finding.HTTP3Observation = "quiet"
+	tls := &adminapi.DiagnosisTLS{ClientAuth: &adminapi.DiagnosisClientAuth{
+		Observations: []adminapi.DiagnosisClientAuthObservation{{Transport: "tcp", Outcome: "client_revoked"}},
+	}}
+	if code, _ := classifyHTTP3(&finding, true, active, nil, tls); code != adminapi.DiagnosisHTTP3Quiet {
+		t.Fatalf("a TCP refusal was attributed to QUIC: %s", code)
+	}
+	tls.ClientAuth.Observations[0].Transport = "quic"
+	if code, _ := classifyHTTP3(&finding, true, active, nil, tls); code != adminapi.DiagnosisHTTP3TLSRefused {
+		t.Fatalf("an attributable QUIC refusal was lost: %s", code)
+	}
+	active.Active = false
+	if code, _ := classifyHTTP3(&finding, true, active, nil, tls); code != adminapi.DiagnosisHTTP3NotActive {
+		t.Fatalf("older TLS evidence replaced the inactive listener state: %s", code)
+	}
+	active.Configured = false
+	if code, _ := classifyHTTP3(&finding, true, active, nil, tls); code != adminapi.DiagnosisHTTP3Disabled {
+		t.Fatalf("older TLS evidence replaced the disabled listener state: %s", code)
+	}
 }
