@@ -974,6 +974,9 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		gen.wafGlobalAssets = globalFW.ExternalAssets()
 	}
 	gen.wafPolicy = wafReport.finish(time.Now())
+	if waf.Compiled {
+		gen.wafPolicy.IndexRouteIDs(c)
+	}
 	gen.wafActiveCounts = wafReport.activeCounts
 	// Route-aware minimum budget (ADR 0032 §7): every inspected route's
 	// single worst-case request must fit the aggregate budget. Checked here so

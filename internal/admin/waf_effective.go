@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+
+	"jul/internal/config"
 )
 
 // WAFEffectivePolicy is the WAF policy the serving handler generation
@@ -51,6 +53,40 @@ type WAFEffectivePolicy struct {
 	// RouteProtection maps canonical route identity -> protection mode
 	// ("block", "detect", "unprotected") for per-route transition classification.
 	RouteProtection map[string]string `json:"-"`
+
+	routeIDs    map[string][2]int
+	overrideIDs map[string]*WAFRouteOverride
+}
+
+// IndexRouteIDs prepares exact lookups before publishing this immutable report.
+// A duplicate ID is not usable as evidence.
+func (p *WAFEffectivePolicy) IndexRouteIDs(cfg *config.Config) {
+	p.routeIDs = make(map[string][2]int)
+	for i := range cfg.Servers {
+		for j, loc := range cfg.Servers[i].Locations {
+			if loc.RouteID == nil || *loc.RouteID == "" {
+				continue
+			}
+			id := *loc.RouteID
+			if _, duplicate := p.routeIDs[id]; duplicate {
+				p.routeIDs[id] = [2]int{-1, -1}
+			} else {
+				p.routeIDs[id] = [2]int{i, j}
+			}
+		}
+	}
+	p.overrideIDs = make(map[string]*WAFRouteOverride, len(p.Overrides))
+	for i := range p.Overrides {
+		ov := &p.Overrides[i]
+		if ov.RouteID == "" {
+			continue
+		}
+		if _, duplicate := p.overrideIDs[ov.RouteID]; duplicate {
+			p.overrideIDs[ov.RouteID] = nil
+		} else {
+			p.overrideIDs[ov.RouteID] = ov
+		}
+	}
 }
 
 // WAFEvaluationSummaryView is the status-safe projection of the latest WAF

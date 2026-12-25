@@ -29,7 +29,7 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	if credentialRequired {
 		mayRead = func() bool {
 			return authorized() && callerHas(r, rbac.StatusRead) && callerHas(r, rbac.ObservabilityRead) &&
-				currentObservationCredential(r, auth)
+				currentObservationCredential(r, auth, rbac.StatusRead, rbac.ObservabilityRead)
 		}
 	}
 	var live server.LiveSnapshot

@@ -652,8 +652,9 @@ Diagnose distinguishes policy decisions from parse, size and inspection
 guards and records the engine mode at the transaction's native phase
 boundaries, not just the declared policy mode. Review requires a uniquely
 attributed direct request-rule denial or a bound embedded CRS inbound
-anomaly-score decision. A CRS binding includes the ordered native match path
-and final score under the exact policy, not just the shared blocking rule.
+anomaly-score decision. A CRS binding includes the ordered native match path,
+matched field keys (not values), and final score under the exact policy, not
+just the shared blocking rule. Field keys are not disclosed by the binding.
 Ambiguous matches, other aggregate decisions, and missing native evidence
 cannot prove exact verification.
 

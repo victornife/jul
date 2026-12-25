@@ -7,14 +7,18 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/adminoidc/oidctest"
 	"jul/internal/config"
 	"jul/internal/diagnose"
 	"jul/internal/middleware"
@@ -258,6 +262,8 @@ func TestDiagnoseWAFOverrideNeedsUniquePolicyBinding(t *testing.T) {
 		Path: route.PathPattern, ServerNames: route.ServerNames, Enabled: true, Policy: &WAFPolicySummary{PolicyDigest: digest}}
 	otherHost := match
 	otherHost.ServerNames = []string{"other.test"}
+	unrelated := otherHost
+	unrelated.RouteID = "unrelated"
 	oversizedHost := match
 	oversizedHost.ServerNames = []string{strings.Repeat("a", 129)}
 	disabled := match
@@ -268,17 +274,17 @@ func TestDiagnoseWAFOverrideNeedsUniquePolicyBinding(t *testing.T) {
 		scanned    int
 		truncated  bool
 	}{
-		{"exact", adminapi.DiagnosisWAFEventObserved, []WAFRouteOverride{otherHost, match}, 1, false},
+		{"exact", adminapi.DiagnosisWAFEventObserved, []WAFRouteOverride{unrelated, match}, 1, false},
 		{"different host", adminapi.DiagnosisObservationUnavailable, []WAFRouteOverride{otherHost}, 1, false},
 		{"oversized host", adminapi.DiagnosisObservationUnavailable, []WAFRouteOverride{oversizedHost}, 1, false},
 		{"ambiguous publication", adminapi.DiagnosisObservationUnavailable, []WAFRouteOverride{match, match}, 1, false},
 		{"disabled now", adminapi.DiagnosisStaleGeneration, []WAFRouteOverride{disabled}, 1, false},
 		{"truncated coordinates", adminapi.DiagnosisLimitReached, []WAFRouteOverride{match}, 1, true},
-		{"full ring and maximum override count", adminapi.DiagnosisWAFEventObserved, append(make([]WAFRouteOverride, maxDiagnosisWAFOverrides-1), match), waf.MaxInvestigationEvents, false},
-		{"override count beyond bound", adminapi.DiagnosisLimitReached, make([]WAFRouteOverride, 65), 1, false},
+		{"full ring and large override inventory", adminapi.DiagnosisWAFEventObserved, append(make([]WAFRouteOverride, 65), match), waf.MaxInvestigationEvents, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			deps := newDiagnoseFixture().deps()
+			f := newDiagnoseFixture()
+			deps := f.deps()
 			deps.WAFCompiled = true
 			coordinates := route
 			coordinates.IdentityTruncated = tc.truncated
@@ -288,17 +294,17 @@ func TestDiagnoseWAFOverrideNeedsUniquePolicyBinding(t *testing.T) {
 					PolicyDigest: digest, Route: coordinates, ClientStatus: 503,
 				}}}
 			}
-			deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy {
-				return &WAFEffectivePolicy{Generation: 1, Overrides: tc.overrides}
-			}
+			installed := &WAFEffectivePolicy{Generation: 1, Overrides: tc.overrides}
+			installed.IndexRouteIDs(f.cfg)
+			deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy { return installed }
 			status, d, raw := diagnoseRequest(t, newTestServer(t, config.AdminConfig{}, deps), body, context.Background())
 			if status != http.StatusOK || d.Code != tc.want {
 				t.Fatalf("unexpected finding: %d %s", status, raw)
 			}
 			if tc.want == adminapi.DiagnosisWAFEventObserved {
 				if len(d.Evidence) != 1 || d.Evidence[0].WAF == nil || d.Evidence[0].WAF.Outcome != waf.OutcomeInspectionRefused ||
-					d.Provenance.RecordsRead != tc.scanned+len(tc.overrides) ||
-					d.Provenance.BytesRead != tc.scanned*diagnosisWAFSlotBytes+waf.MaxEventBytes+len(tc.overrides)*diagnosisWAFOverrideBytes {
+					d.Provenance.RecordsRead != tc.scanned+1 ||
+					d.Provenance.BytesRead != tc.scanned*diagnosisWAFSlotBytes+waf.MaxEventBytes+diagnosisWAFOverrideBytes {
 					t.Fatalf("missing refusal evidence: %s", raw)
 				}
 			} else if d.Conclusion != adminapi.ConclusionUnknown {
@@ -493,10 +499,11 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                                    string
 		disabled, unclassified, expired, future, stalePolicy, noEvent, nonMatch bool
-		denied, incomplete, noDenialProof, publishing                           bool
+		denied, incomplete, noDenialProof, publishing, largeOverrideInventory   bool
 		want                                                                    int
 	}{
 		{name: "scoped", want: http.StatusOK},
+		{name: "exact override with 65 unrelated overrides", largeOverrideInventory: true, want: http.StatusOK},
 		{name: "context without original interruption identity", noDenialProof: true, want: http.StatusOK},
 		{name: "publication cannot be pinned", publishing: true, want: http.StatusConflict},
 		{name: "capability absent", disabled: true, want: http.StatusNotImplemented},
@@ -514,6 +521,15 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 			route := "affected"
 			f.cfg.Servers[0].Locations[0].RouteID = &route
 			listen := f.cfg.Servers[0].Listen
+			attribution := waf.RouteAttribution{Scope: "global", RouteID: route, Listen: listen}
+			wantScope := "global"
+			if tc.largeOverrideInventory {
+				loc := &f.cfg.Servers[0].Locations[0]
+				loc.WAF = &config.WAFConfig{Enabled: true, Mode: "block"}
+				attribution.Scope, attribution.MatchType, attribution.PathPattern = "override", loc.Match.Type, loc.Match.Path
+				attribution.ServerNames = f.cfg.Servers[0].ServerNames
+				wantScope = route
+			}
 			deps := f.deps()
 			deps.WAFCompiled = !tc.disabled
 			deps.EffectiveVersions = versionid.Process()
@@ -554,19 +570,26 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 				}
 				return waf.InvestigationSnapshot{Enabled: true, Scanned: 1, Events: []waf.TransactionEvent{{
 					EventID: id, Time: at, Generation: 1, Mode: "block",
-					Outcome: outcome, PolicyDigest: digest, Route: waf.RouteAttribution{Scope: "global", RouteID: route, Listen: listen},
+					Outcome: outcome, PolicyDigest: digest, Route: attribution,
 					Enforcement: "enforced", Decision: "policy_interruption", RuleBinding: rule, WouldInterrupt: true, ClientStatus: 403,
 				}}}
 			}
-			deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy {
-				current := digest
-				if tc.stalePolicy {
-					current = strings.ReplaceAll(digest, "2", "3")
-				}
-				return &WAFEffectivePolicy{Generation: 1, Global: &WAFPolicySummary{
-					Mode: "block", PolicyDigest: current, AssetState: "present", AssetSet: "deployment-assets",
-				}}
+			current := digest
+			if tc.stalePolicy {
+				current = strings.ReplaceAll(digest, "2", "3")
 			}
+			policy := &WAFPolicySummary{Mode: "block", PolicyDigest: current, AssetState: "present", AssetSet: "deployment-assets"}
+			installed := &WAFEffectivePolicy{Generation: 1, Global: policy}
+			if tc.largeOverrideInventory {
+				for i := range 65 {
+					installed.Overrides = append(installed.Overrides, WAFRouteOverride{RouteID: "unrelated-" + strconv.Itoa(i)})
+				}
+				installed.Overrides = append(installed.Overrides, WAFRouteOverride{RouteID: route, Listen: listen, MatchType: attribution.MatchType,
+					Path: attribution.PathPattern, ServerNames: attribution.ServerNames, Enabled: true, Policy: policy})
+				installed.Global = nil
+			}
+			installed.IndexRouteIDs(f.cfg)
+			deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy { return installed }
 			s := newTestServer(t, config.AdminConfig{}, deps)
 			target := s.diagnosisTarget(s.liveSnapshot())
 			if tc.incomplete {
@@ -593,7 +616,7 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 			if tc.want == http.StatusOK {
 				var got adminapi.WAFEvaluationContext
 				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil ||
-					got.Schema != adminapi.WAFEvaluationContextSchema || got.Scope != "global" ||
+					got.Schema != adminapi.WAFEvaluationContextSchema || got.Scope != wantScope ||
 					got.EventID != id || got.Target != target || got.PolicyDigest != digest ||
 					got.ExpiresAt != adminapi.Timestamp(at.Add(proposalEvidenceLifetime)) || got.Binding == "" {
 					t.Fatalf("unexpected retained context: %+v, %v", got, err)
@@ -609,6 +632,136 @@ func TestWAFEvaluationContextRequiresCurrentBenignClassification(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func wafEvaluationCredentialFixture() (Deps, adminapi.WAFEvaluationContextRequest) {
+	f := newDiagnoseFixture()
+	deps := f.deps()
+	live := deps.LiveSnapshot()
+	digest := versionid.Process().Digest("test-policy", nil)
+	event := waf.TransactionEvent{
+		EventID: "wev_0123456789abcdef0123456789abcdef", Time: time.Now(), Generation: live.Generation,
+		Mode: "block", PolicyDigest: digest, Outcome: waf.OutcomeInterruptedRequest,
+		Route: waf.RouteAttribution{Scope: "global"},
+	}
+	deps.WAFCompiled, deps.EffectiveVersions = true, versionid.Process()
+	deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy {
+		return &WAFEffectivePolicy{Generation: live.Generation, Global: &WAFPolicySummary{PolicyDigest: digest}}
+	}
+	deps.WAFInvestigation = func(waf.InvestigationFilter) waf.InvestigationSnapshot {
+		return waf.InvestigationSnapshot{Enabled: true, Scanned: 1, Events: []waf.TransactionEvent{event}}
+	}
+	return deps, adminapi.WAFEvaluationContextRequest{
+		EventID: event.EventID, PolicyDigest: digest, OperatorBenign: true,
+		Target: adminapi.DiagnosisTarget{Kind: "serving", BootID: deps.BootID(), Generation: live.Generation, ServingVersion: live.EffectiveVersion},
+	}
+}
+
+func TestWAFEvaluationContextCredentialExpiryDuringDisclosure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.AdminConfig{Enabled: true, RBAC: config.AdminRBACConfig{Enabled: true}}
+		token := strings.Repeat("a", 32)
+		policy, err := rbac.Build(true, "", nil, []rbac.PrincipalDef{
+			{Name: "operator", Role: "admin", Token: token, ExpiresAt: time.Now().Add(time.Millisecond)},
+			{Name: "another-admin", Role: "admin", Token: strings.Repeat("b", 32)},
+		}, "", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps, payload := wafEvaluationCredentialFixture()
+		pinned, expired := false, false
+		snapshot := deps.LiveSnapshot
+		readsAfterPin := 0
+		deps.LiveSnapshot = func() server.LiveSnapshot {
+			if pinned {
+				readsAfterPin++
+				if readsAfterPin == 2 {
+					time.Sleep(2 * time.Millisecond)
+					expired = true
+				}
+			}
+			return snapshot()
+		}
+		deps.TryPinServingPublication = func() func() {
+			pinned = true
+			return func() {}
+		}
+		s := newTestServer(t, cfg, deps)
+		s.UpdateAuth(cfg, policy)
+		rec := postV1JSON(t, s, "/api/v1/diagnose/waf-evaluation-context", token, "", payload)
+		if !expired || rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), `"binding"`) {
+			t.Fatalf("expired credential reached signed context: expired=%t, %d %s", expired, rec.Code, rec.Body)
+		}
+	})
+}
+
+func TestWAFEvaluationContextOIDCLogoutDuringDisclosure(t *testing.T) {
+	provider, err := oidctest.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer provider.Close()
+	deps, payload := wafEvaluationCredentialFixture()
+	deps.OIDCClient = provider.Server.Client()
+	var beforeDisclosure atomic.Pointer[func()]
+	deps.TryPinServingPublication = func() func() {
+		if hook := beforeDisclosure.Load(); hook != nil {
+			(*hook)()
+		}
+		return func() {}
+	}
+	cfg := config.AdminConfig{Enabled: true, Listen: "127.0.0.1:9090", Token: strings.Repeat("r", 32), RBAC: config.AdminRBACConfig{Enabled: true}}
+	s := New(cfg, testLogger(t), deps)
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	cfg.OIDC = config.AdminOIDCConfig{
+		Enabled: true, Issuer: provider.URL(), ClientID: "jul", CallbackURL: srv.URL + "/auth/oidc/callback",
+		Subjects: []config.AdminOIDCSubject{{Subject: "operator-1", Principal: "alice", Role: "admin"}},
+	}
+	if err := provider.RegisterClient(cfg.OIDC.ClientID, cfg.OIDC.CallbackURL); err != nil {
+		t.Fatal(err)
+	}
+	s.UpdateAuth(cfg, oidcPolicy(t, "viewer"))
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	call := func(method, url, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, url, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", srv.URL)
+		req.Header.Set("X-Jul-Console", "1")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+	start := call(http.MethodPost, srv.URL+"/auth/oidc/login", "")
+	authorize := call(http.MethodGet, start.Header.Get("Location"), "")
+	if call(http.MethodGet, authorize.Header.Get("Location"), "").Header.Get("Location") != "/" {
+		t.Fatal("OIDC fixture could not sign in")
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	export := srv.URL + "/api/v1/diagnose/waf-evaluation-context"
+	if got := call(http.MethodPost, export, string(body)); got.StatusCode != http.StatusOK {
+		t.Fatalf("valid session cannot export: %d", got.StatusCode)
+	}
+	var logoutStatus atomic.Int32
+	logout := func() { logoutStatus.Store(int32(call(http.MethodPost, srv.URL+"/auth/oidc/logout", "").StatusCode)) }
+	beforeDisclosure.Store(&logout)
+	got := call(http.MethodPost, export, string(body))
+	var response map[string]json.RawMessage
+	if err := json.NewDecoder(got.Body).Decode(&response); err != nil || got.StatusCode != http.StatusForbidden ||
+		response["binding"] != nil || logoutStatus.Load() != http.StatusNoContent {
+		t.Fatalf("revoked session reached signed context: export=%d logout=%d response=%+v err=%v", got.StatusCode, logoutStatus.Load(), response, err)
 	}
 }
 
