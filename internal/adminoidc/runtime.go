@@ -168,6 +168,17 @@ func mustHost(origin string) string { u, _ := url.Parse(origin); return u.Host }
 // Authenticate resolves an opaque session and enforces CSRF on unsafe methods.
 // Raw cookies, provider tokens and claim sets never leave this package.
 func (r *Runtime) Authenticate(req *http.Request) (rbac.Identity, time.Time, error) {
+	return r.authenticate(req, true)
+}
+
+// Revalidate checks the current session without refreshing idle expiry or
+// changing the session store.
+func (r *Runtime) Revalidate(req *http.Request) (rbac.Identity, error) {
+	id, _, err := r.authenticate(req, false)
+	return id, err
+}
+
+func (r *Runtime) authenticate(req *http.Request, touch bool) (rbac.Identity, time.Time, error) {
 	raw, ok := r.cookie(req, false)
 	if !ok || sessionCookieCount(req) != 1 || len(req.Header.Values("Authorization")) > 0 {
 		return rbac.Identity{}, time.Time{}, ErrUnauthenticated
@@ -185,13 +196,17 @@ func (r *Runtime) Authenticate(req *http.Request) (rbac.Identity, time.Time, err
 		return rbac.Identity{}, time.Time{}, ErrUnauthenticated
 	}
 	if !r.active(s, now) {
-		delete(shard.entries, key)
-		r.sessionCount.Add(-1)
+		if touch {
+			delete(shard.entries, key)
+			r.sessionCount.Add(-1)
+		}
 		return rbac.Identity{}, time.Time{}, ErrUnauthenticated
 	}
-	s.last = now
+	if touch {
+		s.last = now
+	}
 	expiry := s.expires
-	if idle := now.Add(r.cfg.SessionIdle.Std()); idle.Before(expiry) {
+	if idle := s.last.Add(r.cfg.SessionIdle.Std()); idle.Before(expiry) {
 		expiry = idle
 	}
 	return s.identity, expiry, nil

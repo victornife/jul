@@ -57,9 +57,11 @@ server_names = ["example.com"]
 | `Alt-Svc` | `h3=":443"; ma=86400` | "HTTP/3 is available on the same port for 24 hours" |
 | `Alt-Svc` | `clear` | "Stop trying HTTP/3 on this port" (RFC 7838 §3) |
 
-The header is added to every response on an address whose HTTP/3 state is not
-`none`. `ma` is the `alt_svc_max_age` config value. Only one advertisement is
-sent per response; there is no multi-port or multi-protocol Alt-Svc list.
+The header is added to TCP responses on an address whose HTTP/3 state is not
+`none`, replacing any origin value. On HTTP/3 responses Jul removes an
+origin `Alt-Svc` so it cannot override the listener's advertisement. `ma`
+is the `alt_svc_max_age` config value. With no local advertisement
+(`none`), an origin may still send its own header.
 
 Each listener's advertisement is one of three states, held in an atomic
 per-address value (`DynamicAltSvc`) rather than baked into the handler at
@@ -69,7 +71,7 @@ bind time:
 | --- | --- | --- |
 | `none` | (no `Alt-Svc` header) | Before the QUIC listener's first successful `Activate`, and on any TLS address where HTTP/3 is not compiled in |
 | `advertise` | `Alt-Svc: h3="..."; ma=<seconds>` | The QUIC listener is up and accepting connections |
-| `clear` | `Alt-Svc: clear` | The QUIC accept loop ended unexpectedly at runtime, or (cold restart) HTTP/3 is compiled in but disabled for this address in the current process |
+| `clear` | `Alt-Svc: clear` | The QUIC socket failed to bind at startup, the accept loop stopped unexpectedly, or HTTP/3 is compiled in but disabled on this TLS address |
 
 **`alt_svc_max_age` hot-reloads (#161).** Changing it takes effect on the next
 response after a successful reload — `ReloadPlan.Publish()` refreshes every
@@ -100,6 +102,87 @@ Jul cannot force an immediate re-check. See
 | `-tags http3` | `enabled = false` or absent | No QUIC listener |
 | no tag | `enabled = true` | Startup error: "rebuild with -tags http3" |
 | no tag | `enabled = false` or absent | No error; TCP only |
+
+## Diagnose a listener
+
+With the same authenticated profile or endpoint used for `jul status`, use:
+
+```bash
+jul diagnose --question http3
+jul diagnose --question http3 --host example.com
+jul diagnose --question http3 --host example.com --listen 127.0.0.1:8443 --json
+```
+
+The Console's **Operations → Diagnose → Is this listener serving HTTP/3?**
+accepts the same selectors; leave both blank to discover bound listeners.
+The authorized equivalent is `POST /api/v1/diagnose` with
+`{"question":"http3","host":"example.com","listen":"127.0.0.1:8443"}`.
+Both `status:read` and `observability:read` are required. A host lookup
+prefers installed named matches to default listeners. If multiple bound
+listeners match, specify the configured address; Diagnose does not pick one.
+The name scopes installed TLS and client-authentication evidence, not
+the aggregate protocol samples.
+
+- **Capability unavailable or disabled:** check the build and listener config.
+  Neither condition proves a failure on the UDP path. A TLS-only listener
+  in an HTTP/3 build may emit `clear` by design.
+- **Quiet:** the HTTP/3 acceptor is active, but no current completion was
+  sampled. Initial TCP/H2 traffic is normal. An H2 sample cannot establish
+  that the same client attempted HTTP/3 or fell back. `jul diagnose
+  --question tls --listen ADDRESS --sni NAME` shows the installed TLS and
+  client-authentication policy. The admission question on the same
+  address distinguishes a current QUIC-cap wait from an earlier wait in
+  its cap period; it does not report QUIC-library refusals.
+- **Bind failure or runtime degradation:** the local reason and `clear`
+  do not depend on traffic logs. For a bind failure, resolve the UDP
+  socket conflict or binding issue. For an unexpected accept-loop exit,
+  consult the local Jul logs. Perform the normal authorized service
+  restart. Changing `alt_svc_max_age` or reloading routes does not recreate
+  QUIC. Use the native reload question for an attempted publication, not
+  this listener view: a rejected candidate is never installed state. A
+  TCP-only startup does not finalize a staged restart or discard its backup
+  if required QUIC activation failed. In managed mode the authorized native
+  discard can restore the verified backup on disk; it does not change
+  the running TCP-only boot. Restart Jul to activate the restored config.
+
+From the affected network, independently request a known benign endpoint
+with a trusted CA bundle and a curl build that supports both protocols:
+
+```bash
+curl --http3-only --cacert /path/to/approved-ca.pem -i https://example.com:8443/health
+curl --http2 --cacert /path/to/approved-ca.pem -i \
+  -w '\nprotocol=%{http_version}\n' https://example.com:8443/health
+```
+
+Check the returned protocol, expected origin response and the TCP
+`Alt-Svc`. Then diagnose again on the intended boot, address and activation.
+Look for new H3 and independent H2 samples. A quiet or superseded sample
+is inconclusive, even if an acceptor is installed. Jul records up to two
+activations per protocol and coalesces updates within one second unless
+a fresh QUIC connection replaces a reused sample. Samples expire after
+60 seconds. An H3 sample identifies the activation in which
+the QUIC connection started when known. A handler on a reused connection
+can show local progress but cannot verify fresh QUIC acceptance after
+publication. A named host also shows the installed certificate verdict
+when known, separately from the handshake. Protocol samples show local
+handler completion, not a claim
+about response delivery, routing or client trust. Diagnose itself sends
+no traffic and cannot see external UDP reachability or browser Alt-Svc
+state.
+
+The isolated operator fixtures exercise the packaged and embedded surfaces:
+
+```bash
+pnpm --dir internal/admin/ui exec playwright test --project=diagnose-real-server \
+  -g 'HTTP/3 Diagnose|Listener Admission Diagnose|Mutual TLS Diagnose'
+go test -tags 'http3 console' ./internal/server ./internal/app \
+  -run 'TestHTTP3(OccupiedUDPBind|SocketLoss)|TestPlannedRestartPreservesBackupWhenUDPBindFails'
+```
+
+The runtime-loss case closes the real QUIC socket in a test-only server,
+then recovers with the packaged service. It does not expose a production
+fault endpoint. The protected tests use isolated loopback origins and
+explicit trust, not an insecure TLS bypass.
 
 ### Configuration defaults
 
@@ -177,9 +260,10 @@ staging. The admin listener's client-auth policy still requires a restart.
    effect until the process is restarted.
 
 3. **UDP port sharing with TCP.** The QUIC listener binds the same address as
-   the TCP listener but over UDP. If another process already holds the UDP
-   socket, HTTP/3 startup fails with a clear "address already in use" error.
-   This is rare in practice because most services bind TCP only.
+   the TCP listener but over UDP. A local UDP socket bind failure at cold
+   startup leaves TCP serving and explicitly clears the advertisement.
+   Jul logs the failure and Diagnose reports its bounded local reason.
+   Reload staging still rejects an unbindable candidate.
 
 4. **Static certificate-file replacement is hot, like the sibling TCP
    listener.** HTTP/3 and TCP share the exact same `dynamicCertProvider`

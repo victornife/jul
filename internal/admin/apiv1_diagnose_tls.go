@@ -45,14 +45,21 @@ func normalizeTLSDiagnosisScope(sc adminapi.DiagnosisScope, req adminapi.Diagnos
 	if len(sc.SNI) > 253 || net.ParseIP(sc.SNI) != nil || redact.Global().Overlaps(sc.SNI) {
 		return sc, "tls diagnosis requires a DNS name for sni"
 	}
-	for label := range strings.SplitSeq(sc.SNI, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
-			strings.Trim(label, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
-			return sc, "sni must be a DNS name without a port or wildcard"
-		}
+	if !validDiagnosisDNSName(sc.SNI) {
+		return sc, "sni must be a DNS name without a port or wildcard"
 	}
 	sc.TLSCheck = req.TLSCheck
 	return sc, ""
+}
+
+func validDiagnosisDNSName(name string) bool {
+	for label := range strings.SplitSeq(name, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
+			strings.Trim(label, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) readTLSDiagnosis(ctx context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool, mayCheck, mayReadHistory bool) adminapi.Diagnosis {
@@ -102,12 +109,13 @@ func (s *Server) readTLSDiagnosis(ctx context.Context, live server.LiveSnapshot,
 		Mode: policy.Mode, CAEntries: policy.CAEntries, CRLs: policy.CRLs, SANEntries: policy.SANEntries,
 		State: "not_observed", HTTP3: "disabled", RouteRequiresClientCert: routeRequiresClientCert,
 	}
+	h3 := bound.HTTP3State()
 	switch {
 	case !server.HTTP3Compiled():
 		d.TLS.ClientAuth.HTTP3 = "not_compiled"
-	case bound.H3Degraded:
+	case h3.Failure != "":
 		d.TLS.ClientAuth.HTTP3 = "degraded"
-	case bound.H3:
+	case h3.Active:
 		d.TLS.ClientAuth.HTTP3 = "serving"
 	}
 	clientAuth := policy.Mode != "none"

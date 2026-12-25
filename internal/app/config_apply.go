@@ -151,6 +151,8 @@ type ConfigApplyCoordinator struct {
 	WatchDigest    *atomic.Pointer[[32]byte]
 	PlannedRestart *PlannedRestartStore
 	AuthGeneration func() string
+	// TryPinServingPublication fences the live identity during a disk restore.
+	TryPinServingPublication func() (release func())
 	// ReadConfigRaw reads the persisted config for baseline/CAS verification.
 	// Nil uses os.ReadFile(Path); tests may inject deterministic failures.
 	ReadConfigRaw func() ([]byte, error)

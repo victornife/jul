@@ -6,11 +6,12 @@ package server
 import (
 	"context"
 	"errors"
-	"net/http"
 	"time"
 
 	"jul/internal/config"
 )
+
+var errHTTP3UDPBind = errors.New("http3 UDP bind failed")
 
 // h3Listener is the lifecycle handle for a staged HTTP/3 (QUIC) listener. The
 // concrete type is built only in http3-tagged builds (see http3.go); the stub
@@ -106,12 +107,4 @@ func (s *Server) http3MaxAgeForAddr(addr string) int {
 		}
 	}
 	return 86400
-}
-
-// handlerForAddr returns the dynamic handler for addr, wrapped to advertise
-// HTTP/3 via Alt-Svc according to state's current mode (#161). state is nil
-// for a non-TLS or non-HTTP/3 address, in which case altSvcMiddleware is a
-// no-op passthrough.
-func (s *Server) handlerForAddr(addr string, state *DynamicAltSvc) http.Handler {
-	return altSvcMiddleware(s.dynamicHandler(addr), state)
 }

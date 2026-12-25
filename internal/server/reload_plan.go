@@ -119,8 +119,9 @@ type ReloadPlan struct {
 	hasDeferredUnaryDrain bool
 
 	// published is true once Publish has succeeded; it gates Abort safety.
-	published     bool
-	newActivation bool
+	published          bool
+	newActivation      bool
+	listenersFinalized bool
 	// phaseDurations records wall-clock time spent in each named phase.
 	phaseDurations map[string]time.Duration
 	publishGuard   *PublishGuard
@@ -135,8 +136,7 @@ type ReloadPlan struct {
 // resources. No redaction generation is allocated or retired, and successive
 // no-ops do not accumulate historical metadata secrets.
 func (p *ReloadPlan) AdoptMetadata() {
-	p.s.publicationMu.Lock()
-	defer p.s.publicationMu.Unlock()
+	defer p.s.beginServingPublication()()
 	p.adoptMetadata()
 }
 
@@ -177,8 +177,7 @@ func (p *ReloadPlan) PublishInspectionLimitsOnly() error {
 	if err != nil {
 		return fmt.Errorf("prepare inspection limits: %w", err)
 	}
-	p.s.publicationMu.Lock()
-	defer p.s.publicationMu.Unlock()
+	defer p.s.beginServingPublication()()
 	if err := p.ctx.Err(); err != nil {
 		return fmt.Errorf("publish inspection limits: %w", err)
 	}
@@ -614,8 +613,7 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 			p.published = true
 		}
 	}()
-	p.s.publicationMu.Lock()
-	defer p.s.publicationMu.Unlock()
+	defer p.s.beginServingPublication()()
 	p.newActivation = true
 	if p.pacingTuningOnly && pacingPublished {
 		if err := p.ctx.Err(); err != nil {
@@ -793,6 +791,7 @@ func sameDownloadPolicy(a, b *downloadbudget.Policy) bool {
 // activation and retirement have settled. This ensures LiveSnapshot reflects
 // the actually bound listener set rather than the pre-activation state.
 func (p *ReloadPlan) FinalizeRuntimeState() {
+	p.listenersFinalized = true
 	p.publishRuntimeState()
 }
 
@@ -835,18 +834,31 @@ func (p *ReloadPlan) runtimeState(gen uint64) *runtimeState {
 		p.EffectiveVersion = p.s.versions.Config(p.s.cfg)
 	}
 	state := &runtimeState{
-		PluginModules:    p.s.loadedPluginModuleDigests(),
-		handlerInputs:    p.s.loadedHandlerInputs(),
-		authEvidence:     p.s.loadedAuthEvidence(),
-		EffectiveVersion: p.EffectiveVersion,
-		EffectiveConfig:  p.s.cfg,
-		RawConfig:        p.s.rawCfg,
-		Listeners:        p.s.boundListenerSnapshot(),
-		Generation:       gen,
-		newActivation:    p.newActivation,
+		PluginModules:     p.s.loadedPluginModuleDigests(),
+		handlerInputs:     p.s.loadedHandlerInputs(),
+		authEvidence:      p.s.loadedAuthEvidence(),
+		EffectiveVersion:  p.EffectiveVersion,
+		EffectiveConfig:   p.s.cfg,
+		RawConfig:         p.s.rawCfg,
+		Listeners:         p.s.boundListenerSnapshot(),
+		listenersChanging: !p.listenersFinalized && p.listenerSetChanging(),
+		Generation:        gen,
+		newActivation:     p.newActivation,
 	}
 	p.newActivation = false
 	return state
+}
+
+func (p *ReloadPlan) listenerSetChanging() bool {
+	if len(p.oldAddrs) != len(p.newAddrs) {
+		return true
+	}
+	for addr := range p.oldAddrs {
+		if _, kept := p.newAddrs[addr]; !kept {
+			return true
+		}
+	}
+	return false
 }
 
 // Activate releases the staged TCP listeners to accept connections. It must be

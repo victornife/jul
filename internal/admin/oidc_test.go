@@ -14,12 +14,15 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"jul/internal/adminapi"
 	"jul/internal/adminoidc/oidctest"
 	"jul/internal/config"
 	"jul/internal/rbac"
+	"jul/internal/server"
 )
 
 func oidcPolicy(t *testing.T, role string) *rbac.Policy {
@@ -38,7 +41,21 @@ func TestOIDCAdminFlowRBACReloadAndAudit(t *testing.T) {
 	defer provider.Close()
 	cfg := config.AdminConfig{Enabled: true, Listen: "127.0.0.1:9090", Token: strings.Repeat("r", 32), RBAC: config.AdminRBACConfig{Enabled: true}}
 	loginOutcomes := make(chan string, 8)
-	s := New(cfg, testLogger(t), Deps{OIDCClient: provider.Server.Client(), Cache: &fakePurger{}, ObserveOIDCLogin: func(result string) { loginOutcomes <- result }})
+	diagnosis := newDiagnoseFixture()
+	deps := diagnosis.deps()
+	live := deps.LiveSnapshot()
+	live.ActivationID = 2
+	deps.LiveSnapshot = func() server.LiveSnapshot { return live }
+	deps.OIDCClient, deps.Cache = provider.Server.Client(), &fakePurger{}
+	deps.ObserveOIDCLogin = func(result string) { loginOutcomes <- result }
+	var beforeDisclosure atomic.Pointer[func()]
+	deps.TryPinServingPublication = func() func() {
+		if f := beforeDisclosure.Load(); f != nil {
+			(*f)()
+		}
+		return func() {}
+	}
+	s := New(cfg, testLogger(t), deps)
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 	cfg.OIDC = config.AdminOIDCConfig{Enabled: true, Issuer: provider.URL(), ClientID: "jul", CallbackURL: srv.URL + "/auth/oidc/callback", Subjects: []config.AdminOIDCSubject{{Subject: "operator-1", Principal: "alice", Role: "viewer"}}}
@@ -57,6 +74,9 @@ func TestOIDCAdminFlowRBACReloadAndAudit(t *testing.T) {
 		var body io.Reader
 		if method == "POST" && strings.HasSuffix(path, "/api/v1/cache/purge") {
 			body = strings.NewReader(`{"selector":{"kind":"all","all":true},"confirm_broad":true}`)
+		}
+		if method == "POST" && strings.HasSuffix(path, "/api/v1/diagnose") {
+			body = strings.NewReader(`{"question":"http3"}`)
 		}
 		req, _ := http.NewRequest(method, path, body)
 		if body != nil {
@@ -207,8 +227,19 @@ func TestOIDCAdminFlowRBACReloadAndAudit(t *testing.T) {
 	if call("GET", authorize.Header.Get("Location"), nil).Header.Get("Location") != "/" {
 		t.Fatal("post-reload sign-in")
 	}
-	if got := call("POST", "/auth/oidc/logout", csrf).StatusCode; got != 204 {
-		t.Fatalf("session logout failed: %d", got)
+	var logoutStatus atomic.Int32
+	logout := func() { logoutStatus.Store(int32(call("POST", "/auth/oidc/logout", csrf).StatusCode)) }
+	beforeDisclosure.Store(&logout)
+	finding := call("POST", "/api/v1/diagnose", csrf)
+	beforeDisclosure.Store(nil)
+	var denied adminapi.Diagnosis
+	if finding.StatusCode != http.StatusOK || json.NewDecoder(finding.Body).Decode(&denied) != nil ||
+		denied.Code != adminapi.DiagnosisPermissionDenied || denied.Target != (adminapi.DiagnosisTarget{}) ||
+		denied.HTTP3 != nil || denied.Provenance.EvidenceReads != 0 {
+		t.Fatalf("logout during Diagnose disclosed listener evidence: %d %+v", finding.StatusCode, denied)
+	}
+	if status := logoutStatus.Load(); status != 204 {
+		t.Fatalf("session logout failed: %d", status)
 	}
 	if call("GET", "/api/admin/me", nil).StatusCode != 401 {
 		t.Fatal("logged-out session remained authoritative")

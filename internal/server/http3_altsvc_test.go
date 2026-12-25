@@ -272,7 +272,7 @@ func TestStartServingActivationFailureClearsAltSvc(t *testing.T) {
 	s.startServing(entry)
 	t.Cleanup(func() { _ = entry.httpd.Close() })
 
-	if !entry.h3Degraded.Load() {
+	if entry.altSvc.snapshot().failure != HTTP3ActivationFailed {
 		t.Fatal("expected h3Degraded after a failed Activate")
 	}
 	if mode, _ := entry.altSvc.Load(); mode != AltSvcClear {
@@ -293,7 +293,7 @@ func TestStartServingActivationSuccessAdvertises(t *testing.T) {
 	s.startServing(entry)
 	t.Cleanup(func() { _ = entry.httpd.Close() })
 
-	if entry.h3Degraded.Load() {
+	if entry.altSvc.snapshot().failure != "" {
 		t.Fatal("h3Degraded should not be set after a successful Activate")
 	}
 	mode, header := entry.altSvc.Load()
@@ -331,8 +331,7 @@ func TestUpdateAltSvcStateHotReloadsMaxAge(t *testing.T) {
 func TestUpdateAltSvcStateSkipsDegradedListener(t *testing.T) {
 	s := &Server{listeners: make(map[string]*listenerEntry)}
 	entry := &listenerEntry{addr: ":8443", altSvc: &DynamicAltSvc{}, h3: &fakeH3Listener{}}
-	entry.h3Degraded.Store(true)
-	entry.altSvc.Set(AltSvcClear, "")
+	s.failHTTP3(entry.altSvc, HTTP3AcceptLoopFailed)
 	s.listeners[":8443"] = entry
 
 	next := &config.Config{Servers: []config.ServerConfig{
@@ -449,8 +448,7 @@ func TestBoundListenerInfoReportsAltSvcStatus(t *testing.T) {
 		t.Fatalf("info = %+v, want H3=true H3Degraded=false AltSvcMode=advertise", info)
 	}
 
-	entry.h3Degraded.Store(true)
-	entry.altSvc.Set(AltSvcClear, "")
+	(&Server{}).failHTTP3(entry.altSvc, HTTP3AcceptLoopFailed)
 	infos = copyListenerMapFromEntries(map[string]*listenerEntry{":8443": entry})
 	info = infos[":8443"]
 	if !info.H3Degraded || info.AltSvcMode != "clear" {

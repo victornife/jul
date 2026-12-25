@@ -5621,6 +5621,25 @@ proxy_pass = "https://${disconnected}"
       ]),
     });
     await expect(page.getByRole("region", { name: "Inbound client authentication" })).toContainText("client_certificate_missing");
+    if (h3) {
+      const data = { question: "http3", listen: required };
+      const { tls, http3, code, target } = DiagnosisSchema.parse(await (await adminAPI.post(diagnoseURL, { data })).json());
+      expect(code).toBe("http3.client_auth_refused");
+      expect(tls?.client_auth).toEqual(mandatory.tls?.client_auth);
+      expect(http3?.listener).toMatchObject({ quic_state: "accepting", alt_svc: "advertise", http3_observation: "quiet" });
+      const output = execFileSync(cli, [
+        "diagnose", "--endpoint", adminURL, "--token-file", "-", "--json", "--timeout", "5s",
+        "--question", "http3", "--listen", required,
+      ], { input: token, env, encoding: "utf8", timeout: 10_000 });
+      expect(DiagnosisSchema.parse(JSON.parse(output).diagnosis)).toMatchObject({ tls, http3, code, target });
+      await page.getByRole("radio", { name: "Is this listener serving HTTP/3?" }).press("Space");
+      await page.getByLabel("Configured listener address (optional)").fill(required);
+      const received = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));
+      await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+      expect(DiagnosisSchema.parse(await (await received).json())).toMatchObject({ tls, http3, code, target });
+      await expect(page.getByRole("article", { name: "Diagnosis finding" })).toContainText(code);
+      await expect(page.getByRole("region", { name: "Inbound client authentication" })).toContainText("client_certificate_missing");
+    }
     let rejectedRoute: Diagnosis | undefined;
     for (const [id, outcome, installed] of [
       ["trusted", "verified_server", true],

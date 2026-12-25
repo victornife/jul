@@ -6,6 +6,7 @@
 package server
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"log/slog"
@@ -15,6 +16,8 @@ import (
 // http3Compiled reports whether this binary includes HTTP/3 support. It is false
 // in the default build, which excludes the quic-go dependency entirely.
 const http3Compiled = false
+
+func h3ConnectionActivation(context.Context) uint64 { return 0 }
 
 // startHTTP3 is the no-HTTP/3 stub. It is never reached for a valid run because
 // CheckHTTP3 fails startup when a configuration enables HTTP/3 in this build;

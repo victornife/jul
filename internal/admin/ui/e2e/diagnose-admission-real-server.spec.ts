@@ -225,7 +225,32 @@ return = 202
       };
 
       if (h3) {
+        const http3Parity = async (code: string) => {
+          const res = await client.post(endpoint, { data: { question: "http3", listen }, timeout: 2000 });
+          expect(res.status()).toBe(200);
+          const native = DiagnosisSchema.parse(await res.json());
+          expect(native.code).toBe(code);
+          expect(native.provenance.provider).toBe("not_used");
+          const cli = JSON.parse(execFileSync(jul, ["diagnose", "--question", "http3", "--listen", listen, "--endpoint", url, "--json"], {
+            cwd: root, env: { ...env, JUL_TOKEN: token }, timeout: 10_000, encoding: "utf8",
+          })) as { diagnosis: unknown };
+          expect(stable(DiagnosisSchema.parse(cli.diagnosis))).toEqual(stable(native));
+          await page.getByRole("radio", { name: "Is this listener serving HTTP/3?" }).press("Space");
+          await page.getByLabel("Configured listener address (optional)").fill(listen);
+          const [response] = await Promise.all([
+            page.waitForResponse((r) => r.url().endsWith(endpoint)),
+            page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter"),
+          ]);
+          expect(stable(DiagnosisSchema.parse(await response.json()))).toEqual(stable(native));
+          const rendered = page.getByRole("article", { name: "Diagnosis finding" });
+          await expect(rendered.getByLabel("HTTP/3 listener evidence")).toContainText("Alt-Svc advertise");
+          await expect(rendered.getByLabel("Limitations")).toContainText("External UDP reachability");
+          await expect(rendered).toContainText(code);
+          await radio.press("Space");
+        };
+
         expect(await parity(listen, "admission.quiet")).toMatchObject({ limit: 1, active: 0, waiting: 0, queued: 0 });
+        await http3Parity("http3.quiet");
         const first = connectH3(quicClient, listen, cert, env);
         quicClients.push(first);
         expect(await first.response).toBe(204);
@@ -233,6 +258,7 @@ return = 202
         quicClients.push(second);
         await expect.poll(async () => (await read(listen)).code).toBe("admission.queue_observed");
         expect(await parity(listen, "admission.queue_observed")).toMatchObject({ limit: 1, active: 1, waiting: 1, queued: 1 });
+        await http3Parity("http3.admission_wait");
         expect(second.served()).toBe(false);
         expect((await read(listen)).admission?.transports).toContainEqual(expect.objectContaining({
           transport: "tcp", queue: expect.objectContaining({ active: 0, waiting: 0, queued: 0 }),
@@ -245,6 +271,7 @@ return = 202
         expect(await first.close()).toBe(0);
         expect(await second.response).toBe(204);
         expect(await parity(listen, "admission.queue_observed")).toMatchObject({ active: 1, waiting: 0, queued: 1 });
+        await http3Parity("http3.local_serving_observed");
         return;
       }
 

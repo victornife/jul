@@ -336,6 +336,8 @@ families:
       outcomes without depending on access records and can report the exact
       location requirement without claiming route attribution. Embedded Console
       fixtures use real HTTP/1.1 and HTTP/2 clients and a tagged QUIC client.
+      On the managed QUIC fixture, the HTTP/3 question agrees with the TLS
+      finding for a locally refused handshake with no client certificate.
       An already open connection is refused after a SAN rotation; the
       current-policy HTTP enforcement outcome is distinct from a handshake.
       A separately authorized TCP TLS
@@ -355,16 +357,27 @@ families:
   docs: [http3.md, upstreams.md]
   topics: ['http3-*', config-http3-quic]
   surfaces:
-    cli: [jul check]
-    api: []
-    console: []
+    cli: [jul check, jul diagnose]
+    api: [/api/v1/diagnose]
+    console: [Operations → Diagnose]
   explain:
     level: qualified
     cases: [unsupported-http3, http3-enable-full, http3-follow-up-full, http3-switch-full, http3-switch-lean,
       http3-leaving-waf-disabled-http3-only, http3-leaving-waf-disabled-waf-only, http3-keeping-wasm-off-http3-only,
       http3-with-waf-lean, http3-optionally-waf-http3-only, http3-waf-if-available-http3-only]
     evidence: https://github.com/victornife/jul/issues/804
-  diagnose: {level: unavailable, note: Use jul check and the HTTP/3 metrics.}
+  diagnose:
+    level: qualified
+    note: >-
+      Provider-off, logs-off listener discovery and CLI/API/Console parity
+      with TLS-verified H2 and H3 exchanges and independently counted origins.
+      Real UDP bind conflict and loss of the live QUIC socket clear the TCP
+      advertisement; a restart restores it and new H3 completions. Includes
+      a sibling, denied and no-HTTP/3 controls, and superseded samples after a
+      file-owned publication. Separate fixtures verify a local QUIC mTLS
+      refusal and QUIC-cap waits with recovery. No external UDP reachability,
+      client trust, browser cache, route attribution or same-client fallback claim.
+    evidence: ../internal/admin/ui/e2e/diagnose-http3-real-server.spec.ts
   propose: {level: unavailable, note: Edit listeners with jul plan and jul apply.}
   apply_verify: {level: unavailable, note: Use jul status after a native apply.}
 
@@ -475,7 +488,8 @@ families:
       admission question proves TCP waits and recovery on HTTP/1.1 and HTTP/2
       and QUIC waits and recovery with the http3 tag. The [CLI/API/Console
       fixture](../internal/admin/ui/e2e/diagnose-admission-real-server.spec.ts)
-      exercises TCP and QUIC in both authorities. Neither cap reports pre-HTTP
+      exercises TCP and QUIC in both authorities, with the same QUIC evidence
+      surfaced in the HTTP/3 question. Neither cap reports pre-HTTP
       refusals. No pre-ID refusal, successful pacing wait
       or later body-phase attribution.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json

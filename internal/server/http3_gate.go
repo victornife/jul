@@ -51,18 +51,24 @@ func (g *h3ConnGate) setLimit(limit int) {
 	g.mu.Unlock()
 }
 
-// acquire waits for a slot and reports false once the gate is closed.
-func (g *h3ConnGate) acquire() bool {
+// acquire waits for a slot until the queued connection or gate closes.
+func (g *h3ConnGate) acquire(ctx context.Context) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.closed && g.limit > 0 && g.active >= g.limit {
+	if !g.closed && ctx.Err() == nil && g.limit > 0 && g.active >= g.limit {
 		g.history.wait()
-		for !g.closed && g.limit > 0 && g.active >= g.limit {
+		stop := context.AfterFunc(ctx, func() {
+			g.mu.Lock()
+			g.cond.Broadcast()
+			g.mu.Unlock()
+		})
+		for !g.closed && ctx.Err() == nil && g.limit > 0 && g.active >= g.limit {
 			g.cond.Wait()
 		}
+		stop()
 		g.history.waiting--
 	}
-	if g.closed {
+	if g.closed || ctx.Err() != nil {
 		return false
 	}
 	if g.active == 0 {
