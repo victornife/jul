@@ -18,15 +18,13 @@ import (
 	"jul/internal/server"
 )
 
+const startupReconciliationPending = "Startup configuration reconciliation is still in progress; retry after startup."
+
 // ReconcileStartupPlannedRestart finalizes only the staged bytes that were
 // loaded and started without a QUIC failure. It runs once after initial
 // publication, before managed-baseline reconciliation.
 func (c *ConfigApplyCoordinator) ReconcileStartupPlannedRestart(loadedRawSHA256 string) (quicFailed bool, err error) {
-	// A mutation may already be waiting to dispatch a reload to the startup
-	// goroutine. Never wait for it here or reconcile around its disk writes.
-	if !c.applyMu.TryLock() {
-		return false, errors.New("planned-restart startup: configuration mutation in progress; recovery files preserved")
-	}
+	c.applyMu.Lock()
 	defer c.applyMu.Unlock()
 	quicFailed = startupQUICFailed(c.LiveSnapshot())
 	return quicFailed, c.PlannedRestart.refresh(&plannedRestartStartup{loadedRawSHA256: loadedRawSHA256, quicFailed: quicFailed})
@@ -62,6 +60,9 @@ func (c *ConfigApplyCoordinator) DiscardPlannedRestartWithContext(reqCtx admin.A
 	// Serialize with applyMu so refresh, discard, and apply cannot interleave.
 	c.applyMu.Lock()
 	defer c.applyMu.Unlock()
+	if c.startupReconciling {
+		return ApplyResult{Mode: ApplyHot, Message: startupReconciliationPending}, nil
+	}
 
 	// H-02: refresh authoritative state before deciding whether a discard is
 	// safe and what the marker contains.
@@ -224,7 +225,9 @@ func (c *ConfigApplyCoordinator) DiscardPlannedRestartWithContext(reqCtx admin.A
 func (c *ConfigApplyCoordinator) PlannedRestartStatus() *admin.PendingRestartStatus {
 	c.applyMu.Lock()
 	defer c.applyMu.Unlock()
-	_ = c.refreshStateLocked() // fail-closed: errors leave inconsistent flag set
+	if !c.startupReconciling {
+		_ = c.refreshStateLocked() // fail-closed: errors leave inconsistent flag set
+	}
 	return c.plannedRestartStatus()
 }
 
