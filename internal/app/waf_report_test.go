@@ -16,6 +16,44 @@ import (
 	"jul/internal/waf"
 )
 
+func TestWAFVerificationPublicationRequiresNativeRouteProtection(t *testing.T) {
+	const generation = 3
+	id := "reviewed"
+	srv := config.ServerConfig{Listen: ":8080", ServerNames: []string{"first.example"}}
+	loc := config.LocationConfig{RouteID: &id, Match: config.MatchConfig{Type: "exact", Path: "/original"}}
+	srv.Locations = []config.LocationConfig{loc}
+	cfg := &config.Config{WAF: config.WAFConfig{Enabled: true}, Servers: []config.ServerConfig{srv}}
+	summary := waf.PolicyInfo{Mode: "block", PolicyDigest: "same-compiled-global-policy"}
+	makeFactory := func(positive bool) *HandlerFactory {
+		r := newWAFReport(cfg)
+		hold := srv
+		if positive {
+			r.protected(hold, loc, summary)
+		} else {
+			sibling := "sibling"
+			another := loc
+			another.RouteID = &sibling
+			r.protected(hold, another, summary)
+		}
+		p := r.finish(time.Now())
+		p.Generation = generation
+		return &HandlerFactory{Versions: versionid.Process(), liveWAF: p}
+	}
+	f := makeFactory(true)
+	before := f.wafVerificationPublication(generation, cfg).Routes[id]
+	if before.Binding == "" || before.Scope != "global" || before.Policy.Policy != summary.PolicyDigest {
+		t.Fatalf("missing native global route: %+v", before)
+	}
+	if got := makeFactory(false).wafVerificationPublication(generation, cfg); len(got.Routes) != 0 {
+		t.Fatalf("uncompiled route inherited another route's policy: %+v", got.Routes)
+	}
+	cfg.Servers[0].Locations[0].Match.Path = "/reassigned"
+	reassigned := f.wafVerificationPublication(generation, cfg).Routes[id]
+	if reassigned.Binding == before.Binding || reassigned.Policy.Policy != before.Policy.Policy {
+		t.Fatalf("did not distinguish reassigned selector under the same policy: %+v", reassigned)
+	}
+}
+
 func TestWAFReportClassifiesRoutes(t *testing.T) {
 	c := &config.Config{WAF: config.WAFConfig{Enabled: true}}
 	srv := config.ServerConfig{Listen: ":8443", ServerNames: []string{"shop.example"}}

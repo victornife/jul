@@ -997,6 +997,7 @@ func allHelpTopics() []helpTopic {
 				"jul diagnose --question upstream --pool NAME [--pool-scheme http|https] [--request-id id --host HOST --path PATH] [--json]",
 				"jul diagnose --question traffic --host HOST --path PATH --request-id ID [--method METHOD] [--scheme http|https] [--listen ADDR] [--json]",
 				"jul diagnose --question waf (--event-id ID | --request-id HINT | --trace-id HINT) [--json]",
+				"jul diagnose --question waf_verify --waf-verification-file FILE [--json]",
 				"jul diagnose --question reload --apply-id ID [--target-version VERSION] [--target-boot BOOT_ID] [--json]",
 				"jul diagnose --question tls --listen LISTEN --sni NAME [--tls-check] [--json]",
 				"jul diagnose --question grpc --host HOST --path PATH --request-id ID [--json]",

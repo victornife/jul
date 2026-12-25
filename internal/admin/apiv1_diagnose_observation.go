@@ -41,7 +41,8 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 		return d, 0, nil
 	}
 	snapshotScope := scope.Question == adminapi.DiagnosisQuestionAuth || scope.Question == adminapi.DiagnosisQuestionPressure ||
-		scope.Question == adminapi.DiagnosisQuestionAdmission || scope.Question == adminapi.DiagnosisQuestionDiscovery
+		scope.Question == adminapi.DiagnosisQuestionAdmission || scope.Question == adminapi.DiagnosisQuestionDiscovery ||
+		scope.Question == adminapi.DiagnosisQuestionWAFVerify
 	if !snapshotScope && diagnose.TargetMismatch(req.Target, d.Target) {
 		return unknown(adminapi.DiagnosisTargetMismatch, "The supplied target is not serving. No evidence was read.")
 	}

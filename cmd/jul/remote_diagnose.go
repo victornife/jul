@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 
 	"jul/internal/adminapi"
 	"jul/internal/adminclient"
+	"jul/internal/config"
 )
 
 type remoteDiagnoseFlags struct {
@@ -23,6 +25,7 @@ type remoteDiagnoseFlags struct {
 	routeID                                                 string
 	windowSeconds                                           int
 	eventID, traceID                                        string
+	wafVerificationFile                                     string
 	applyID                                                 string
 	change                                                  adminapi.DiagnosisChangeReferences
 	sni                                                     string
@@ -44,13 +47,14 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, auth, pressure, admission, or discovery")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, waf_verify, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, auth, pressure, admission, or discovery")
 	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream, backend_tls, triage, or discovery")
 	fs.StringVar(&f.routeID, "route-id", "", "stable route identifier for the tls, backend_tls, triage, change, and auth questions")
 	fs.IntVar(&f.windowSeconds, "window-seconds", 0, "triage sample window (5 to 60 seconds; default 10)")
 	fs.StringVar(&f.poolScheme, "pool-scheme", "", "upstream transport: http (default) or https")
 	fs.StringVar(&f.eventID, "event-id", "", "Jul-issued WAF event ID")
 	fs.StringVar(&f.traceID, "trace-id", "", "WAF trace ID hint (not an event identity)")
+	fs.StringVar(&f.wafVerificationFile, "waf-verification-file", "", "JSON references for --question waf_verify; see docs/waf.md")
 	fs.StringVar(&f.applyID, "apply-id", "", "exact managed apply ID or preflight reference for --question reload or change")
 	fs.StringVar(&f.change.RecoveryApplyID, "recovery-apply-id", "", "exact managed rollback receipt for --question change")
 	fs.StringVar(&f.change.RestoredSourceVersion, "restored-source-version", "", "expected canonical source fingerprint after separate recovery")
@@ -90,6 +94,7 @@ func cmdRemoteDiagnose(args []string) int {
 	question := strings.ToLower(strings.TrimSpace(f.question))
 	upstreamQuestion := question == adminapi.DiagnosisQuestionUpstream
 	wafQuestion := question == adminapi.DiagnosisQuestionWAF
+	wafVerifyQuestion := question == adminapi.DiagnosisQuestionWAFVerify
 	reloadQuestion := question == adminapi.DiagnosisQuestionReload
 	diskQuestion := question == adminapi.DiagnosisQuestionDisk
 	tlsQuestion := question == adminapi.DiagnosisQuestionTLS
@@ -154,7 +159,7 @@ func cmdRemoteDiagnose(args []string) int {
 	if (upstreamQuestion || discoveryQuestion) && strings.TrimSpace(f.pool) == "" {
 		return renderUsageError(common.json, "diagnose", "--pool is required for the "+question+" question")
 	}
-	standalone := reloadQuestion || wafQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || authQuestion ||
+	standalone := reloadQuestion || wafQuestion || wafVerifyQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || authQuestion ||
 		pressureQuestion || admissionQuestion || discoveryQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
 	if !standalone && (strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "") {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
@@ -167,6 +172,9 @@ func cmdRemoteDiagnose(args []string) int {
 	}
 	if question == adminapi.DiagnosisQuestionLifecycle && (strings.TrimSpace(f.requestID) == "" || f.intended != "") {
 		return renderUsageError(common.json, "diagnose", "the lifecycle question requires --request-id and does not take --intended-target")
+	}
+	if (f.wafVerificationFile != "") != wafVerifyQuestion {
+		return renderUsageError(common.json, "diagnose", "--question waf_verify requires --waf-verification-file (and vice versa)")
 	}
 	if wafQuestion {
 		n := 0
@@ -207,6 +215,12 @@ func cmdRemoteDiagnose(args []string) int {
 	}
 	ctx, cancel := remoteContext()
 	defer cancel()
+	if wafVerifyQuestion {
+		raw, readErr := config.ReadBoundedRegularFile(ctx, f.wafVerificationFile, 16<<10, false)
+		if readErr != nil || json.Unmarshal(raw, &req.WAFVerification) != nil || req.WAFVerification == nil {
+			return renderUsageError(common.json, "diagnose", "cannot read a bounded WAF verification JSON object")
+		}
+	}
 	d, r, err := client.Diagnose(ctx, req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) && !common.json {
@@ -217,7 +231,7 @@ func cmdRemoteDiagnose(args []string) int {
 	}
 	switch question {
 	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionBackendTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionLifecycle, adminapi.DiagnosisQuestionChange, adminapi.DiagnosisQuestionAuth,
-		adminapi.DiagnosisQuestionPressure, adminapi.DiagnosisQuestionAdmission, adminapi.DiagnosisQuestionDiscovery:
+		adminapi.DiagnosisQuestionPressure, adminapi.DiagnosisQuestionAdmission, adminapi.DiagnosisQuestionDiscovery, adminapi.DiagnosisQuestionWAFVerify:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -382,6 +396,14 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			fmt.Fprintf(w, "  Responder: %s\n", l.Responder)
 		}
 	}
+	if v := d.WAFVerification; v != nil {
+		fmt.Fprintf(w, "WAF verification: %s; %s authority; activation %d\n", v.State, v.Authority, v.Activation)
+		fmt.Fprintf(w, "  Evaluation: %s; publication: %s; installed policy: %s; assets: %s\n", v.Evaluation, v.Publication, v.Policy, v.Assets)
+		if v.PriorPolicy != "" {
+			fmt.Fprintf(w, "  Previous candidate: %s\n", v.PriorPolicy)
+		}
+		fmt.Fprintf(w, "  Benign exchange: %s; protection control: %s; sibling control: %s\n", v.Benign, v.Protection, v.Sibling)
+	}
 	for _, ev := range d.Evidence {
 		switch {
 		case ev.Fact == "apply_receipt" || ev.Fact == "serving_status" || ev.Fact == "pending_restart" ||
@@ -398,6 +420,9 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 			fmt.Fprintf(w, "WAF event %s: %s, mode %s, policy %s, generation %d at %s\n", e.EventID, e.Outcome, e.Mode, e.PolicyDigest, ev.Generation, ev.Time)
 			fmt.Fprintf(w, "  Phases: %s; would interrupt %t; origin reached %t (status %d); client status %d; partial response %t; historical %t\n",
 				strings.Join(e.Phases, ", "), e.WouldInterrupt, e.OriginReached, e.OriginStatus, e.ClientStatus, e.PartialResponse, e.Historical)
+			if e.Enforcement != "" || e.Decision != "" {
+				fmt.Fprintf(w, "  Transaction enforcement: %s; decision: %s\n", emptyDash(e.Enforcement), emptyDash(e.Decision))
+			}
 		case ev.PoolHealth != nil:
 			fmt.Fprintf(w, "Observed (%s): %d serving members (discovery: %t), probe interval %d ms\n",
 				ev.Source, ev.PoolHealth.Members, ev.PoolHealth.Dynamic, ev.PoolHealth.ProbeIntervalMs)

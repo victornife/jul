@@ -132,6 +132,20 @@ proxy_pass = "http://127.0.0.1:8000"
 	}
 	now := time.Now()
 	fresh := export("context.json", now.Add(time.Hour))
+	verifiedArgs := []string{"-baseline", original, "-fixtures", filepath.Join(dir, "fixtures.json"), "-verification-review-out", filepath.Join(dir, "review.json")}
+	data, err := os.ReadFile(fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var altered adminapi.WAFEvaluationContext
+	if err := json.Unmarshal(data, &altered); err != nil {
+		t.Fatal(err)
+	}
+	altered.Before = &adminapi.WAFVerificationBefore{Activation: 2, RouteID: "unrelated", Outcome: waf.OutcomeInterruptedRequest}
+	data, err = json.Marshal(altered)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, config, context, want string
 		extra                       []string
@@ -141,6 +155,8 @@ proxy_pass = "http://127.0.0.1:8000"
 		{name: "malformed context", config: original, context: write("malformed.json", []byte("{")), want: "invalid WAF evaluation context JSON"},
 		{name: "expired context", config: original, context: export("expired.json", now.Add(-time.Hour)), want: "invalid or expired"},
 		{name: "changed local target", config: changed, context: fresh, want: "does not match the reviewed serving target"},
+		{name: "older evaluation-only context", config: original, context: fresh, extra: verifiedArgs, want: "does not bind an exact pre-origin interruption"},
+		{name: "unsigned before-state appended to valid context", config: original, context: write("altered.json", data), extra: verifiedArgs, want: "original policy binding does not match"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withRemoteOutput(t, func(out, errOut *bytes.Buffer) {

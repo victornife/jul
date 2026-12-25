@@ -403,6 +403,9 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		DownloadBudget:   downloadBudget,
 		UploadBudget:     uploadBudget,
 	}
+	if waf.Compiled {
+		f.wafVerification = &waf.VerificationStore{}
+	}
 
 	// factory adapts HandlerFactory.Prepare to the server reload hook: the
 	// three-phase prepare/commit/abort pattern keeps the generation uncommitted
@@ -553,6 +556,9 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	// candidate.
 	deps.WAFEffective = f.WAFEffective
 	deps.WAFDiagnosisPolicy = f.WAFDiagnosisPolicy
+	if f.wafVerification != nil {
+		deps.WAFVerification = f.wafVerification.Lookup
+	}
 	deps.EvaluateWAF = f.HandleAdminWAFEvaluate
 	deps.WAFInvestigation = f.WAFInvestigationSnapshot
 	deps.ObserveSecurityPosture = metrics.ObserveSecurityPostureFindings
@@ -588,6 +594,9 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	srv.PluginModuleChanges = f.PluginModuleChanges
 	srv.CacheCutoverResult = f.CacheCutoverResult
 	srv.WAFSourceDigests = f.WAFSourceDigests
+	if waf.Compiled {
+		srv.WAFVerificationPublication = f.wafVerificationPublication
+	}
 	srv.InspectionRequirement = f.InspectionRequirement
 	srv.OnReloadStart = metrics.ReloadStarted
 	srv.OnReloadComplete = metrics.ObserveReload

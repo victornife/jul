@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"jul/internal/backendtls"
+	"jul/internal/config"
+	"jul/internal/waf"
 )
 
 func TestLiveSnapshotBindsBackendTLSInputsToServingGeneration(t *testing.T) {
@@ -114,7 +116,7 @@ func TestStoreRuntimeStateStampsActivation(t *testing.T) {
 	}
 	s.storeRuntimeState(&runtimeState{Generation: 1, EffectiveVersion: "ev1:a", newActivation: true})
 	if got := s.LiveSnapshot(); got.ActivationID <= firstID || !got.PublishedAt.After(first) ||
-		got.PreviousPublication != (ServingPublication{Generation: 1, ActivationID: firstID, At: first}) {
+		got.PreviousPublication != (ServingPublication{Generation: 1, ActivationID: firstID, At: first, EffectiveVersion: "ev1:a"}) {
 		t.Fatal("same-fingerprint publication did not advance the activation identity")
 	}
 
@@ -129,9 +131,38 @@ func TestStoreRuntimeStateStampsActivation(t *testing.T) {
 			t.Fatalf("generation %d version %s kept activation %v", next.Generation, next.EffectiveVersion, got)
 		}
 		if got := s.LiveSnapshot(); got.ActivationID <= before.ActivationID ||
-			got.PreviousPublication != (ServingPublication{Generation: before.Generation, ActivationID: before.ActivationID, At: before.PublishedAt}) {
+			got.PreviousPublication != (ServingPublication{Generation: before.Generation, ActivationID: before.ActivationID, At: before.PublishedAt,
+				EffectiveVersion: before.EffectiveVersion}) {
 			t.Fatalf("publication did not retain actual predecessor: %+v", got.PreviousPublication)
 		}
+	}
+}
+
+func TestWAFVerificationPublicationRetainsOnlyTheInstalledPredecessor(t *testing.T) {
+	candidate := &waf.InstalledVerification{Generation: 2, Routes: map[string]waf.VerificationRoute{"affected": {
+		Scope: "global", Policy: waf.VerificationPolicy{Policy: "deployed-candidate"},
+	}}}
+	restored := &waf.InstalledVerification{Generation: 3}
+	var generations []uint64
+	s := &Server{WAFVerificationPublication: func(generation uint64, _ *config.Config) *waf.InstalledVerification {
+		generations = append(generations, generation)
+		switch generation {
+		case 2:
+			return candidate
+		case 3:
+			return restored
+		}
+		return nil
+	}}
+	s.storeRuntimeState(&runtimeState{Generation: 2, EffectiveVersion: "ev1:candidate"})
+	promoted := s.LiveSnapshot()
+	s.storeRuntimeState(&runtimeState{Generation: 2, EffectiveVersion: "ev1:candidate"})
+	s.storeRuntimeState(&runtimeState{Generation: 3, EffectiveVersion: "ev1:baseline"})
+	previous := s.LiveSnapshot().PreviousPublication
+	if len(generations) != 2 || generations[0] != 2 || generations[1] != 3 ||
+		previous.Generation != promoted.Generation || previous.ActivationID != promoted.ActivationID ||
+		previous.EffectiveVersion != promoted.EffectiveVersion || previous.WAF != candidate {
+		t.Fatalf("installed predecessor=%+v; WAF identities captured at %v", previous, generations)
 	}
 }
 

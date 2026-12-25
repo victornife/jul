@@ -111,6 +111,8 @@ type WAFPolicySummary struct {
 	// an unkeyed offline dictionary verifier.
 	ExternalFiles  int           `json:"external_files"`
 	ExternalDigest string        `json:"external_digest,omitempty"`
+	AssetState     string        `json:"-"`
+	AssetSet       string        `json:"-"`
 	PolicyDigest   string        `json:"policy_digest,omitempty"`
 	InlineRules    bool          `json:"inline_rules"`
 	Rules          WAFRuleCounts `json:"rules"`

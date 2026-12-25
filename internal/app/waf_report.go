@@ -225,6 +225,8 @@ func wafPolicySummary(info waf.PolicyInfo) *admin.WAFPolicySummary {
 		RuleFilesConfigured:          info.RuleFilesConfigured,
 		ExternalFiles:                info.ExternalFiles,
 		ExternalDigest:               info.ExternalDigest,
+		AssetState:                   info.AssetState,
+		AssetSet:                     info.AssetSet,
 		PolicyDigest:                 info.PolicyDigest,
 		InlineRules:                  info.InlineRules,
 		Rules: admin.WAFRuleCounts{
@@ -1068,6 +1070,67 @@ func (f *HandlerFactory) WAFDiagnosisPolicy() *admin.WAFEffectivePolicy {
 	f.moduleMu.Lock()
 	defer f.moduleMu.Unlock()
 	return f.liveWAF
+}
+
+func (f *HandlerFactory) wafVerificationPublication(generation uint64, cfg *config.Config) *waf.InstalledVerification {
+	p := f.WAFDiagnosisPolicy()
+	if cfg == nil || p == nil || p.Generation != generation || len(p.Overrides) > waf.MaxVerificationRoutes ||
+		p.Global == nil && p.OverrideRoutes == 0 {
+		return nil
+	}
+	identity := func(summary *admin.WAFPolicySummary) waf.VerificationPolicy {
+		if summary == nil {
+			return waf.VerificationPolicy{}
+		}
+		return waf.VerificationPolicy{Mode: summary.Mode, Policy: summary.PolicyDigest, External: summary.ExternalDigest,
+			AssetState: summary.AssetState, AssetSet: summary.AssetSet}
+	}
+	overrides := make(map[[2]string]*admin.WAFPolicySummary, len(p.Overrides))
+	for _, ov := range p.Overrides {
+		if ov.RouteID == "" {
+			continue
+		}
+		key := [2]string{ov.RouteID, ov.Listen}
+		if _, duplicate := overrides[key]; duplicate {
+			return nil
+		}
+		if ov.Enabled {
+			overrides[key] = ov.Policy
+		} else {
+			overrides[key] = nil
+		}
+	}
+	out := &waf.InstalledVerification{Generation: p.Generation, Routes: make(map[string]waf.VerificationRoute)}
+	for i := range cfg.Servers {
+		srv := &cfg.Servers[i]
+		for j := range srv.Locations {
+			loc := &srv.Locations[j]
+			if loc.RouteID == nil || *loc.RouteID == "" {
+				continue
+			}
+			id := *loc.RouteID
+			mode := p.RouteProtection[wafRouteIdentityKey(*srv, *loc, 0)]
+			if mode != "block" && mode != "detect" {
+				continue
+			}
+			if _, duplicate := out.Routes[id]; duplicate || len(out.Routes) >= waf.MaxVerificationRoutes ||
+				len(id) > waf.MaxVerificationRouteID || len(srv.Listen) > waf.MaxVerificationListen {
+				return nil
+			}
+			scope, policy := "global", p.Global
+			if loc.WAF != nil {
+				scope, policy = "override", overrides[[2]string{id, srv.Listen}]
+			}
+			if policy == nil || policy.Mode != mode {
+				continue
+			}
+			out.Routes[id] = waf.VerificationRoute{
+				Listen: srv.Listen, Scope: scope, Policy: identity(policy),
+				Binding: waf.VerificationRouteBinding(f.Versions, *srv, *loc),
+			}
+		}
+	}
+	return out
 }
 
 func (f *HandlerFactory) wafEffectiveSnapshot(updateMetrics bool) *admin.WAFEffectivePolicy {

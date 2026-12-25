@@ -713,6 +713,8 @@ func TestRemoteDiagnoseReloadRejectsCrossQuestionArguments(t *testing.T) {
 		{"change needs a route ID", []string{"--question", "change", "--host", "example.test", "--path", "/"}, "--route-id is required for the change question"},
 		{"change references on another question", []string{"--question", "route", "--prior-activation", "3"}, "recovery references apply to the change question only"},
 		{"arbitrary change window", []string{"--question", "change", "--route-id", "api", "--window-seconds", "30"}, "--window-seconds applies to triage only"},
+		{"missing WAF verification input", []string{"--question", "waf_verify"}, "requires --waf-verification-file"},
+		{"WAF verification input on another question", []string{"--question", "route", "--host", "example.test", "--path", "/", "--waf-verification-file", "unused"}, "requires --waf-verification-file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withRemoteOutput(t, func(out, errOut *bytes.Buffer) {

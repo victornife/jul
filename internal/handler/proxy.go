@@ -444,7 +444,7 @@ type httpProxyFailure struct {
 func (e *httpProxyFailure) Unwrap() error { return e.error }
 
 func recordProxyResponder(ctx context.Context, backend string, status int) {
-	middleware.SetUpstreamResponder(ctx, backend)
+	middleware.SetHTTPUpstreamResponder(ctx, backend, status)
 	if status >= 500 && status < 600 {
 		middleware.RecordHTTPOutcome(ctx, middleware.HTTPRelayedBackend5xx, status)
 	} else {

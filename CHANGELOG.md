@@ -15,6 +15,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Verify reviewed [WAF policy changes and exact recovery](docs/waf.md#verify-a-policy-change-and-exact-recovery)
+  from Diagnose using terminal publication, native asset verification and
+  independent live traffic evidence. Diagnose neither replays nor publishes.
+
 - Diagnose process and inspection resource pressure and pre-HTTP listener
   connection waits [without a request ID](docs/diagnostics.md#diagnose-resource-pressure).
 

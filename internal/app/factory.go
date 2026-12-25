@@ -73,6 +73,7 @@ type HandlerFactory struct {
 	Inspection       *inspection.Governor    // process-owned; shared by the plugin and WAF request paths
 	Versions         *versionid.Context      // private effective-version context (#649)
 	WAFInvestigation *waf.InvestigationStore // bounded WAF transaction investigation buffer (#632)
+	wafVerification  *waf.VerificationStore
 	QuotaRuntime     *quotaRuntime           // process-owned admission state for named application quotas
 	AdmissionRuntime *admissionRuntime       // process-owned early-attempt and reserved-slot state
 	DownloadBudget   *downloadbudget.Manager // process-owned response-byte budget and transition fence
@@ -926,6 +927,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 					},
 					Versions:      f.Versions,
 					Investigation: invStore,
+					Verification:  f.wafVerification,
 					Governor:      f.Inspection,
 				})
 				if err != nil {

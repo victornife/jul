@@ -811,7 +811,8 @@ override entries, charged at 2 KiB each against the shared budget. A full ring
 and the maximum override view fit within 320 records and 164 KiB when an
 exact match is unique. An exact retained event bound to the serving generation
 and compiled policy returns `waf.event_observed`.
-It keeps mode, phases, outcome, origin contact/status, client status and partial
+It keeps declared mode, transaction-effective enforcement, native decision
+type, phases, outcome, origin contact/status, client status and partial
 delivery separate; it does not copy matched rule details or request data. A
 superseded generation or policy yields historical context only. On a non-WAF
 build the result is `waf.capability_unavailable`; disabled collection and a
@@ -821,7 +822,32 @@ None establishes that a request passed inspection. See the
 and [fixture ground truth](../../examples/ask-jul-baseline/diagnose/ground-truth.json),
 `W1`–`W10`, including an exact override event in a full ring.
 
-For both questions, selector rejection precedes evidence access. The handler
+`waf_verify` accepts a signed native review, an authorized publication
+reference, and independent exact traffic references. It returns separate
+evaluation, publication, installed and previous policy, assets, benign exchange,
+protection control and sibling control postconditions. A scoped `wob_…` observation is a
+native decision, not a request ID hint: it is stamped by the WAF transaction
+and can bind a native proxy responder even with access logs and tracing off.
+The separate 64-entry, two-minute observational ring holds no raw request
+data. A private node-keyed projection of eligible bodyless traffic binds the
+benign and protection observations to the reviewed controls. Neither a similar
+status nor a guard rejection substitutes for the reviewed enforcing policy.
+The baseline benign control must match the incident's uniquely attributed
+native denying rule; the original request itself is not retained or replayed.
+The current boot, published activation, stable route and listener, effective
+WAF owner and mode, and keyed compiled and external policy identities must
+agree. For managed configuration the native terminal publication receipt is
+required; for file ownership use the immediately consecutive installed
+activation and matched config. Recovery requires the immediately preceding
+native activation to have installed the reviewed route and effective selector
+on that listener under the reviewed candidate scope; a matching policy alone
+does not prove this. The fresh native asset check must start after restoration
+and match the paths and bytes actually resolved for the deployment.
+No external assets and unavailable asset provenance are distinct. See the
+[WAF verification runbook](../waf.md#verify-a-policy-change-and-exact-recovery).
+The finding never evaluates, publishes, reads asset files or sends traffic.
+
+For these questions, selector rejection precedes evidence access. The handler
 then checks target, authority, reference generation and read admission in that
 order. Readers enforce the two-second deadline and one-in-flight slot per
 principal; authority and serving identity must still hold before evidence can

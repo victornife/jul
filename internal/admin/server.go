@@ -494,6 +494,7 @@ type Deps struct {
 	// enforces (#440). Nil omits waf_effective from /api/security.
 	WAFEffective       func() *WAFEffectivePolicy
 	WAFDiagnosisPolicy func() *WAFEffectivePolicy
+	WAFVerification    func(string, time.Time) (waf.VerificationExchange, string)
 
 	// EvaluateWAF runs or records a bounded synthetic fixture evaluation for
 	// the serving or candidate WAF policy (#630).

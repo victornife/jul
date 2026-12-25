@@ -341,6 +341,7 @@ func policyInfo(cfg config.WAFConfig, counts RuleCounts, rec *sourceRecorder, ve
 	info.HasCustomTuningDirectives = rec.hasCustomTuning() || DetectCustomTuningDirectives(cfg.InlineRules)
 	var rawSum [32]byte
 	info.ExternalFiles, info.ExternalDigest, rawSum = rec.identity(versions)
+	info.AssetState, info.AssetSet = rec.deploymentAssets(versions)
 	polBytes := canonicalPolicyBytes(cfg, info, rawSum)
 	polSum := sha256.Sum256(polBytes)
 	info.PolicyDigest = versions.Digest("waf-compiled-policy-v1", polBytes)

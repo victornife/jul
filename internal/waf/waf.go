@@ -50,6 +50,7 @@ type Options struct {
 	Hooks         Hooks
 	Versions      *versionid.Context
 	Investigation *InvestigationStore
+	Verification  *VerificationStore
 	// Governor is the process inspection governor (ADR 0032). When set,
 	// every transaction is admitted, slotted and charged through it and
 	// only Jul's audit writer and formatters are accepted. Nil keeps the
