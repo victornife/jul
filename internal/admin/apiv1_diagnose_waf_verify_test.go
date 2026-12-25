@@ -4,6 +4,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"jul/internal/adminapi"
 	"jul/internal/config"
+	"jul/internal/diagnose"
 	"jul/internal/server"
 	"jul/internal/versionid"
 	"jul/internal/waf"
@@ -468,10 +470,12 @@ func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, publication, policy, assets, code  string
+		assetReaderState                         string
 		recovery, fileOwned, missing, pending    bool
 		rejected, stale, wrongOperation          bool
 		wrongPrevious, wrongAuthority, duplicate bool
 		noPrior, presentAssets, noObservations   bool
+		signedAssets                             bool
 	}{
 		{name: "missing receipt", missing: true, publication: "receipt_unavailable"},
 		{name: "pending receipt", pending: true, publication: "receipt_pending"},
@@ -490,6 +494,12 @@ func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
 		{name: "rollback missing exact promotion", recovery: true, missing: true, publication: "promotion_receipt_unavailable_or_stale"},
 		{name: "old candidate installation unavailable", recovery: true, noPrior: true, publication: "confirmed", policy: "matched"},
 		{name: "restored with no current external asset proof", recovery: true, presentAssets: true, publication: "confirmed", policy: "matched", assets: "missing"},
+		{name: "signed proof without a live reader cannot prove recovery", recovery: true, presentAssets: true, signedAssets: true,
+			publication: "confirmed", policy: "matched", assets: "asset_check_unavailable"},
+		{name: "signed proof followed by asset drift cannot prove recovery", recovery: true, presentAssets: true, signedAssets: true,
+			assetReaderState: "asset_changed", publication: "confirmed", policy: "matched", assets: "asset_changed"},
+		{name: "signed proof and current assets prove recovery", recovery: true, presentAssets: true, signedAssets: true,
+			assetReaderState: "verified", publication: "confirmed", policy: "matched", assets: "verified", code: "waf.recovery_verified"},
 		{name: "rollback and fresh restored controls", recovery: true, publication: "confirmed", policy: "matched", assets: "no_external_assets", code: "waf.recovery_verified"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -536,6 +546,14 @@ func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
 			req := adminapi.WAFVerificationRequest{
 				Review: &review, ApplyID: promotion, Recovery: tc.recovery, BenignObservation: benignID, ProtectionObservation: protectionID,
 				SiblingObservation: siblingID, SiblingRouteID: sibling, ExpectedBenignStatus: 200, ExpectedSiblingStatus: 200,
+			}
+			if tc.signedAssets {
+				req.Assets = &adminapi.WAFAssetProof{
+					ReviewBinding: review.Binding, StartedAt: adminapi.Timestamp(live.PublishedAt.Add(time.Second)),
+					CheckedAt: adminapi.Timestamp(live.PublishedAt.Add(2 * time.Second)),
+					State:     "verified", AssetState: "present", AssetSet: assetSet,
+				}
+				req.Assets.Binding = req.Assets.Sign(versions)
 			}
 			registry := NewManagedApplyRegistry(0, 0)
 			record := func(id string, operation ApplyOperation, activation uint64, version string, rejected bool) ManagedApplyRecord {
@@ -614,6 +632,20 @@ func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
 			installed.IndexRouteIDs(cfg)
 			deps.WAFDiagnosisPolicy = func() *WAFEffectivePolicy { return installed }
 			reads := 0
+			const assetBytes = 19
+			assetReads := 0
+			if tc.assetReaderState != "" || tc.assets == "missing" {
+				deps.WAFVerificationAssets = func(ctx context.Context, generation uint64, scope, id string, records, bytes int) (string, int, int) {
+					assetReads++
+					if ctx.Err() != nil || generation != live.Generation || scope != "override" || id != route ||
+						records != diagnose.MaxRecords-4-3*waf.MaxVerificationExchanges ||
+						bytes <= assetBytes || bytes >= diagnose.MaxBytes-3*wafVerificationExchangeReadBytes {
+						t.Errorf("incorrect live asset scope or budget: generation=%d scope=%s route=%s records=%d bytes=%d ctx=%v",
+							generation, scope, id, records, bytes, ctx.Err())
+					}
+					return tc.assetReaderState, 1, assetBytes
+				}
+			}
 			if !tc.noObservations {
 				deps.WAFVerification = func(id string, _ time.Time) (waf.VerificationExchange, string) {
 					reads++
@@ -664,8 +696,18 @@ func TestWAFVerificationJoinsNativePublicationAndLiveControls(t *testing.T) {
 			if tc.recovery {
 				wantRecords++
 			}
-			if tc.code != "" && d.Provenance.RecordsRead != wantRecords {
+			wantAssetReads := 0
+			if tc.assetReaderState != "" {
+				wantAssetReads = 1
+			}
+			if assetReads != wantAssetReads {
+				t.Fatalf("live asset reads=%d, want %d: %s", assetReads, wantAssetReads, got)
+			}
+			if (tc.code != "" || tc.signedAssets) && d.Provenance.RecordsRead != wantRecords+wantAssetReads {
 				t.Fatalf("verification charged more than the exact routes, controls and receipts: %s", got)
+			}
+			if tc.signedAssets && (v.Benign != "confirmed" || v.Protection != "confirmed" || v.Sibling != "confirmed") {
+				t.Fatalf("asset result must be independent of the traffic controls: %s", got)
 			}
 		})
 	}
