@@ -299,6 +299,9 @@ type ConfigApplyCoordinator struct {
 	// write landing after the transaction's own terminal reassessment but
 	// before the gate clears is not lost until an unrelated later trigger.
 	driftAssessmentPending bool
+
+	// Startup reconciliation owns the disk baseline before requests can mutate it.
+	startupReconciling bool // guarded by applyMu
 }
 
 // ApplyRaw applies a raw configuration bytes slice. It is the hot-apply entry
@@ -337,6 +340,9 @@ func (c *ConfigApplyCoordinator) ApplyRaw(ctx admin.ApplyRequestContext, data []
 
 	if mode == "" {
 		mode = ApplyHot
+	}
+	if c.startupReconciling {
+		return ApplyResult{Mode: mode, Message: startupReconciliationPending}, nil
 	}
 
 	// H-02: refresh authoritative planned-restart state from disk/runtime
