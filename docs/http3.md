@@ -57,15 +57,10 @@ server_names = ["example.com"]
 | `Alt-Svc` | `h3=":443"; ma=86400` | "HTTP/3 is available on the same port for 24 hours" |
 | `Alt-Svc` | `clear` | "Stop trying HTTP/3 on this port" (RFC 7838 §3) |
 
-The header is added to TCP responses on an address whose HTTP/3 state is not
-`none`, replacing any origin value. On HTTP/3 responses Jul removes an
-origin `Alt-Svc` so it cannot override the listener's advertisement. `ma`
-is the `alt_svc_max_age` config value. With no local advertisement
-(`none`), an origin may still send its own header.
+Jul replaces origin `Alt-Svc` on TCP unless its state is `none`, and strips
+it on HTTP/3. `ma` is the `alt_svc_max_age` value.
 
-Each listener's advertisement is one of three states, held in an atomic
-per-address value (`DynamicAltSvc`) rather than baked into the handler at
-bind time:
+`DynamicAltSvc` stores one atomic advertisement state per listener address:
 
 | State | Header sent | When |
 | --- | --- | --- |
@@ -102,6 +97,29 @@ Jul cannot force an immediate re-check. See
 | `-tags http3` | `enabled = false` or absent | No QUIC listener |
 | no tag | `enabled = true` | Startup error: "rebuild with -tags http3" |
 | no tag | `enabled = false` or absent | No error; TCP only |
+
+### Configuration defaults
+
+| Field | Default | Range |
+| --- | --- | --- |
+| `enabled` | `false` | boolean |
+| `alt_svc_max_age` | `86400` (24h) | positive integer, seconds |
+
+### Listener limits on HTTP/3
+
+The QUIC listener shares its address with a TCP listener and honours that
+listener's limits:
+
+| Setting | Effect on HTTP/3 |
+| --- | --- |
+| `max_header_bytes` | Bounds a request's HEADERS frame (`http3.Server.MaxHeaderBytes`). |
+| `idle_timeout` | Closes a connection idle at the QUIC layer (`MaxIdleTimeout`, negotiated down to the client's value if lower) and at the HTTP/3 layer. |
+| `[rate_limit].max_conns` | Caps concurrently served QUIC connections per listener, counted separately from TCP. Like the TCP cap, an extra connection waits for a slot; beyond quic-go's accept queue (32) further handshakes are refused. Hot-reloadable. |
+| `read_header_timeout` | Not applied. quic-go has no per-stream header deadline; a stalled handshake is bounded by the QUIC handshake idle timeout (5 s) and an idle connection by `idle_timeout`. |
+| `read_timeout` / `write_timeout` | Not applied (both are off by default on TCP too). |
+
+0-RTT is disabled explicitly: early data is never accepted, so it cannot be
+replayed into a handler.
 
 ## Diagnose a listener
 
@@ -184,29 +202,6 @@ then recovers with the packaged service. It does not expose a production
 fault endpoint. The protected tests use isolated loopback origins and
 explicit trust, not an insecure TLS bypass.
 
-### Configuration defaults
-
-| Field | Default | Range |
-| --- | --- | --- |
-| `enabled` | `false` | boolean |
-| `alt_svc_max_age` | `86400` (24h) | positive integer, seconds |
-
-### Listener limits on HTTP/3
-
-The QUIC listener shares its address with a TCP listener and honours that
-listener's limits:
-
-| Setting | Effect on HTTP/3 |
-| --- | --- |
-| `max_header_bytes` | Bounds a request's HEADERS frame (`http3.Server.MaxHeaderBytes`). |
-| `idle_timeout` | Closes a connection idle at the QUIC layer (`MaxIdleTimeout`, negotiated down to the client's value if lower) and at the HTTP/3 layer. |
-| `[rate_limit].max_conns` | Caps concurrently served QUIC connections per listener, counted separately from TCP. Like the TCP cap, an extra connection waits for a slot; beyond quic-go's accept queue (32) further handshakes are refused. Hot-reloadable. |
-| `read_header_timeout` | Not applied. quic-go has no per-stream header deadline; a stalled handshake is bounded by the QUIC handshake idle timeout (5 s) and an idle connection by `idle_timeout`. |
-| `read_timeout` / `write_timeout` | Not applied (both are off by default on TCP too). |
-
-0-RTT is disabled explicitly: early data is never accepted, so it cannot be
-replayed into a handler.
-
 ## TLS and mutual-TLS parity
 
 HTTP/3 is created from a clone of the fully prepared TLS policy used by the
@@ -260,9 +255,8 @@ staging. The admin listener's client-auth policy still requires a restart.
    effect until the process is restarted.
 
 3. **UDP port sharing with TCP.** The QUIC listener binds the same address as
-   the TCP listener but over UDP. A local UDP socket bind failure at cold
-   startup leaves TCP serving and explicitly clears the advertisement.
-   Jul logs the failure and Diagnose reports its bounded local reason.
+   the TCP listener but over UDP. A cold-start UDP bind error leaves TCP
+   serving with `Alt-Svc: clear`. Diagnose reports the local reason.
    Reload staging still rejects an unbindable candidate.
 
 4. **Static certificate-file replacement is hot, like the sibling TCP
