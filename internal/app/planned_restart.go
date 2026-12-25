@@ -480,6 +480,15 @@ func (s *PlannedRestartStore) ClearStagingArtifacts() error {
 // divergence; call SetExternalDivergence separately for that. Failures mark
 // the store inconsistent (fail-closed) and return an error.
 func (s *PlannedRestartStore) Refresh() error {
+	return s.refresh(nil)
+}
+
+type plannedRestartStartup struct {
+	loadedRawSHA256 string
+	quicFailed      bool
+}
+
+func (s *PlannedRestartStore) refresh(startup *plannedRestartStartup) error {
 	if s == nil || s.ConfigPath == "" {
 		return nil
 	}
@@ -519,6 +528,11 @@ func (s *PlannedRestartStore) Refresh() error {
 	case plannedRestartStatePrepared:
 		switch diskDigest {
 		case marker.BaseRawSHA256:
+			if startup != nil && startup.loadedRawSHA256 != diskDigest {
+				s.pending = false
+				s.inconsistent = true
+				return errors.New("planned-restart startup: disk does not match the loaded configuration; recovery files preserved")
+			}
 			// Write never completed; config is the original base. Remove marker
 			// and backup: the process is starting clean.
 			_ = os.Remove(s.markerPath())
@@ -587,6 +601,16 @@ func (s *PlannedRestartStore) Refresh() error {
 
 	case plannedRestartStateStaged:
 		if diskDigest == marker.StagedRawSHA256 {
+			if startup != nil && !startup.quicFailed && startup.loadedRawSHA256 == diskDigest {
+				// The exact staged bytes were loaded and successfully started.
+				_ = os.Remove(s.markerPath())
+				_ = os.Remove(s.backupPath())
+				s.pending = false
+				s.raw = nil
+				s.baseRaw = nil
+				s.inconsistent = false
+				return nil
+			}
 			s.pending = true
 			if s.baseRaw == nil {
 				if base, rerr := readConfigFile(s.backupPath()); rerr == nil {
@@ -785,53 +809,61 @@ func (s *PlannedRestartStore) Discard() ([]byte, bool) {
 // untouched. The caller is responsible for suppressing the file-watcher echo
 // of the restoration write.
 func (s *PlannedRestartStore) DiscardSafe(liveServingVersion string) (restoredBytes []byte, err error) {
+	restoredBytes, _, err = s.discardSafe(liveServingVersion, false)
+	return restoredBytes, err
+}
+
+func (s *PlannedRestartStore) discardSafe(liveServingVersion string, degradedStagedBoot bool) ([]byte, bool, error) {
 	if s == nil || s.ConfigPath == "" {
-		return nil, ErrNoManagedPendingRestart
+		return nil, false, ErrNoManagedPendingRestart
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	marker, err := s.loadMarkerLocked()
 	if err != nil || marker == nil {
-		return nil, ErrNoManagedPendingRestart
+		return nil, false, ErrNoManagedPendingRestart
 	}
 	if marker.State != plannedRestartStateStaged {
-		return nil, ErrNoManagedPendingRestart
+		return nil, false, ErrNoManagedPendingRestart
 	}
 
 	// Verify current disk digest matches the staged digest.
 	currentDisk, err := readConfigFile(s.ConfigPath)
 	if err != nil {
-		return nil, fmt.Errorf("discard: cannot read current config: %w", err)
+		return nil, false, fmt.Errorf("discard: cannot read current config: %w", err)
 	}
 	if sha256Hex(currentDisk) != marker.StagedRawSHA256 {
-		return nil, ErrInconsistentState
+		return nil, false, ErrInconsistentState
 	}
 
 	// Legacy/unknown identifiers cannot be used to authorize a restoration.
 	// Preserve them privately for raw-digest recovery, but never skip this fence.
 	if versionid.Comparison(liveServingVersion, marker.BaseServingVersion) != "same_context" ||
 		versionid.Comparison(marker.StagedVersion, marker.BaseServingVersion) != "same_context" {
-		return nil, fmt.Errorf("%w: effective version context is unverifiable; restore the original key or restart to serve the staged configuration", ErrServingVersionChanged)
+		return nil, false, fmt.Errorf("%w: effective version context is unverifiable; restore the original key or restart to serve the staged configuration", ErrServingVersionChanged)
 	}
 
 	// Verify the live serving version matches the base (what the running process
 	// started with). If a concurrent reload promoted a different config to live,
 	// restoring the backup would silently undo that reload.
-	if liveServingVersion != "" && marker.BaseServingVersion != "" &&
-		liveServingVersion != marker.BaseServingVersion {
-		return nil, ErrServingVersionChanged
+	needsRestart := liveServingVersion != marker.BaseServingVersion
+	if needsRestart && (!degradedStagedBoot || liveServingVersion != marker.StagedVersion) {
+		return nil, false, ErrServingVersionChanged
 	}
 
 	// Load the backup bytes.
 	backupBytes, err := readConfigFile(s.backupPath())
 	if err != nil {
-		return nil, fmt.Errorf("discard: cannot read backup: %w", err)
+		return nil, false, fmt.Errorf("discard: cannot read backup: %w", err)
+	}
+	if sha256Hex(backupBytes) != marker.BaseRawSHA256 {
+		return nil, false, ErrInconsistentState
 	}
 
 	// Atomically restore the backup to the active config path.
 	if err := atomicfile.Write(s.ConfigPath, backupBytes, 0o600); err != nil {
-		return nil, fmt.Errorf("discard: restore backup: %w", err)
+		return nil, false, fmt.Errorf("discard: restore backup: %w", err)
 	}
 
 	// Remove sidecar files only after the restore succeeds. A failure here
@@ -845,7 +877,7 @@ func (s *PlannedRestartStore) DiscardSafe(liveServingVersion string) (restoredBy
 	s.stagedAt = time.Time{}
 	s.external = false
 	s.inconsistent = false
-	return backupBytes, nil
+	return backupBytes, needsRestart, nil
 }
 
 // SetExternalDivergence marks the store as externally divergent. This is used

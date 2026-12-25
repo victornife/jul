@@ -423,6 +423,34 @@ const DiagnosisDiscoverySchema = z.object({
   }).optional(),
 });
 
+const DiagnosisHTTP3Schema = z.object({
+  activation_id: z.number(),
+  compiled: z.boolean(),
+  listeners: z.array(z.string()),
+  more_listeners: z.boolean().optional(),
+  listener: z.object({
+    source: z.string(),
+    listen: z.string(),
+    tls: z.boolean(),
+    configured: z.boolean(),
+    quic_state: z.string(),
+    alt_svc: z.enum(["none", "advertise", "clear"]),
+    failure: z.string().optional(),
+    failed_at: z.string().optional(),
+    window_seconds: z.number(),
+    tcp_observation: z.string(),
+    http3_observation: z.string(),
+    certificate_verdict: z.string().optional(),
+    observations: z.array(z.object({
+      protocol: z.enum(["http/1.1", "h2", "h3"]),
+      activation_id: z.number(),
+      connection_activation_id: z.number().optional(),
+      state: z.string(),
+      time: z.string(),
+    })),
+  }).optional(),
+});
+
 export const DiagnosisSchema = z.object({
   schema: z.literal("jul.diagnosis.v1"),
   code: z.string(),
@@ -437,7 +465,7 @@ export const DiagnosisSchema = z.object({
     request_id: z.string().optional(),
     intended_target: z.string().optional(),
     question: z
-      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle", "change", "auth", "pressure", "admission", "discovery"])
+      .enum(["route", "cache", "upstream", "traffic", "waf", "reload", "disk", "tls", "backend_tls", "grpc", "triage", "lifecycle", "change", "auth", "pressure", "admission", "discovery", "http3"])
       .optional(),
     sni: z.string().optional(),
     tls_check: z.boolean().optional(),
@@ -461,6 +489,7 @@ export const DiagnosisSchema = z.object({
   pressure: DiagnosisPressureSchema.optional(),
   admission: DiagnosisAdmissionSchema.optional(),
   discovery: DiagnosisDiscoverySchema.optional(),
+  http3: DiagnosisHTTP3Schema.optional(),
   lifecycle: z
     .object({
       route_id: z.string().optional(),

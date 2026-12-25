@@ -11,11 +11,32 @@ import (
 	"time"
 
 	"jul/internal/admin"
+	"jul/internal/adminapi"
 	"jul/internal/atomicfile"
 	"jul/internal/config"
 	"jul/internal/lifecycle"
 	"jul/internal/server"
 )
+
+const startupReconciliationPending = "Startup configuration reconciliation is still in progress; retry after startup."
+
+// ReconcileStartupPlannedRestart finalizes only the staged bytes that were
+// loaded and started without a QUIC failure. It runs once after initial
+// publication, before managed-baseline reconciliation.
+func (c *ConfigApplyCoordinator) ReconcileStartupPlannedRestart(loadedRawSHA256 string) (quicFailed bool, err error) {
+	c.applyMu.Lock()
+	defer c.applyMu.Unlock()
+	quicFailed = startupQUICFailed(c.LiveSnapshot())
+	return quicFailed, c.PlannedRestart.refresh(&plannedRestartStartup{loadedRawSHA256: loadedRawSHA256, quicFailed: quicFailed})
+}
+
+func degradedStagedBoot(live server.LiveSnapshot) bool {
+	// The publication before the initial serving generation is a declaration
+	// with no handlers. A later reload is not a degraded staged boot.
+	return live.Generation != 0 &&
+		live.PreviousPublication.ActivationID != 0 && live.PreviousPublication.Generation == 0 &&
+		!live.ListenersChanging && startupQUICFailed(live)
+}
 
 // DiscardPlannedRestart clears any staged planned restart. When the store is
 // file-backed it performs the safety-verified discard from §17.5: it checks
@@ -39,6 +60,9 @@ func (c *ConfigApplyCoordinator) DiscardPlannedRestartWithContext(reqCtx admin.A
 	// Serialize with applyMu so refresh, discard, and apply cannot interleave.
 	c.applyMu.Lock()
 	defer c.applyMu.Unlock()
+	if c.startupReconciling {
+		return ApplyResult{Mode: ApplyHot, Message: startupReconciliationPending}, nil
+	}
 
 	// H-02: refresh authoritative state before deciding whether a discard is
 	// safe and what the marker contains.
@@ -104,11 +128,26 @@ func (c *ConfigApplyCoordinator) DiscardPlannedRestartWithContext(reqCtx admin.A
 
 	// File-backed safe discard.
 	if c.PlannedRestart.ConfigPath != "" {
-		var liveVersion string
-		if c.LiveSnapshot != nil {
-			liveVersion = c.currentServingVersion()
+		var release func()
+		if c.TryPinServingPublication != nil {
+			release = c.TryPinServingPublication()
+			if release == nil {
+				c.mu.Unlock()
+				err := fmt.Errorf("%w: a serving publication is in progress", ErrServingVersionChanged)
+				return ApplyResult{ApplyID: applyID, Mode: ApplyHot, Message: err.Error()}, err
+			}
 		}
-		restoredBytes, err := c.PlannedRestart.DiscardSafe(liveVersion)
+		var liveVersion string
+		var degradedBoot bool
+		if c.LiveSnapshot != nil {
+			live := c.LiveSnapshot()
+			liveVersion = c.servingVersion(live)
+			degradedBoot = degradedStagedBoot(live)
+		}
+		restoredBytes, needsRestart, err := c.PlannedRestart.discardSafe(liveVersion, degradedBoot)
+		if release != nil {
+			release()
+		}
 		if err != nil {
 			c.mu.Unlock()
 			return ApplyResult{
@@ -123,17 +162,29 @@ func (c *ConfigApplyCoordinator) DiscardPlannedRestartWithContext(reqCtx admin.A
 		restoreDigest := sha256.Sum256(restoredBytes)
 		c.suppressWatcher(restoreDigest)
 		result := ApplyResult{
-			ApplyID: applyID,
-			OK:      true,
-			Mode:    ApplyHot,
-			Message: "Planned restart discarded and previous configuration restored.",
+			ApplyID:  applyID,
+			OK:       true,
+			Mode:     ApplyHot,
+			Restored: true,
+			Message:  "Planned restart discarded and previous configuration restored.",
+		}
+		persisted := canonicalVersionFromRaw(restoredBytes)
+		if needsRestart {
+			result.Message = "Previous configuration restored on disk. The TCP-only boot is still serving the staged configuration; restart Jul to activate the restore."
+			result.AppOutcome = string(adminapi.OutcomeOwnedNotServing)
+			result.RestartRequired = true
+			result.PersistedVersion = persisted
+			result.ServingVersion = liveVersion
+			c.PlannedRestart.SetExternalDivergence(true)
 		}
 		// ADR 0019 §11.2.3: a verified discard rewinds the baseline to the
 		// restored bytes, the same as a T-write, so the discard is not
 		// mistaken for drift.
 		if c.Authority == AuthorityManaged && c.ManagedBaseline != nil {
-			if err := c.ManagedBaseline.CommitMark(restoredBytes, canonicalVersionFromRaw(restoredBytes)); err != nil {
+			if err := c.ManagedBaseline.CommitMark(restoredBytes, persisted); err != nil {
 				result.Degraded = append(result.Degraded, DegradedEntry{Kind: DegradedBaselineError, Message: "baseline could not be rewound after discard"})
+			} else if needsRestart {
+				c.ManagedBaseline.MarkDesiredAhead()
 			}
 		}
 		c.mu.Unlock()
@@ -174,7 +225,9 @@ func (c *ConfigApplyCoordinator) DiscardPlannedRestartWithContext(reqCtx admin.A
 func (c *ConfigApplyCoordinator) PlannedRestartStatus() *admin.PendingRestartStatus {
 	c.applyMu.Lock()
 	defer c.applyMu.Unlock()
-	_ = c.refreshStateLocked() // fail-closed: errors leave inconsistent flag set
+	if !c.startupReconciling {
+		_ = c.refreshStateLocked() // fail-closed: errors leave inconsistent flag set
+	}
 	return c.plannedRestartStatus()
 }
 

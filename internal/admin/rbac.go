@@ -230,6 +230,28 @@ func checkLegacyToken(r *http.Request, token string) bool {
 		subtle.ConstantTimeCompare([]byte(h[len(prefix):]), []byte(token)) == 1
 }
 
+// currentObservationCredential rechecks read access without renewing an OIDC session.
+func currentObservationCredential(r *http.Request, auth *authSnapshot) bool {
+	switch auth.mode {
+	case authModeRBAC:
+		var id rbac.Identity
+		var err error
+		if adminoidc.CookiePresented(r) {
+			if auth.oidc == nil {
+				return false
+			}
+			id, err = auth.oidc.Revalidate(r)
+		} else {
+			id, err = auth.policy.Authenticate(adminAuthorization(r), time.Now())
+		}
+		return err == nil && id.Has(rbac.StatusRead) && id.Has(rbac.ObservabilityRead)
+	case authModeLegacy:
+		return checkLegacyToken(r, auth.cfg.Token)
+	default:
+		return auth.mode == authModeOpen
+	}
+}
+
 // Multiple Authorization lines are ambiguous across intermediaries. Refuse
 // them before either the shared-token or RBAC policy interprets a credential.
 func adminAuthorization(r *http.Request) string {

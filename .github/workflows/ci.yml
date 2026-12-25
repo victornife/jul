@@ -1012,7 +1012,7 @@ jobs:
   console-e2e-real-server:
     name: console e2e (real server)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       CONSOLE_UI: internal/admin/ui
     steps:
@@ -1093,7 +1093,7 @@ jobs:
           go build -tags 'grpc console' -cover -coverpkg "$pkgs" -o "$JUL_GRPC_CONSOLE_BIN" ./cmd/jul
           go build -tags 'http3 console' -cover -coverpkg "$pkgs" -o "$JUL_MTLS_CONSOLE_BIN" ./cmd/jul
           go build -tags 'wasmplugins console' -cover -coverpkg "$pkgs,jul/internal/plugins" -o "$JUL_WASM_CONSOLE_BIN" ./cmd/jul
-          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|Reload Diagnose tracks|native selective reviews|Logs-off route triage|Client TLS Diagnose|Mutual TLS Diagnose|Cache Diagnose reviews|gRPC Diagnose and Propose|WASM revision review|Change Diagnose|Route Auth Diagnose|Listener Admission Diagnose' --reporter=github,html
+          pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'S1 Console|Reload Diagnose tracks|native selective reviews|Logs-off route triage|Client TLS Diagnose|Mutual TLS Diagnose|Cache Diagnose reviews|gRPC Diagnose and Propose|WASM revision review|Change Diagnose|Route Auth Diagnose|Listener Admission Diagnose|HTTP/3 Diagnose' --reporter=github,html
           go build -tags 'waf console' -cover -coverpkg "$pkgs,jul/internal/waf" -o "$JUL_WAF_CONTEXT_CONSOLE_BIN" ./cmd/jul
           pnpm --dir "$CONSOLE_UI" exec playwright test --project=diagnose-real-server --grep 'Diagnose never shows a resolved secret' --reporter=github
           go build -tags 'console waf wasmplugins' -cover -coverpkg "$pkgs" -o "$JUL_INSPECTION_CONSOLE_BIN" ./cmd/jul

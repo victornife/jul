@@ -151,6 +151,8 @@ type ConfigApplyCoordinator struct {
 	WatchDigest    *atomic.Pointer[[32]byte]
 	PlannedRestart *PlannedRestartStore
 	AuthGeneration func() string
+	// TryPinServingPublication fences the live identity during a disk restore.
+	TryPinServingPublication func() (release func())
 	// ReadConfigRaw reads the persisted config for baseline/CAS verification.
 	// Nil uses os.ReadFile(Path); tests may inject deterministic failures.
 	ReadConfigRaw func() ([]byte, error)
@@ -297,6 +299,9 @@ type ConfigApplyCoordinator struct {
 	// write landing after the transaction's own terminal reassessment but
 	// before the gate clears is not lost until an unrelated later trigger.
 	driftAssessmentPending bool
+
+	// Startup reconciliation owns the disk baseline before requests can mutate it.
+	startupReconciling bool // guarded by applyMu
 }
 
 // ApplyRaw applies a raw configuration bytes slice. It is the hot-apply entry
@@ -335,6 +340,9 @@ func (c *ConfigApplyCoordinator) ApplyRaw(ctx admin.ApplyRequestContext, data []
 
 	if mode == "" {
 		mode = ApplyHot
+	}
+	if c.startupReconciling {
+		return ApplyResult{Mode: mode, Message: startupReconciliationPending}, nil
 	}
 
 	// H-02: refresh authoritative planned-restart state from disk/runtime
@@ -426,8 +434,8 @@ func (c *ConfigApplyCoordinator) ApplyRaw(ctx admin.ApplyRequestContext, data []
 
 	// Block a new stage_restart when the planned-restart state would make it
 	// unsafe: external unmanaged divergence or post-reconciliation
-	// inconsistency. A managed_staged state is allowed and treated as a staged
-	// update (H-03).
+	// inconsistency. A managed staged restart normally allows updates, unless
+	// the staged configuration is already serving from a degraded boot.
 	if mode == ApplyStageRestart && c.PlannedRestart != nil {
 		st := c.PlannedRestart.State()
 		if st.State == PlannedRestartStateExternalDivergence || st.State == PlannedRestartStateInconsistent {
@@ -441,6 +449,18 @@ func (c *ConfigApplyCoordinator) ApplyRaw(ctx admin.ApplyRequestContext, data []
 				Message:        msg,
 				PendingRestart: c.plannedRestartStatus(),
 			}, nil
+		}
+		if st.State == PlannedRestartStateManagedStaged && c.PlannedRestart.ConfigPath != "" && c.LiveSnapshot != nil {
+			live := c.LiveSnapshot()
+			if degradedStagedBoot(live) {
+				marker, err := c.PlannedRestart.LoadMarker()
+				if err != nil || marker == nil || marker.StagedVersion == c.servingVersion(live) {
+					return ApplyResult{
+						Mode: mode, PendingRestart: c.plannedRestartStatus(),
+						Message: "Cannot replace the staged restart while it is serving from a degraded startup; discard it or complete a healthy restart first.",
+					}, nil
+				}
+			}
 		}
 	}
 
@@ -1024,7 +1044,10 @@ func (c *ConfigApplyCoordinator) currentServingVersion() string {
 	if c.LiveSnapshot == nil {
 		return ""
 	}
-	snapshot := c.LiveSnapshot()
+	return c.servingVersion(c.LiveSnapshot())
+}
+
+func (c *ConfigApplyCoordinator) servingVersion(snapshot server.LiveSnapshot) string {
 	if snapshot.EffectiveVersion != "" {
 		return snapshot.EffectiveVersion
 	}

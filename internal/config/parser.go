@@ -6,6 +6,7 @@ package config
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -58,8 +59,13 @@ func (s *TOMLSource) Load() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%q: %w", s.Path, err)
 	}
+	cfg.sourceSHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
 	return cfg, nil
 }
+
+// SourceSHA256 is the digest of the exact file bytes decoded by TOMLSource.Load.
+// Configs constructed in memory or cloned have no file provenance.
+func (c *Config) SourceSHA256() string { return c.sourceSHA256 }
 
 func readTOMLSource(path string) ([]byte, error) {
 	const limit = 16 << 20
@@ -724,7 +730,7 @@ func (c *Config) Clone() (*Config, error) {
 }
 
 // SameValues reports whether a and b carry identical configuration values,
-// ignoring transient secret-resolution bookkeeping stored on Config.
+// ignoring transient secret-resolution and file provenance stored on Config.
 func SameValues(a, b *Config) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -732,6 +738,7 @@ func SameValues(a, b *Config) bool {
 	aa, bb := *a, *b
 	aa.secretsResolved, aa.redaction = false, StateAlias{}
 	bb.secretsResolved, bb.redaction = false, StateAlias{}
+	aa.sourceSHA256, bb.sourceSHA256 = "", ""
 	return reflect.DeepEqual(&aa, &bb)
 }
 

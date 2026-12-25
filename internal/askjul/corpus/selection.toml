@@ -698,7 +698,7 @@ exclude = ["Configuration reference", "GA status"]
 [[documents]]
 source = "docs/remote-cli.md"
 prefix = "remote"
-exclude = ["Diagnose route authentication", "Diagnose process pressure and listener admission", "Diagnose a discovery pool"]
+exclude = ["Diagnose route authentication", "Diagnose process pressure and listener admission", "Diagnose a discovery pool", "Diagnose an HTTP/3 listener"]
 
 [documents.section_capabilities]
 "WAF outcome events (`jul waf events`)" = ["waf"]
@@ -840,7 +840,7 @@ split = ["Quick start", "Configuration reference", "Behaviour matrix", "DNS-01 w
 [[documents]]
 source = "docs/http3.md"
 prefix = "http3"
-exclude = ["Benchmarks", "GA status"]
+exclude = ["Benchmarks", "GA status", "Diagnose a listener"]
 capabilities = ["http3"]
 
 [[documents]]

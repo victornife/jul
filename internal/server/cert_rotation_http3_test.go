@@ -284,19 +284,25 @@ func TestReloadRotatesHTTP3CertificateWithoutRebind(t *testing.T) {
 
 	trA := h3ClientTrusting(t, certA)
 	defer func() { _ = trA.Close() }()
-	respA, err := getH3(t, trA, addr)
-	if err != nil {
-		select {
-		case <-stopped:
-			t.Fatalf("server stopped before certificate A request: %v (request: %v)", runErr, err)
-		default:
+	originalActivation := srv.LiveSnapshot().ActivationID
+	awaitSample := func(handler, connection uint64) {
+		t.Helper()
+		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+			live := srv.LiveSnapshot()
+			samples := live.Listeners[addr].ProtocolObservations(live.ActivationID, time.Now())
+			for _, sample := range samples {
+				if sample.Protocol == "h3" && sample.ActivationID == handler && sample.ConnectionActivation == connection {
+					return
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no H3 sample with handler activation %d and connection activation %d: %+v", handler, connection, samples)
+			}
 		}
-		t.Fatalf("HTTP/3 request against certificate A never succeeded: %v", err)
 	}
-	_ = respA.Body.Close()
-	if respA.ProtoMajor != 3 {
-		t.Fatalf("proto = %q, want HTTP/3", respA.Proto)
-	}
+	originalClient := &http.Client{Transport: trA, Timeout: 3 * time.Second}
+	checkHTTP3FixtureExchange(t, originalClient, addr, "ok", "", 3)
+	awaitSample(originalActivation, originalActivation)
 
 	next := withH3(certB, keyB)
 	src.set(next, nil)
@@ -305,6 +311,15 @@ func TestReloadRotatesHTTP3CertificateWithoutRebind(t *testing.T) {
 	if result := <-resultCh; result.Outcome != ReloadAppliedLive {
 		t.Fatalf("reload outcome = %+v", result)
 	}
+	currentActivation := srv.LiveSnapshot().ActivationID
+	if currentActivation == originalActivation {
+		t.Fatal("certificate rotation did not advance the serving activation")
+	}
+	// A reused TLS connection only verifies progress on the current handler,
+	// not acceptance of a new QUIC connection after publication.
+	checkHTTP3FixtureExchange(t, originalClient, addr, "ok", "", 3)
+	awaitSample(currentActivation, originalActivation)
+	awaitSample(originalActivation, originalActivation)
 
 	// A client that only trusts A must now be refused: the live provider no
 	// longer serves A on new handshakes. The listener has been up and serving
@@ -337,4 +352,5 @@ func TestReloadRotatesHTTP3CertificateWithoutRebind(t *testing.T) {
 	if respB.ProtoMajor != 3 {
 		t.Fatalf("proto = %q, want HTTP/3", respB.Proto)
 	}
+	awaitSample(currentActivation, currentActivation)
 }

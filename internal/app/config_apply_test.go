@@ -73,6 +73,53 @@ func restartRequiredConfigRaw(t *testing.T, listen string) []byte {
 	return raw
 }
 
+func TestStartupReconciliationOwnsPlannedRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jul.toml")
+	base := validConfigRaw(t, ":8080")
+	staged := restartRequiredConfigRaw(t, ":8080")
+	store := NewFilePlannedRestartStore(path)
+	if err := store.StageManaged(base, staged, PlannedRestartMarker{
+		BaseServingVersion: "base", StagedVersion: "staged", StagedRawSHA256: sha256Hex(staged), PendingSubsystems: []string{"cache"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, staged, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PromoteToStaged(staged); err != nil {
+		t.Fatal(err)
+	}
+	c := &ConfigApplyCoordinator{
+		Authority: AuthorityManaged, PlannedRestart: store, ManagedBaseline: NewManagedBaselineStore(path),
+		startupReconciling: true, LiveSnapshot: func() server.LiveSnapshot { return server.LiveSnapshot{} },
+		RefreshState: func() error {
+			t.Fatal("early status or mutation tried to refresh startup sidecars")
+			return nil
+		},
+	}
+	if status := c.PlannedRestartStatus(); status == nil || !status.Staged {
+		t.Fatalf("early status lost pending restart: %+v", status)
+	}
+	checkBlocked := func(res ApplyResult, err error) {
+		t.Helper()
+		if err != nil || res.OK || res.Message != startupReconciliationPending {
+			t.Fatalf("mutation was not deferred until startup reconciliation: %+v, %v", res, err)
+		}
+	}
+	checkBlocked(c.ApplyRaw(admin.ApplyRequestContext{}, base, ApplyHot))
+	checkBlocked(c.ApplyRaw(admin.ApplyRequestContext{}, base, ApplyStageRestart))
+	checkBlocked(c.DiscardPlannedRestart())
+	checkBlocked(c.AdoptExternal(admin.ApplyRequestContext{}, admin.AdoptExternalRequest{Confirm: true}))
+	if _, err := c.ReconcileStartupPlannedRestart(sha256Hex(staged)); err != nil {
+		t.Fatal(err)
+	}
+	for _, sidecar := range []string{store.markerPath(), store.backupPath()} {
+		if _, err := os.Stat(sidecar); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("exact startup did not clear %s: %v", filepath.Base(sidecar), err)
+		}
+	}
+}
+
 func TestCoordinatorApplyRawSuccess(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "server.toml")

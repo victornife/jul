@@ -699,6 +699,13 @@ separate `diagnose:disk` permission and does not need `config:write`.
   and current eligibility from the latest outcome of the installed worker.
   No request, provider payload or address is returned by this question.
   See [Diagnose discovery](service-discovery.md#diagnose-discovery).
+  `question: "http3"` takes optional `listen`, `host` and `target`.
+  It requires both `status:read` and `observability:read`. The `http3`
+  object identifies bound listeners or reports the selected listener's
+  installed QUIC and Alt-Svc state and bounded local protocol samples.
+  Any included `tls` and `admission` evidence comes from their existing
+  listener owners, not an HTTP or TLS probe. See
+  [Diagnose a listener](http3.md#diagnose-a-listener).
 - **Permissions:** `status:read` runs the simulation. Without
   `observability:read` the finding is `evidence.permission_denied` and still
   shows the simulation for a route finding. For traffic and WAF, a denied

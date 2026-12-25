@@ -15,6 +15,12 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Diagnose [HTTP/3 listener state](docs/http3.md#diagnose-a-listener) from
+  CLI, API and Console. Distinguishes installed advertisement, local UDP
+  bind and accept-loop failures, QUIC waits, and recent local TCP/HTTP/3
+  observations without access logs. Cold-start UDP bind failures now keep
+  TCP serving and clear `Alt-Svc`; reload staging remains fail-closed.
+
 - Diagnose process and inspection resource pressure and pre-HTTP listener
   connection waits [without a request ID](docs/diagnostics.md#diagnose-resource-pressure).
 

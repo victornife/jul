@@ -38,13 +38,13 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	f := &remoteDiagnoseFlags{}
 	fs.StringVar(&f.sni, "sni", "", "TLS server name for --question tls")
 	fs.BoolVar(&f.tlsCheck, "tls-check", false, "explicitly test one eligible local TLS listener without sending HTTP")
-	fs.StringVar(&f.host, "host", "", "request Host, with an optional port (required for request questions)")
+	fs.StringVar(&f.host, "host", "", "request Host (or a serving DNS name or IP for --question http3)")
 	fs.StringVar(&f.path, "path", "", "request path without a query (required for request questions)")
 	fs.StringVar(&f.method, "method", "GET", "request method")
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, auth, pressure, admission, or discovery")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, reload, disk, tls, backend_tls, grpc, triage, lifecycle, change, auth, pressure, admission, discovery, or http3")
 	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream, backend_tls, triage, or discovery")
 	fs.StringVar(&f.routeID, "route-id", "", "stable route identifier for the tls, backend_tls, triage, change, and auth questions")
 	fs.IntVar(&f.windowSeconds, "window-seconds", 0, "triage sample window (5 to 60 seconds; default 10)")
@@ -100,6 +100,7 @@ func cmdRemoteDiagnose(args []string) int {
 	pressureQuestion := question == adminapi.DiagnosisQuestionPressure
 	admissionQuestion := question == adminapi.DiagnosisQuestionAdmission
 	discoveryQuestion := question == adminapi.DiagnosisQuestionDiscovery
+	http3Question := question == adminapi.DiagnosisQuestionHTTP3
 	if (changeQuestion || authQuestion) && strings.TrimSpace(f.routeID) == "" {
 		return renderUsageError(common.json, "diagnose", "--route-id is required for the "+question+" question")
 	}
@@ -155,7 +156,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderUsageError(common.json, "diagnose", "--pool is required for the "+question+" question")
 	}
 	standalone := reloadQuestion || wafQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || authQuestion ||
-		pressureQuestion || admissionQuestion || discoveryQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
+		pressureQuestion || admissionQuestion || discoveryQuestion || http3Question || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
 	if !standalone && (strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "") {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
@@ -217,7 +218,7 @@ func cmdRemoteDiagnose(args []string) int {
 	}
 	switch question {
 	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionBackendTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionLifecycle, adminapi.DiagnosisQuestionChange, adminapi.DiagnosisQuestionAuth,
-		adminapi.DiagnosisQuestionPressure, adminapi.DiagnosisQuestionAdmission, adminapi.DiagnosisQuestionDiscovery:
+		adminapi.DiagnosisQuestionPressure, adminapi.DiagnosisQuestionAdmission, adminapi.DiagnosisQuestionDiscovery, adminapi.DiagnosisQuestionHTTP3:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
@@ -281,6 +282,7 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 		fmt.Fprintf(w, "Serving pool: %s (%s)\n", d.Scope.Pool, d.Scope.PoolScheme)
 	}
 	renderDiscoveryFinding(w, d)
+	renderHTTP3Finding(w, d.HTTP3)
 	if d.TLS != nil {
 		fmt.Fprintf(w, "Listener %s, SNI %s: intent %s; handshake %s\n", d.Scope.Listen, d.Scope.SNI, d.TLS.Intent, d.TLS.Handshake)
 		if d.TLS.Fingerprint != "" {
@@ -561,6 +563,7 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 		d.Scope.Question != adminapi.DiagnosisQuestionAuth &&
 		d.Scope.Question != adminapi.DiagnosisQuestionPressure &&
 		d.Scope.Question != adminapi.DiagnosisQuestionAdmission &&
+		d.Scope.Question != adminapi.DiagnosisQuestionHTTP3 &&
 		d.Scope.Question != adminapi.DiagnosisQuestionLifecycle &&
 		d.Scope.Question != adminapi.DiagnosisQuestionDisk {
 		fmt.Fprintf(w, "Upstream attribution:  %s\n", d.Attribution)
@@ -584,8 +587,10 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 	}
 	for _, c := range d.NextCheck.Jul {
 		name := c.API
-		if c.CLI != "" {
+		if c.CLI != "" && c.API != "" {
 			name = c.CLI + "  (" + c.API + ")"
+		} else if c.CLI != "" {
+			name = c.CLI
 		}
 		fmt.Fprintf(w, "  %s  [%s]: %s\n", name, c.Permission, c.Purpose)
 	}
