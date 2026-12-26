@@ -18,10 +18,18 @@ export function DiagnosticPicker({ onSelect, canCompareSource, focusSearch }: {
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(-1);
   const searchInput = useRef<HTMLInputElement>(null);
+  const activeOption = useRef<HTMLButtonElement>(null);
+  const topicBack = useRef<HTMLButtonElement>(null);
   const returnTopic = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (focusSearch) searchInput.current?.focus({ preventScroll: true });
   }, [focusSearch]);
+  useEffect(() => {
+    if (open && highlight >= 0) activeOption.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [open, highlight, expanded]);
+  useEffect(() => {
+    if (topic) topicBack.current?.focus();
+  }, [topic]);
   const results = searchDiagnostics(query);
   const shown = expanded ? results : results.slice(0, 6);
   const activeTopic = diagnosticTopics.find((item) => item.id === topic);
@@ -37,6 +45,7 @@ export function DiagnosticPicker({ onSelect, canCompareSource, focusSearch }: {
     <button
       type="button"
       key={tool.id}
+      ref={index !== undefined && index === highlight ? activeOption : undefined}
       id={index === undefined ? undefined : `${id}-option-${String(index)}`}
       role={index === undefined ? undefined : "option"}
       tabIndex={index === undefined ? undefined : -1}
@@ -96,8 +105,8 @@ export function DiagnosticPicker({ onSelect, canCompareSource, focusSearch }: {
             {results.length === 0 ? (
               <div className="space-x-3 text-sm">
                 <span>No matching diagnostics.</span>
-                <button type="button" className="text-jul-accent" onClick={() => { setQuery(""); setHighlight(-1); }}>Clear search</button>
-                <button type="button" className="text-jul-accent" onClick={() => { setQuery(""); setTopic(undefined); setHighlight(-1); }}>Browse topics</button>
+                <button type="button" className="text-jul-accent" onClick={() => { setQuery(""); setHighlight(-1); searchInput.current?.focus(); }}>Clear search</button>
+                <button type="button" className="text-jul-accent" onClick={() => { setQuery(""); setTopic(undefined); setHighlight(-1); searchInput.current?.focus(); }}>Browse topics</button>
               </div>
             ) : null}
           </div>
@@ -108,7 +117,7 @@ export function DiagnosticPicker({ onSelect, canCompareSource, focusSearch }: {
       </button>
       {activeTopic ? (
         <section className="space-y-2" aria-label={activeTopic.label}>
-          <button type="button" className="text-sm text-jul-accent" onClick={() => {
+          <button type="button" ref={topicBack} className="text-sm text-jul-accent" onClick={() => {
             returnTopic.current = activeTopic.id;
             setTopic(undefined);
           }}>Back to all topics</button>

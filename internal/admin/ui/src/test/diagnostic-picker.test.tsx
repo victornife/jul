@@ -7,7 +7,12 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { DiagnosticPicker } from "@/features/operations/DiagnosticPicker.tsx";
 import { diagnosticTools, diagnosticTopics, searchDiagnostics } from "@/features/operations/diagnosticCatalog.ts";
 
-afterEach(cleanup);
+const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+afterEach(() => {
+  cleanup();
+  if (originalScrollIntoView) Object.defineProperty(Element.prototype, "scrollIntoView", originalScrollIntoView);
+  else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+});
 
 describe("diagnostic discovery", () => {
   it("finds all 21 tools by name and topic", () => {
@@ -48,6 +53,7 @@ describe("diagnostic discovery", () => {
     for (const topic of diagnosticTopics) {
       fireEvent.click(screen.getByRole("button", { name: new RegExp(topic.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }));
       const section = screen.getByRole("region", { name: topic.label });
+      expect(within(section).getByRole("button", { name: "Back to all topics" })).toHaveFocus();
       for (const tool of diagnosticTools.filter((item) => item.topic === topic.id)) {
         fireEvent.click(within(section).getByRole("button", { name: new RegExp(`^${tool.label}`) }));
         expect(onSelect).toHaveBeenLastCalledWith(tool.id);
@@ -66,7 +72,10 @@ describe("diagnostic discovery", () => {
     expect(screen.getAllByRole("option")).toHaveLength(6);
     fireEvent.click(screen.getByRole("button", { name: "Show all matching tools" }));
     expect(screen.getAllByRole("option").length).toBeGreaterThan(6);
+    const scroll = vi.fn();
+    Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scroll });
     fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(scroll).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
     fireEvent.keyDown(search, { key: "ArrowUp" });
     fireEvent.keyDown(search, { key: "Enter" });
     expect(onSelect).toHaveBeenCalledTimes(1);
@@ -78,9 +87,11 @@ describe("diagnostic discovery", () => {
     expect(screen.getByText("No matching diagnostics.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Browse topics" }));
     expect(search).toHaveValue("");
+    expect(search).toHaveFocus();
     fireEvent.change(search, { target: { value: "nothing-matches" } });
     fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
     expect(search).toHaveValue("");
+    expect(search).toHaveFocus();
   });
 
   it("explains an unavailable source comparison and offers no-ID triage", () => {

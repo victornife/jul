@@ -1119,6 +1119,13 @@ test.describe("Diagnose discovery", () => {
       await fitPage();
       await capture("landing");
 
+      for (const action of ["Clear search", "Browse topics"]) {
+        await search.fill("no-such-diagnostic");
+        await page.getByRole("button", { name: action }).press("Enter");
+        await expect(search).toBeFocused();
+        await expect(search).toHaveValue("");
+      }
+
       await search.fill("e");
       await expect(page.getByRole("option")).toHaveCount(6);
       await search.press("Enter");
@@ -1128,7 +1135,25 @@ test.describe("Diagnose discovery", () => {
       await expect(showAll).toBeFocused();
       await showAll.press("Enter");
       await expect(page.getByRole("option")).toHaveCount(21);
-      await search.press("Escape");
+      for (const key of ["ArrowDown", "ArrowUp"]) {
+        for (let i = 0; i < 21; i++) {
+          await page.keyboard.press(key);
+          const option = page.getByRole("option", { selected: true });
+          const bounds = await option.boundingBox();
+          expect(bounds).not.toBeNull();
+          if (bounds) {
+            expect(bounds.y).toBeGreaterThanOrEqual(0);
+            expect(bounds.y + bounds.height).toBeLessThanOrEqual(height);
+          }
+        }
+      }
+      for (let i = 0; i < 12; i++) await page.keyboard.press("ArrowDown");
+      const selectedLabel = await page.getByRole("option", { selected: true }).locator("span").first().innerText();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("heading", { name: selectedLabel, exact: true })).toBeFocused();
+      await page.getByRole("button", { name: "Change diagnostic" }).press("Enter");
+      await expect(search).toBeFocused();
+      await page.keyboard.press("Escape");
       await expect(search).toHaveValue("e");
       await expect(page.getByRole("listbox")).toHaveCount(0);
       await search.fill("request ID");
@@ -1163,9 +1188,20 @@ test.describe("Diagnose discovery", () => {
 
       await change.press("Enter");
       await search.fill("");
+      await topicButtons.first().press("Enter");
+      await search.fill("no-such-diagnostic");
+      await expect(search).toBeFocused();
+      await page.getByRole("button", { name: "Clear search" }).press("Enter");
+      await expect(search).toBeFocused();
+      await expect(page.getByRole("region", { name: diagnosticTopics[0].label })).toBeVisible();
+      await search.fill("no-such-diagnostic");
+      await page.getByRole("button", { name: "Browse topics" }).press("Enter");
+      await expect(search).toBeFocused();
+      await expect(topicButtons).toHaveCount(6);
       for (const [index, topic] of diagnosticTopics.entries()) {
         await topicButtons.nth(index).press("Enter");
         const rows = page.getByRole("region", { name: topic.label }).getByRole("button");
+        await expect(page.getByRole("button", { name: "Back to all topics" })).toBeFocused();
         const tools = diagnosticTools.filter((tool) => tool.topic === topic.id);
         await expect(rows).toHaveCount(tools.length + 1);
         for (const tool of tools) await expect(rows.filter({ hasText: tool.label })).toBeVisible();
