@@ -821,8 +821,15 @@ also returns `base_version` alongside emitted candidate selectors.
 
 ### Diagnose a request
 
-**Operations → Diagnose** (`/operations/diagnose`) asks why one request went to
-the wrong upstream or failed on the intended route. It posts the method, host,
+**Operations → Diagnose** (`/operations/diagnose`) offers local symptom search
+and six topics. Choose **No request ID? Find the affected scope** to start with
+recent scope evidence, or select **Exact request timeline** to trace a known
+request ID. Selecting a tool opens its form; **Diagnose** runs it separately.
+Use **Change diagnostic** to return to the picker without losing the current
+form or finding. Selecting another tool cancels the previous work.
+
+**Route and upstream** asks why one request went to the wrong upstream or
+failed on the intended route. It posts the method, host,
 path, optional `X-Request-ID` and intended target to `POST /api/v1/diagnose`.
 The Console loads the Diagnose panel only when you open this tab.
 It renders the same `jul.diagnosis.v1` finding as `jul diagnose`, with
@@ -841,19 +848,19 @@ published form, never with a resolved secret, and a secret-sourced backend
 address reads `***`. Upstream attribution is `observed` only when the record
 lists every attempt; see [Diagnose a request](ask-jul.md#diagnose-a-request).
 
-To investigate a route without a request ID, choose **Why is this route
-rejecting authentication?** and enter its stable route ID. With `status:read`
+To investigate a route without a request ID, choose **Route authentication**
+and enter its stable route ID. With `status:read`
 and `observability:read`, you can see the installed checks, recent results and
 the guarding egress generation, then open **Security** for its read-only
 posture view. See [Route authentication](auth.md#diagnose-route-authentication).
 
-With the same grants, choose **Is this Jul process running out of headroom?**
-for process and inspection measurements, or **Did the listener queue a
-connection before HTTP?** for separate TCP and QUIC gate evidence. Neither
+With the same grants, choose **Process headroom**
+for process and inspection measurements, or **Listener admission**
+for separate TCP and QUIC gate evidence. Neither
 question takes a request ID. **Open Overview** links to the read-only capacity
 screen. See [resource pressure](diagnostics.md#diagnose-resource-pressure).
 
-Choose **Why is this upstream pool not refreshing?** and enter its configured
+Choose **Discovery refresh** and enter its configured
 pool name and scheme to see accepted membership, current eligibility and
 worker outcomes separately. Both read grants are required. There is no
 request ID or write action. **Open Overview** opens the separately authorized

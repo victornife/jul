@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 
+import { selectDiagnostic } from "./diagnostic-picker";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -272,7 +273,7 @@ history_dir = ${JSON.stringify(resolve(dir, "history"))}
       })) as { diagnosis: unknown };
       expect(stablePressure(DiagnosisSchema.parse(cli.diagnosis))).toEqual(stablePressure(native));
       await page.goto(`${adminURL}/operations/diagnose`);
-      await page.getByRole("radio", { name: "Is this Jul process running out of headroom?" }).press("Space");
+      await selectDiagnostic(page, "pressure");
       const [result] = await Promise.all([
         page.waitForResponse((res) => res.url().endsWith(path)),
         page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter"),

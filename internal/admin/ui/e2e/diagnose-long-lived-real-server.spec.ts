@@ -3,12 +3,14 @@
  * SPDX-License-Identifier: agpl
  */
 
+import { selectDiagnostic } from "./diagnostic-picker";
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createSocket } from "node:dgram";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { connect, createServer as createH2Server } from "node:http2";
 import { createConnection, createServer, type AddressInfo, type Socket } from "node:net";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { connect as connectTLS, createServer as createTLSServer } from "node:tls";
 import { expect, request, test } from "@playwright/test";
@@ -165,9 +167,7 @@ for (const authority of ["file_owned", "managed"] as const) test(`native logs-of
   test.setTimeout(150_000);
   page.setDefaultTimeout(12_000);
   const root = resolve(import.meta.dirname, "../../../..");
-  const work = resolve(root, ".work", "soak-artifacts");
-  await mkdir(work, { recursive: true });
-  const dir = await mkdtemp(resolve(work, "long-lived-"));
+  const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-long-lived-"));
   const binary = resolve(process.env.JUL_LONG_LIVED_BIN ?? resolve(dir, "jul"));
   const token = randomUUID();
   const denied = randomUUID();
@@ -389,7 +389,7 @@ proxy_pass = "${lifecycleTarget}"
     };
     await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
     await page.goto(`${baseURL}/operations/diagnose`);
-    await page.getByLabel("What is happening to native gRPC streams?").press("Space");
+    await selectDiagnostic(page, "grpc_stream");
     const discovery = await parity({ question: "grpc_stream" }, ["--question", "grpc_stream"]);
     expect(discovery.long_lived?.installed.map((r) => r.route_id)).toContain("grpc-fixture");
     await page.getByRole("button", { name: "Select native-rpc", exact: true }).press("Enter");
@@ -593,7 +593,7 @@ proxy_pass = "${lifecycleTarget}"
     await page.getByLabel("Jul-Stream-Reference").fill(missing);
     expect((await parity({ ...routeScope, stream_ref: missing }, [...routeFlags, "--stream-ref", missing])).long_lived?.state)
       .toBe("unavailable");
-    await page.getByLabel("What is happening to TCP or UDP traffic?").press("Space");
+    await selectDiagnostic(page, "stream");
     for (const label of ["Native listener", "Native route ID", "Native upstream pool"]) await page.getByLabel(label).fill("");
     const installed = await parity({ question: "stream" }, ["--question", "stream"]);
     expect(installed.long_lived?.installed.map((s) => s.listen)).toContain(udp);
@@ -789,7 +789,7 @@ proxy_pass = "${tcpBackend}"
     expect(cli(udpFlags, denied).code).toBe("evidence.permission_denied");
     await page.setExtraHTTPHeaders({ Authorization: `Bearer ${denied}` });
     await page.reload();
-    await page.getByLabel("What is happening to TCP or UDP traffic?").press("Space");
+    await selectDiagnostic(page, "stream");
     expect((await submit()).code).toBe("evidence.permission_denied");
     await expect(page.getByRole("region", { name: "Native stream evidence" })).toHaveCount(0);
     await api.dispose();
@@ -804,9 +804,7 @@ proxy_pass = "${tcpBackend}"
 test("a Console-only build reports unsupported native gRPC and L4 diagnosis", async ({ page }) => {
   test.setTimeout(90_000);
   const root = resolve(import.meta.dirname, "../../../..");
-  const work = resolve(root, ".work", "soak-artifacts");
-  await mkdir(work, { recursive: true });
-  const dir = await mkdtemp(resolve(work, "native-disabled-"));
+  const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-native-disabled-"));
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("JUL_") && !/^(https?|all|no)_proxy$/i.test(k))),
     FIXTURE_TOKEN: randomUUID(),
@@ -853,15 +851,15 @@ return = 204
       }).toBe(200);
       await page.setExtraHTTPHeaders(auth);
       await page.goto(`${endpoint}/operations/diagnose`);
-      for (const [question, label, owner] of [
-        ["grpc_stream", "What is happening to native gRPC streams?", "native_grpc_proxy"],
-        ["stream", "What is happening to TCP or UDP traffic?", "l4_stream_server"],
+      for (const [question, owner] of [
+        ["grpc_stream", "native_grpc_proxy"],
+        ["stream", "l4_stream_server"],
       ] as const) {
         const native = DiagnosisSchema.parse(await (await api.post("/api/v1/diagnose", { data: { question } })).json());
         const cli = DiagnosisSchema.parse(JSON.parse(execFileSync(binary, [
           "diagnose", "--endpoint", endpoint, "--token-file", "-", "--question", question, "--json",
         ], { cwd: dir, env, input: env.FIXTURE_TOKEN, encoding: "utf8" })).diagnosis);
-        await page.getByLabel(label).press("Space");
+        await selectDiagnostic(page, question);
         const response = page.waitForResponse((r) => r.url().endsWith("/api/v1/diagnose") && r.request().method() === "POST");
         await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
         const embedded = DiagnosisSchema.parse(await (await response).json());
