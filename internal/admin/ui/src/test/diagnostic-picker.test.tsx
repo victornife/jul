@@ -80,6 +80,11 @@ describe("diagnostic discovery", () => {
     fireEvent.keyDown(search, { key: "Enter" });
     expect(onSelect).toHaveBeenCalledTimes(1);
     fireEvent.focus(search);
+    expect(search).toHaveValue("e");
+    expect(search).not.toHaveAttribute("aria-activedescendant");
+    expect(screen.getAllByRole("option").every((option) => option.getAttribute("aria-selected") === "false")).toBe(true);
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onSelect).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(search, { key: "Escape" });
     expect(search).toHaveValue("e");
     expect(search).toHaveAttribute("aria-expanded", "false");

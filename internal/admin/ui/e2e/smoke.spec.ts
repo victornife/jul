@@ -1153,6 +1153,17 @@ test.describe("Diagnose discovery", () => {
       await expect(page.getByRole("heading", { name: selectedLabel, exact: true })).toBeFocused();
       await page.getByRole("button", { name: "Change diagnostic" }).press("Enter");
       await expect(search).toBeFocused();
+      const searchBounds = await search.boundingBox();
+      expect(searchBounds).not.toBeNull();
+      if (searchBounds) {
+        expect(searchBounds.y).toBeGreaterThanOrEqual(0);
+        expect(searchBounds.y + searchBounds.height).toBeLessThanOrEqual(height);
+      }
+      await expect(search).toHaveValue("e");
+      await expect(search).not.toHaveAttribute("aria-activedescendant");
+      await expect(page.getByRole("option", { selected: true })).toHaveCount(0);
+      await page.keyboard.press("Enter");
+      await expect(search).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(search).toHaveValue("e");
       await expect(page.getByRole("listbox")).toHaveCount(0);

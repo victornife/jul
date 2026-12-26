@@ -22,7 +22,7 @@ export function DiagnosticPicker({ onSelect, canCompareSource, focusSearch }: {
   const topicBack = useRef<HTMLButtonElement>(null);
   const returnTopic = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (focusSearch) searchInput.current?.focus({ preventScroll: true });
+    if (focusSearch) searchInput.current?.focus();
   }, [focusSearch]);
   useEffect(() => {
     if (open && highlight >= 0) activeOption.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -76,7 +76,7 @@ export function DiagnosticPicker({ onSelect, canCompareSource, focusSearch }: {
           autoComplete="off"
           placeholder="Search symptoms, protocols or tools"
           value={query}
-          onFocus={() => { setOpen(true); }}
+          onFocus={() => { setHighlight(-1); setOpen(true); }}
           onChange={(event) => { setQuery(event.target.value); setOpen(true); setExpanded(false); setHighlight(-1); }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
