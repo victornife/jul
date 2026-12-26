@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 
+import { selectDiagnostic } from "./diagnostic-picker";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createSocket } from "node:dgram";
@@ -180,7 +181,7 @@ proxy_pass = "http://${c.address}"
         await page.goto(`${url}/operations/diagnose`);
         await page.evaluate((value) => sessionStorage.setItem("jul_admin_token", value), credential);
         await page.goto(`${url}/operations/diagnose`);
-        await page.getByRole("radio", { name: "Is this listener serving HTTP/3?" }).press("Space");
+        await selectDiagnostic(page, "http3");
       }
       const runForm = async () => {
         const [res] = await Promise.all([

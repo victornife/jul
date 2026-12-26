@@ -25,6 +25,8 @@
  */
 
 import { test, expect, type Page, type Route } from "@playwright/test";
+import { selectDiagnostic } from "./diagnostic-picker";
+import { diagnosticTopics, diagnosticTools } from "../src/features/operations/diagnosticCatalog";
 
 // ── Shared fixture data ───────────────────────────────────────────────────────
 
@@ -1063,6 +1065,164 @@ async function mockIdentity(page: Page, identity: unknown): Promise<void> {
   await page.route("/api/admin/me", (route) => json(route, identity));
 }
 
+test.describe("Diagnose discovery", () => {
+  test.use({ hasTouch: true });
+  for (const [width, height] of [[1280, 800], [390, 844]] as const) {
+    test(`fits discovery and findings at ${width}×${height}`, async ({ page }, testInfo) => {
+      test.setTimeout(60_000);
+      const capture = async (label: string) => {
+        if (process.env.JUL_DIAGNOSE_CAPTURE === "1") {
+          await testInfo.attach(label, { body: await page.screenshot({ timeout: 10_000 }), contentType: "image/png" });
+        }
+      };
+      await page.setViewportSize({ width, height });
+      await setupApiMocks(page);
+      await mockIdentity(page, VIEWER_IDENTITY);
+      const diagnosis = {
+        schema: "jul.diagnosis.v1",
+        code: "evidence.target_unattributed",
+        conclusion: "unknown",
+        summary: "No upstream responder was attributed.",
+        scope: { method: "GET", host: "catalog.test", path: "/browse" },
+        simulation: { intent: "unknown" },
+        attribution: "unknown",
+        target: {},
+        evidence: [],
+        limitations: [],
+        freshness: { observed_at: "2026-12-15T12:00:00Z", state: "current" },
+        provenance: { producer: "jul", evidence_reads: 1, records_read: 0, bytes_read: 0, duration_ms: 1, provider: "not_used" },
+        next_check: { confirm: "Compare the serving route with the intended target." },
+      };
+      await page.route("/api/v1/diagnose", (route) => json(route, diagnosis));
+      await page.goto("/operations/diagnose");
+      const search = page.getByRole("combobox", { name: "Find a diagnostic" });
+      const shortcut = page.getByRole("button", { name: "No request ID? Find the affected scope" });
+      const topicButtons = page.getByLabel("Diagnostic topics").getByRole("button");
+      const fitPage = async () => {
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      };
+      await expect(search).toBeVisible();
+      await expect(topicButtons).toHaveCount(6);
+      for (const control of [search, shortcut, ...(width === 1280 ? await topicButtons.all() : [])]) {
+        const rect = await control.boundingBox();
+        expect(rect).not.toBeNull();
+        if (rect) {
+          expect(rect.y).toBeGreaterThanOrEqual(0);
+          expect(rect.y + rect.height).toBeLessThanOrEqual(height);
+        }
+      }
+      const first = await topicButtons.nth(0).boundingBox();
+      const second = await topicButtons.nth(1).boundingBox();
+      expect(first).not.toBeNull();
+      expect(second).not.toBeNull();
+      expect(first?.x === second?.x).toBe(width === 390);
+      await fitPage();
+      await capture("landing");
+
+      for (const action of ["Clear search", "Browse topics"]) {
+        await search.fill("no-such-diagnostic");
+        await page.getByRole("button", { name: action }).press("Enter");
+        await expect(search).toBeFocused();
+        await expect(search).toHaveValue("");
+      }
+
+      await search.fill("e");
+      await expect(page.getByRole("option")).toHaveCount(6);
+      await search.press("Enter");
+      await expect(search).toBeVisible();
+      await search.press("Tab");
+      const showAll = page.getByRole("button", { name: "Show all matching tools" });
+      await expect(showAll).toBeFocused();
+      await showAll.press("Enter");
+      await expect(page.getByRole("option")).toHaveCount(21);
+      for (const key of ["ArrowDown", "ArrowUp"]) {
+        for (let i = 0; i < 21; i++) {
+          await page.keyboard.press(key);
+          const option = page.getByRole("option", { selected: true });
+          const bounds = await option.boundingBox();
+          expect(bounds).not.toBeNull();
+          if (bounds) {
+            expect(bounds.y).toBeGreaterThanOrEqual(0);
+            expect(bounds.y + bounds.height).toBeLessThanOrEqual(height);
+          }
+        }
+      }
+      for (let i = 0; i < 12; i++) await page.keyboard.press("ArrowDown");
+      const selectedLabel = await page.getByRole("option", { selected: true }).locator("span").first().innerText();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("heading", { name: selectedLabel, exact: true })).toBeFocused();
+      await page.getByRole("button", { name: "Change diagnostic" }).press("Enter");
+      await expect(search).toBeFocused();
+      const searchBounds = await search.boundingBox();
+      expect(searchBounds).not.toBeNull();
+      if (searchBounds) {
+        expect(searchBounds.y).toBeGreaterThanOrEqual(0);
+        expect(searchBounds.y + searchBounds.height).toBeLessThanOrEqual(height);
+      }
+      await expect(search).toHaveValue("e");
+      await expect(search).not.toHaveAttribute("aria-activedescendant");
+      await expect(page.getByRole("option", { selected: true })).toHaveCount(0);
+      await page.keyboard.press("Enter");
+      await expect(search).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(search).toHaveValue("e");
+      await expect(page.getByRole("listbox")).toHaveCount(0);
+      await search.fill("request ID");
+      await capture("autocomplete");
+      await search.fill("Route and upstream");
+      if (width === 390) {
+        const option = page.getByRole("option", { name: /^Route and upstream/ });
+        if (process.env.JUL_DIAGNOSE_CAPTURE === "1") {
+          await option.tap();
+        } else {
+          await option.dispatchEvent("click");
+        }
+      } else {
+        await search.press("ArrowDown");
+        await search.press("Enter");
+      }
+      await expect(page.getByRole("heading", { name: "Route and upstream", exact: true })).toBeFocused();
+      await page.getByLabel("Host (with port when not 80/443)").fill("catalog.test");
+      await page.getByLabel("Path (no query)").fill("/browse");
+      await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+      const finding = page.getByRole("article", { name: "Diagnosis finding" });
+      await expect(finding).toContainText(diagnosis.summary);
+      await fitPage();
+      if (process.env.JUL_DIAGNOSE_CAPTURE === "1") await finding.scrollIntoViewIfNeeded();
+      await capture("completed");
+      const change = page.getByRole("button", { name: "Change diagnostic" });
+      await change.press("Enter");
+      await page.getByRole("button", { name: "Close picker" }).press("Enter");
+      await expect(change).toBeFocused();
+      await expect(finding).toBeVisible();
+      await expect(page.getByLabel("Path (no query)")).toHaveValue("/browse");
+
+      await change.press("Enter");
+      await search.fill("");
+      await topicButtons.first().press("Enter");
+      await search.fill("no-such-diagnostic");
+      await expect(search).toBeFocused();
+      await page.getByRole("button", { name: "Clear search" }).press("Enter");
+      await expect(search).toBeFocused();
+      await expect(page.getByRole("region", { name: diagnosticTopics[0].label })).toBeVisible();
+      await search.fill("no-such-diagnostic");
+      await page.getByRole("button", { name: "Browse topics" }).press("Enter");
+      await expect(search).toBeFocused();
+      await expect(topicButtons).toHaveCount(6);
+      for (const [index, topic] of diagnosticTopics.entries()) {
+        await topicButtons.nth(index).press("Enter");
+        const rows = page.getByRole("region", { name: topic.label }).getByRole("button");
+        await expect(page.getByRole("button", { name: "Back to all topics" })).toBeFocused();
+        const tools = diagnosticTools.filter((tool) => tool.topic === topic.id);
+        await expect(rows).toHaveCount(tools.length + 1);
+        for (const tool of tools) await expect(rows.filter({ hasText: tool.label })).toBeVisible();
+        await page.getByRole("button", { name: "Back to all topics" }).press("Enter");
+        await expect(topicButtons.nth(index)).toBeFocused();
+      }
+    });
+  }
+});
+
 test.describe("Ask Jul Help (browser)", () => {
   test("opens a route finding in Ask Jul with only its bounded projection", async ({ page }) => {
     await setupApiMocks(page);
@@ -1123,6 +1283,7 @@ test.describe("Ask Jul Help (browser)", () => {
     });
 
     await page.goto("/operations/diagnose");
+    await selectDiagnostic(page, "route");
     await page.getByLabel("Host (with port when not 80/443)").fill("127.0.0.1:18081");
     await page.getByLabel("Path (no query)").fill("/api/");
     await page.getByLabel("Path (no query)").press("Enter");
@@ -1168,6 +1329,9 @@ test.describe("Ask Jul Help (browser)", () => {
     expect(confirmations).toBe(0);
 
     await page.getByRole("button", { name: "Return to Diagnose" }).press("Enter");
+    await expect(page.getByRole("heading", { name: "Route and upstream", exact: true })).toBeVisible();
+    await expect(page.getByLabel("Path (no query)")).toHaveValue("/api/");
+    await expect(page.getByLabel("Request ID (X-Request-ID)")).toHaveValue("private-diagnosis-id");
     await expect(page.getByLabel("Diagnosis finding")).toContainText(
       "The serving route differs from the intended target.",
     );

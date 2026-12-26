@@ -35,6 +35,8 @@ import { useDiagnosisHandoff } from "@/features/operations/diagnosisHandoff.ts";
 import { setPendingDraft } from "@/lib/configDraftHandoff.ts";
 import { restoreRouteSelection } from "@/lib/routePatch.ts";
 import { previewPatchBatchDraft } from "@/lib/useRunPatchBatch.ts";
+import { DiagnosticPicker } from "./DiagnosticPicker.tsx";
+import { diagnosticTools } from "./diagnosticCatalog.ts";
 
 const CacheInvalidationPanel = lazy(() =>
   import("@/features/traffic-controls/CacheInvalidationPanel.tsx").then((m) => ({
@@ -306,6 +308,30 @@ function Finding({ d, selectListener, onStreamSelect }: {
         </p>
         <p>{d.summary}</p>
       </header>
+      <section aria-label="Next check">
+        <h3 className="font-medium">Next check</h3>
+        <p>{d.next_check.confirm}</p>
+        {d.next_check.request ? (
+          <p>
+            Request to send yourself (Jul sends nothing): <code>{d.next_check.request}</code>
+          </p>
+        ) : null}
+        <ul className="list-disc pl-5">
+          {(d.next_check.jul ?? []).map((c) => (
+            <li key={`${c.api}:${c.cli ?? ""}`}>
+              {c.cli ? <code>{c.cli}</code> : null} <code>{c.api}</code> [{c.permission}]:{" "}
+              {c.purpose}
+              {d.scope.question === "auth" && c.api === "GET /api/security" && has("status:read") ? (
+                <> <Link className="underline" to="/security">Open Security</Link></>
+              ) : null}
+              {c.api === "GET /api/runtime/overview" && has("status:read") ? (
+                <> <Link className="underline" to="/">Open Overview</Link></>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+        {d.next_check.docs ? <p>Docs: {d.next_check.docs}</p> : null}
+      </section>
       {d.triage ? <TriageFinding d={d.triage} /> : null}
       {d.change ? <ChangeFinding d={d.change} /> : null}
       {d.waf_verification ? <WAFVerificationFinding result={d.waf_verification} /> : null}
@@ -581,30 +607,6 @@ function Finding({ d, selectListener, onStreamSelect }: {
           </ul>
         </section>
       ) : null}
-      <section aria-label="Next check">
-        <h3 className="font-medium">Next check</h3>
-        <p>{d.next_check.confirm}</p>
-        {d.next_check.request ? (
-          <p>
-            Request to send yourself (Jul sends nothing): <code>{d.next_check.request}</code>
-          </p>
-        ) : null}
-        <ul className="list-disc pl-5">
-          {(d.next_check.jul ?? []).map((c) => (
-            <li key={`${c.api}:${c.cli ?? ""}`}>
-              {c.cli ? <code>{c.cli}</code> : null} <code>{c.api}</code> [{c.permission}]:{" "}
-              {c.purpose}
-              {d.scope.question === "auth" && c.api === "GET /api/security" && has("status:read") ? (
-                <> <Link className="underline" to="/security">Open Security</Link></>
-              ) : null}
-              {c.api === "GET /api/runtime/overview" && has("status:read") ? (
-                <> <Link className="underline" to="/">Open Overview</Link></>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-        {d.next_check.docs ? <p>Docs: {d.next_check.docs}</p> : null}
-      </section>
       <p className="text-xs text-jul-muted">
         Read {d.provenance.evidence_reads} sources, {d.provenance.records_read} records,{" "}
         {d.provenance.bytes_read} bytes in {d.provenance.duration_ms} ms · provider{" "}
@@ -1526,7 +1528,7 @@ function WAFEvaluationHandoff({
       {working ? <p role="status">Rechecking WAF evidence…</p> : null}
       {problem ? <p role="alert">{problem}</p> : null}
       {context ? (
-        <pre aria-label="WAF evaluation context">{JSON.stringify(context, null, 2)}</pre>
+        <pre aria-label="WAF evaluation context" className="whitespace-pre-wrap">{JSON.stringify(context, null, 2)}</pre>
       ) : null}
       {context?.before ? (
         <>
@@ -1560,6 +1562,17 @@ export function DiagnosePanel() {
   const [question, setQuestion] = useState<DiagnoseQuestion>(
     () => handoffDiagnosis?.scope.question ?? "route",
   );
+  const [selected, setSelected] = useState(Boolean(handoffDiagnosis));
+  const [pickerOpen, setPickerOpen] = useState(!handoffDiagnosis);
+  const changeButton = useRef<HTMLButtonElement>(null);
+  const formHeading = useRef<HTMLHeadingElement>(null);
+  const focusOnClose = useRef<"change" | "heading" | undefined>(undefined);
+  useEffect(() => {
+    if (!pickerOpen && focusOnClose.current) {
+      (focusOnClose.current === "change" ? changeButton.current : formHeading.current)?.focus();
+      focusOnClose.current = undefined;
+    }
+  }, [pickerOpen]);
   const [method, setMethod] = useState(() => handoffDiagnosis?.scope.method ?? "GET");
   const [scheme, setScheme] = useState<"http" | "https">(
     () => handoffDiagnosis?.scope.scheme ?? "http",
@@ -2021,6 +2034,8 @@ export function DiagnosePanel() {
   const resetFinding = () => {
     request.current?.abort();
     proposalRequest.current?.abort();
+    request.current = null;
+    proposalRequest.current = null;
     setLoading(false);
     setProposalLoading(false);
     setFinding(undefined);
@@ -2030,8 +2045,20 @@ export function DiagnosePanel() {
     setProposalError("");
   };
 
+  function selectQuestion(next: DiagnoseQuestion) {
+    const same = selected && next === question;
+    if (selected && next !== question) {
+      resetFinding();
+      setError("");
+    }
+    setQuestion(next);
+    setSelected(true);
+    setPickerOpen(false);
+    focusOnClose.current = same ? "change" : "heading";
+  }
+
   const field = (label: string, key: string, value: string, set: (v: string) => void) => (
-    <div className="flex flex-col gap-1">
+    <div className="flex min-w-0 flex-col gap-1">
       <label htmlFor={`${id}-${key}`} className="text-xs text-jul-muted">
         {label}
       </label>
@@ -2042,7 +2069,7 @@ export function DiagnosePanel() {
           set(e.target.value);
           resetFinding();
         }}
-        className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
+        className="min-w-0 rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
       />
     </div>
   );
@@ -2050,12 +2077,25 @@ export function DiagnosePanel() {
   return (
     <div className="space-y-4">
       <div className="space-y-1">
-        <h2 className="text-lg font-semibold">Diagnose a request</h2>
-        <p className="max-w-3xl text-sm text-jul-muted">
-          Read-only diagnosis of a request, recent traffic for a scope, or one exact managed apply.
-          Only an explicit TLS check opens a connection. Diagnose changes no configuration and uses
-          no provider.
-        </p>
+        <h2 className="text-lg font-semibold">Diagnose</h2>
+      </div>
+      <div hidden={!pickerOpen}>
+        <DiagnosticPicker onSelect={selectQuestion} canCompareSource={has("diagnose:disk")} focusSearch={pickerOpen && selected} />
+        {selected ? (
+          <button type="button" className="mt-3 text-sm text-jul-accent" onClick={() => {
+            focusOnClose.current = "change";
+            setPickerOpen(false);
+          }}>Close picker</button>
+        ) : null}
+      </div>
+      <div hidden={pickerOpen || !selected} className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 ref={formHeading} tabIndex={-1} className="text-base font-semibold">
+          {diagnosticTools.find((tool) => tool.id === question)?.label}
+        </h3>
+        <button ref={changeButton} type="button" className="text-sm text-jul-accent" onClick={() => { setPickerOpen(true); }}>
+          Change diagnostic
+        </button>
       </div>
       <form
         className="grid max-w-3xl grid-cols-2 gap-3"
@@ -2064,54 +2104,22 @@ export function DiagnosePanel() {
           void submit();
         }}
       >
-        <fieldset className="col-span-2 flex flex-wrap items-center gap-4 text-sm">
-          <legend className="mb-1 text-xs text-jul-muted">Question</legend>
-          {(
-            [
-              ["route", "Which route and upstream handled it?"],
-              ["triage", "Which scope is affected without a request ID?"],
-              ["auth", "Why is this route rejecting authentication?"],
-              ["pressure", "Is this Jul process running out of headroom?"],
-              ["admission", "Did the listener queue a connection before HTTP?"],
-              ["http3", "Is this listener serving HTTP/3?"],
-              ["discovery", "Why is this upstream pool not refreshing?"],
-              ["lifecycle", "What happened in this exact request?"],
-              ["cache", "Why did the cache bypass, store or reuse it?"],
-              ["upstream", "Is this upstream pool eligible to serve?"],
-              ["traffic", "Which traffic control decided this request?"],
-              ["waf", "What did WAF record for this transaction?"],
-              ["waf_verify", "Is the reviewed WAF policy change or recovery verified?"],
-              ["reload", "What happened to this exact managed apply?"],
-              ["change", "What changed, and is recovery verified?"],
-              ["disk", "Does the configured source route differently than serving?"],
-              ["tls", "Which certificate is installed for this listener and SNI?"],
-              ["backend_tls", "What TLS policy and outcomes are observed at the backend?"],
-              ["grpc", "What happened to this gRPC request?"],
-              ["grpc_stream", "What is happening to native gRPC streams?"],
-              ["stream", "What is happening to TCP or UDP traffic?"],
-            ] as const
-          ).map(([value, label]) => (
-            <label key={value} className="flex items-center gap-1">
-              <input
-                type="radio"
-                name={`${id}-question`}
-                value={value}
-                checked={question === value}
-                disabled={value === "disk" && !has("diagnose:disk")}
-                title={
-                  value === "disk" && !has("diagnose:disk")
-                    ? "Requires diagnose:disk and status:read."
-                    : undefined
-                }
-                onChange={() => {
-                  setQuestion(value);
-                  resetFinding();
-                }}
-              />
-              {label}
-            </label>
-          ))}
-        </fieldset>
+        <p className="col-span-2 text-xs text-jul-muted">
+          Diagnose is read-only. Only the explicit TLS check opens a connection; no provider is used.
+          Required inputs are identified below. Request IDs come from X-Request-ID; route and apply IDs
+          are available in Routes and Configuration History.
+        </p>
+        {needsRoute || reloadQuestion || changeQuestion || authQuestion || admissionQuestion || tlsQuestion ||
+        backendTLSQuestion || selectsPool || wafQuestion ? (
+          <p className="col-span-2 text-xs text-jul-muted">
+            Required: {needsRoute ? "host and path; " : ""}
+            {reloadQuestion ? "managed apply ID; " : ""}{authQuestion ? "route ID; " : ""}
+            {changeQuestion ? "affected route ID; " : ""}{wafQuestion ? "one event ID, request ID or trace ID; " : ""}
+            {admissionQuestion || tlsQuestion ? "listener; " : ""}
+            {backendTLSQuestion ? "a route ID or probe pool; " : ""}{selectsPool ? "upstream pool; " : ""}
+            {question === "traffic" || question === "grpc" || question === "lifecycle" ? "request ID." : ""}
+          </p>
+        ) : null}
         {longLived ? (
           <>
             <p role="note" className="col-span-2 text-sm text-jul-muted">
@@ -2494,6 +2502,7 @@ export function DiagnosePanel() {
           ) : null}
         </RouteProposal>
       ) : null}
+      </div>
     </div>
   );
 }

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 
+import { selectDiagnostic } from "./diagnostic-picker";
 import { execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -17,7 +18,6 @@ import { DiagnosisSchema, type Diagnosis } from "../src/api/diagnosis";
 test.use({ extraHTTPHeaders: {} });
 
 const endpoint = "/api/v1/diagnose";
-const question = "Why is this route rejecting authentication?";
 const fixtureMarker = "fixture-sensitive-marker";
 type HTTPServer = ReturnType<typeof createServer> | ReturnType<typeof createHTTPS>;
 
@@ -306,8 +306,7 @@ ${auth}`).join("\n")}
         const command = cli(browserToken, "diagnose", "--question", "auth", "--route-id", id,
           ...(version ? ["--target-version", version] : []));
         expect(stable(DiagnosisSchema.parse(command.diagnosis))).toEqual(stable(native));
-        const radio = page.getByRole("radio", { name: question });
-        if (!(await radio.isChecked())) await radio.press("Space");
+        await selectDiagnostic(page, "auth");
         await page.getByLabel("Stable authentication route ID").fill(id);
         await page.getByLabel("Expected serving_version (optional)").fill(version ?? "");
         await expect(page.getByLabel("Request ID (X-Request-ID)")).toHaveCount(0);

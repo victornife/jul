@@ -277,7 +277,14 @@ function renderDiagnosisFlow(permission: PermissionState) {
       </PermissionContext.Provider>
     </QueryClientProvider>
   );
-  return { ...render(tree(permission)), tree };
+  const result = render(tree(permission));
+  if (permission.has("status:read")) {
+    fireEvent.change(screen.getByRole("combobox", { name: "Find a diagnostic" }), {
+      target: { value: "Route and upstream" },
+    });
+    fireEvent.click(screen.getByRole("option", { name: /^Route and upstream/ }));
+  }
+  return { ...result, tree };
 }
 
 afterEach(() => {
@@ -509,7 +516,11 @@ describe("Ask Jul Help", () => {
       }),
     );
     renderDiagnosisFlow(permission);
-    fireEvent.click(screen.getByLabelText("Why did the cache bypass, store or reuse it?"));
+    fireEvent.click(screen.getByRole("button", { name: "Change diagnostic" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Find a diagnostic" }), {
+      target: { value: "Cache decision" },
+    });
+    fireEvent.click(screen.getByRole("option", { name: /^Cache decision/ }));
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "127.0.0.1:18081" },
     });
@@ -547,9 +558,9 @@ describe("Ask Jul Help", () => {
     expect(serialized).not.toContain("private-diagnosis-id");
 
     fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
-    expect(
-      await screen.findByLabelText("Why did the cache bypass, store or reuse it?"),
-    ).toBeChecked();
+    expect(await screen.findByRole("heading", { name: "Cache decision" })).toBeVisible();
+    expect(screen.getByLabelText("Host (with port when not 80/443)")).toHaveValue("127.0.0.1:18081");
+    expect(screen.getByLabelText("Path (no query)")).toHaveValue("/api/");
   });
 
   it("does not prepare a provider request from a stale finding", async () => {

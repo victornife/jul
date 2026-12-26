@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
+import { diagnosticTools } from "@/features/operations/diagnosticCatalog.ts";
 import { OperationsPanel } from "@/features/operations/OperationsPanel.tsx";
 import { DiagnosisHandoffProvider } from "@/features/operations/DiagnosisHandoffProvider.tsx";
 import { PermissionContext } from "@/auth/usePermission.ts";
@@ -335,16 +336,96 @@ function requestBody(init?: RequestInit): Record<string, unknown> {
 }
 
 function renderDiagnosePanel() {
-  return render(
+  const result = render(
     <MemoryRouter>
       <DiagnosisHandoffProvider>
         <DiagnosePanel />
       </DiagnosisHandoffProvider>
     </MemoryRouter>,
   );
+  selectDiagnostic("Which route and upstream handled it?");
+  return result;
+}
+
+function selectDiagnostic(question: string) {
+  const tool = diagnosticTools.find((item) => item.aliases.includes(question));
+  if (!tool) throw new Error(`Unknown diagnostic: ${question}`);
+  const change = screen.queryByRole("button", { name: "Change diagnostic" });
+  if (change) fireEvent.click(change);
+  fireEvent.change(screen.getByRole("combobox", { name: "Find a diagnostic" }), {
+    target: { value: tool.label },
+  });
+  fireEvent.click(screen.getByRole("option", { name: new RegExp(`^${tool.label}`) }));
 }
 
 describe("diagnose panel", () => {
+  it("opens all 21 existing forms directly from expanded autocomplete without submitting", () => {
+    const send = vi.fn();
+    globalThis.fetch = send;
+    renderDiagnosePanel();
+    const formFields = {
+      route: "Intended target (optional)",
+      triage: "Triage scope",
+      lifecycle: "Request ID (X-Request-ID)",
+      auth: "Stable authentication route ID",
+      traffic: "Request ID (X-Request-ID)",
+      waf: "WAF event ID",
+      waf_verify: "Signed WAF review JSON",
+      upstream: "Upstream pool",
+      discovery: "Upstream pool",
+      cache: "Host (with port when not 80/443)",
+      admission: "Configured listener address",
+      http3: "Serving host (optional)",
+      tls: "TLS server name (SNI)",
+      backend_tls: "Backend TLS route ID",
+      pressure: "Expected boot_id (optional)",
+      grpc: "Request ID (X-Request-ID)",
+      grpc_stream: "Jul-Stream-Reference",
+      stream: "L4 transport",
+      reload: "Exact managed apply ID",
+      change: "Stable affected route ID",
+      disk: "Expected serving_version (optional)",
+    };
+    for (const tool of diagnosticTools) {
+      fireEvent.click(screen.getByRole("button", { name: "Change diagnostic" }));
+      const search = screen.getByRole("combobox", { name: "Find a diagnostic" });
+      fireEvent.change(search, { target: { value: "" } });
+      fireEvent.change(search, { target: { value: "e" } });
+      fireEvent.click(screen.getByRole("button", { name: "Show all matching tools" }));
+      fireEvent.click(screen.getByRole("option", { name: new RegExp(`^${tool.label}`) }));
+      expect(screen.getByRole("heading", { name: tool.label })).toBeVisible();
+      expect(screen.getByLabelText(formFields[tool.id], { exact: true })).toBeVisible();
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("preserves the form and finding when the picker is closed or the same tool is selected", async () => {
+    globalThis.fetch = vi.fn(() => Promise.resolve(json(finding())));
+    renderDiagnosePanel();
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), { target: { value: "example.test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    await screen.findByLabelText("Diagnosis finding");
+    fireEvent.click(screen.getByRole("button", { name: "Change diagnostic" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close picker" }));
+    expect(screen.getByLabelText("Host (with port when not 80/443)")).toHaveValue("example.test");
+    expect(screen.getByLabelText("Diagnosis finding")).toBeVisible();
+    selectDiagnostic("Which route and upstream handled it?");
+    expect(screen.getByLabelText("Diagnosis finding")).toBeVisible();
+  });
+
+  it("discards a late finding after selecting a different tool", async () => {
+    let finish: ((response: Response) => void) | undefined;
+    globalThis.fetch = vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    renderDiagnosePanel();
+    fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), { target: { value: "example.test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    selectDiagnostic("Which scope is affected without a request ID?");
+    await act(async () => { finish?.(json(finding())); await Promise.resolve(); });
+    expect(screen.getByRole("heading", { name: "Find the affected scope" })).toBeVisible();
+    expect(screen.queryByLabelText("Diagnosis finding")).not.toBeInTheDocument();
+    expect(screen.queryByText("Diagnosing…")).not.toBeInTheDocument();
+  });
+
   it("discovers a native route and keeps exact old stream progress separate from current recovery", async () => {
     const scope = { transport: "grpc", listen: "127.0.0.1:18081", route_id: "rpc", pool: "origins", pool_scheme: "http", match: "/diagnose.Echo/Bidi",
       pool_state: { members: 1, active: 2, pending: 0, cap: 3 } } as const;
@@ -374,7 +455,7 @@ describe("diagnose panel", () => {
       return Promise.resolve(json(d));
     });
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("What is happening to native gRPC streams?"));
+    selectDiagnostic("What is happening to native gRPC streams?");
     const run = screen.getByRole("button", { name: /^Diagnose$/ });
     fireEvent.click(run);
     fireEvent.click(await screen.findByRole("button", { name: "Select origins" }));
@@ -410,7 +491,7 @@ describe("diagnose panel", () => {
       return Promise.resolve(json(d));
     });
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("What is happening to TCP or UDP traffic?"));
+    selectDiagnostic("What is happening to TCP or UDP traffic?");
     fireEvent.change(screen.getByLabelText("L4 transport"), { target: { value: "udp" } });
     fireEvent.change(screen.getByLabelText("Native listener"), { target: { value: "127.0.0.1:5353" } });
     expect(screen.queryByLabelText("Jul-Stream-Reference")).toBeNull();
@@ -447,7 +528,7 @@ describe("diagnose panel", () => {
       return Promise.resolve(json(d));
     });
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("Why is this route rejecting authentication?"));
+    selectDiagnostic("Why is this route rejecting authentication?");
     const run = screen.getByRole<HTMLButtonElement>("button", { name: /^Diagnose$/ });
     expect(run.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Stable authentication route ID"), { target: { value: "catalog" } });
@@ -486,7 +567,7 @@ describe("diagnose panel", () => {
       return Promise.resolve(json(d));
     });
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("Is this Jul process running out of headroom?"));
+    selectDiagnostic("Is this Jul process running out of headroom?");
     expect(screen.queryByLabelText("Request ID (X-Request-ID)")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /^Diagnose$/ }));
     const evidence = within(await screen.findByLabelText("Resource pressure evidence"));
@@ -519,7 +600,7 @@ describe("diagnose panel", () => {
       return Promise.resolve(json(d));
     });
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("Did the listener queue a connection before HTTP?"));
+    selectDiagnostic("Did the listener queue a connection before HTTP?");
     const button = screen.getByRole<HTMLButtonElement>("button", { name: /^Diagnose$/ });
     expect(button.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Configured listener address"), { target: { value: listen } });
@@ -564,7 +645,7 @@ describe("diagnose panel", () => {
       return Promise.resolve(json(degraded));
     });
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("Is this listener serving HTTP/3?"));
+    selectDiagnostic("Is this listener serving HTTP/3?");
     const submit = screen.getByRole("button", { name: /^Diagnose$/ });
     fireEvent.click(submit);
     expect(await screen.findByText("Only the first 32 matching listeners are listed.", { exact: false })).toBeTruthy();
@@ -616,7 +697,7 @@ describe("diagnose panel", () => {
       return Promise.resolve(json(d));
     });
     renderDiagnosePanel();
-    fireEvent.click(screen.getByRole("radio", { name: "Why is this upstream pool not refreshing?" }));
+    selectDiagnostic("Why is this upstream pool not refreshing?");
     const run = screen.getByRole<HTMLButtonElement>("button", { name: /^Diagnose$/ });
     expect(run.disabled).toBe(true);
     fireEvent.change(screen.getByRole("textbox", { name: /^Upstream pool$/ }), { target: { value: "catalog" } });
@@ -663,7 +744,7 @@ describe("diagnose panel", () => {
     });
     globalThis.fetch = fetcher;
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("What changed, and is recovery verified?"));
+    selectDiagnostic("What changed, and is recovery verified?");
     const fill = (label: string, value: string) =>
       fireEvent.change(screen.getByLabelText(label), { target: { value } });
     fill("Host (with port when not 80/443)", "example.test");
@@ -736,7 +817,7 @@ describe("diagnose panel", () => {
     globalThis.fetch = api;
     renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), { target: { value: "not-reused" } });
-    fireEvent.click(screen.getByLabelText("Which scope is affected without a request ID?"));
+    selectDiagnostic("Which scope is affected without a request ID?");
     const button = screen.getByRole("button", { name: "Diagnose" });
     const selector = screen.getByLabelText("Triage scope");
     fireEvent.change(selector, { target: { value: "route" } });
@@ -804,7 +885,7 @@ describe("diagnose panel", () => {
       return Promise.resolve(json(d));
     });
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("Which scope is affected without a request ID?"));
+    selectDiagnostic("Which scope is affected without a request ID?");
     fireEvent.click(screen.getByRole("button", { name: /^Diagnose$/ }));
     const evidence = await screen.findByLabelText("Route triage evidence");
     expect(evidence).toHaveTextContent("Ranking: partial");
@@ -859,9 +940,7 @@ describe("diagnose panel", () => {
     fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), {
       target: { value: "previous-request" },
     });
-    fireEvent.click(
-      screen.getByLabelText("Which certificate is installed for this listener and SNI?"),
-    );
+    selectDiagnostic("Which certificate is installed for this listener and SNI?");
     fireEvent.change(screen.getByLabelText("TLS listener"), { target: { value: listen } });
     fireEvent.change(screen.getByLabelText("TLS server name (SNI)"), { target: { value: sni } });
     fireEvent.change(screen.getByLabelText("TLS route ID (optional)"), { target: { value: route_id } });
@@ -908,7 +987,7 @@ describe("diagnose panel", () => {
     globalThis.fetch = send;
     renderDiagnosePanel();
     fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), { target: { value: "not-carried" } });
-    fireEvent.click(screen.getByLabelText("What TLS policy and outcomes are observed at the backend?"));
+    selectDiagnostic("What TLS policy and outcomes are observed at the backend?");
     const route = screen.getByLabelText("Backend TLS route ID");
     const pool = screen.getByLabelText("HTTPS probe pool");
     const run = screen.getByRole("button", { name: /^Diagnose$/ });
@@ -944,9 +1023,7 @@ describe("diagnose panel", () => {
     fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), {
       target: { value: "previous-request" },
     });
-    fireEvent.click(
-      screen.getByLabelText("Does the configured source route differently than serving?"),
-    );
+    selectDiagnostic("Does the configured source route differently than serving?");
     fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
     await screen.findByRole("region", { name: "Configured source comparison" });
     expect(submitted).toMatchObject({
@@ -983,9 +1060,7 @@ describe("diagnose panel", () => {
     fireEvent.change(screen.getByLabelText("Path (no query)"), {
       target: { value: "/api/" },
     });
-    fireEvent.click(
-      screen.getByLabelText("Does the configured source route differently than serving?"),
-    );
+    selectDiagnostic("Does the configured source route differently than serving?");
     fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Review retained rollback revisions" }),
@@ -1255,9 +1330,7 @@ describe("diagnose panel", () => {
       );
     });
     renderDiagnosePanel();
-    fireEvent.click(
-      screen.getByRole("radio", { name: "Is this upstream pool eligible to serve?" }),
-    );
+    selectDiagnostic("Is this upstream pool eligible to serve?");
     fireEvent.change(screen.getByLabelText("Upstream pool", { exact: true }), {
       target: { value: "healthpool" },
     });
@@ -1492,7 +1565,7 @@ describe("diagnose panel", () => {
     });
     globalThis.fetch = api;
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("What happened to this gRPC request?"));
+    selectDiagnostic("What happened to this gRPC request?");
     for (const [label, value] of [
       ["Host (with port when not 80/443)", d.scope.host],
       ["Path (no query)", d.scope.path],
@@ -1701,7 +1774,7 @@ describe("diagnose panel", () => {
     });
     globalThis.fetch = api;
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("Which traffic control decided this request?"));
+    selectDiagnostic("Which traffic control decided this request?");
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: d.scope.host },
     });
@@ -1798,7 +1871,7 @@ describe("diagnose panel", () => {
     const eventID = "wev_0123456789abcdef0123456789abcdef";
     globalThis.fetch = api;
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("What did WAF record for this transaction?"));
+    selectDiagnostic("What did WAF record for this transaction?");
     const button = screen.getByRole("button", { name: "Diagnose" });
     const event = screen.getByLabelText("WAF event ID");
     const hint = screen.getByLabelText("WAF request ID hint");
@@ -1869,7 +1942,7 @@ describe("diagnose panel", () => {
     });
     globalThis.fetch = api;
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("What did WAF record for this transaction?"));
+    selectDiagnostic("What did WAF record for this transaction?");
     fireEvent.change(screen.getByLabelText("WAF event ID"), { target: { value: eventId } });
     fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
     const exportButton = await screen.findByRole("button", { name: "Export WAF evaluation context" });
@@ -1907,7 +1980,7 @@ describe("diagnose panel", () => {
     });
     globalThis.fetch = api;
     renderDiagnosePanel();
-    fireEvent.click(screen.getByRole("radio", { name: "Is the reviewed WAF policy change or recovery verified?" }));
+    selectDiagnostic("Is the reviewed WAF policy change or recovery verified?");
     const review = screen.getByLabelText("Signed WAF review JSON");
     const submit = screen.getByRole("button", { name: "Diagnose" });
     fireEvent.change(review, { target: { value: "not JSON" } });
@@ -1960,7 +2033,7 @@ describe("diagnose panel", () => {
       );
     });
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("Which traffic control decided this request?"));
+    selectDiagnostic("Which traffic control decided this request?");
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "127.0.0.1:18081" },
     });
@@ -2021,7 +2094,7 @@ describe("diagnose panel", () => {
     });
     globalThis.fetch = api;
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("Is this upstream pool eligible to serve?"));
+    selectDiagnostic("Is this upstream pool eligible to serve?");
     const button = screen.getByRole("button", { name: "Diagnose" });
     fireEvent.change(screen.getByLabelText("Upstream pool"), { target: { value: "not/a/pool" } });
     expect(button).toBeDisabled();
@@ -2101,7 +2174,7 @@ describe("diagnose panel", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
     await screen.findByText("evidence.target_unattributed");
-    fireEvent.click(screen.getByLabelText("What happened to this exact managed apply?"));
+    selectDiagnostic("What happened to this exact managed apply?");
     fireEvent.change(screen.getByLabelText("Exact managed apply ID"), {
       target: { value: "rl_abcdef123456_4" },
     });
@@ -2177,7 +2250,7 @@ describe("diagnose panel", () => {
     fireEvent.change(screen.getByLabelText("Intended target (optional)"), {
       target: { value: "http://127.0.0.1:18083" },
     });
-    fireEvent.click(screen.getByLabelText("Why did the cache bypass, store or reuse it?"));
+    selectDiagnostic("Why did the cache bypass, store or reuse it?");
     expect(screen.queryByLabelText("Intended target (optional)")).not.toBeInTheDocument();
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
     // The freshness binding applies to an earlier request on either question.
@@ -2223,7 +2296,7 @@ describe("diagnose panel", () => {
     expect(screen.getByLabelText("Next check")).toHaveTextContent("[cache:inspect]");
     expect(screen.queryByLabelText("Route correction proposal")).toBeNull();
 
-    fireEvent.click(screen.getByLabelText("Which route and upstream handled it?"));
+    selectDiagnostic("Which route and upstream handled it?");
     expect(screen.queryByLabelText("Diagnosis finding")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Intended target (optional)")).toHaveValue(
       "http://127.0.0.1:18083",
@@ -2238,7 +2311,7 @@ describe("diagnose panel", () => {
       cache_purge_review: { selector, token: "diagnosis-token" },
     })));
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("Why did the cache bypass, store or reuse it?"));
+    selectDiagnostic("Why did the cache bypass, store or reuse it?");
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "127.0.0.1:18081" },
     });
@@ -2272,7 +2345,7 @@ describe("diagnose panel", () => {
         </MemoryRouter>
       </PermissionContext.Provider>,
     );
-    fireEvent.click(screen.getByLabelText("Why did the cache bypass, store or reuse it?"));
+    selectDiagnostic("Why did the cache bypass, store or reuse it?");
     expect(screen.getByRole("note")).toHaveTextContent(
       "Without cache:inspect the finding shows the serving cache policy only",
     );
@@ -2298,7 +2371,7 @@ describe("diagnose panel", () => {
       }));
     globalThis.fetch = fetcher;
     renderDiagnosePanel();
-    fireEvent.click(screen.getByLabelText("What happened in this exact request?"));
+    selectDiagnostic("What happened in this exact request?");
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), { target: { value: d.scope.host } });
     fireEvent.change(screen.getByLabelText("Path (no query)"), { target: { value: d.scope.path } });
     fireEvent.change(screen.getByLabelText("Request ID (X-Request-ID)"), { target: { value: d.scope.request_id } });
@@ -2761,6 +2834,7 @@ describe("diagnose panel", () => {
         ]),
       ),
     );
+    selectDiagnostic("Which route and upstream handled it?");
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), {
       target: { value: "127.0.0.1:18081" },
     });
@@ -2806,6 +2880,6 @@ describe("diagnose panel", () => {
       </MemoryRouter>,
     );
     expect(screen.getByRole("link", { name: "Diagnose" })).toHaveAttribute("aria-current", "page");
-    expect(await screen.findByRole("heading", { name: "Diagnose a request" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Diagnose" })).toBeInTheDocument();
   });
 });

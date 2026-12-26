@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 
+import { selectDiagnostic } from "./diagnostic-picker";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -192,8 +193,7 @@ return = 202
       await page.goto(`${url}/operations/diagnose`);
       await page.evaluate((value) => sessionStorage.setItem("jul_admin_token", value), token);
       await page.goto(`${url}/operations/diagnose`);
-      const radio = page.getByRole("radio", { name: "Did the listener queue a connection before HTTP?" });
-      await radio.press("Space");
+      await selectDiagnostic(page, "admission");
       const parity = async (address: string, code: string, selected = transport) => {
         const native = await read(address);
         expect(native).toMatchObject({ code, scope: { question: "admission", listen: address }, provenance: { provider: "not_used" } });
@@ -235,7 +235,7 @@ return = 202
             cwd: root, env: { ...env, JUL_TOKEN: token }, timeout: 10_000, encoding: "utf8",
           })) as { diagnosis: unknown };
           expect(stable(DiagnosisSchema.parse(cli.diagnosis))).toEqual(stable(native));
-          await page.getByRole("radio", { name: "Is this listener serving HTTP/3?" }).press("Space");
+          await selectDiagnostic(page, "http3");
           await page.getByLabel("Configured listener address (optional)").fill(listen);
           const [response] = await Promise.all([
             page.waitForResponse((r) => r.url().endsWith(endpoint)),
@@ -246,7 +246,7 @@ return = 202
           await expect(rendered.getByLabel("HTTP/3 listener evidence")).toContainText("Alt-Svc advertise");
           await expect(rendered.getByLabel("Limitations")).toContainText("External UDP reachability");
           await expect(rendered).toContainText(code);
-          await radio.press("Space");
+          await selectDiagnostic(page, "admission");
         };
 
         expect(await parity(listen, "admission.quiet")).toMatchObject({ limit: 1, active: 0, waiting: 0, queued: 0 });

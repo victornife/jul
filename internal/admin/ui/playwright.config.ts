@@ -8,8 +8,8 @@ import { defineConfig, devices } from "@playwright/test";
 // vite preview serves the already-built SPA from the dist directory at a stable
 // URL so the Playwright test can intercept every API call via page.route() and
 // exercise the full rendered SPA without starting the Go server.
-const PREVIEW_PORT = 4173;
-const baseURL = `http://localhost:${String(PREVIEW_PORT)}`;
+const PREVIEW_PORT = Number(process.env.JUL_CONSOLE_PREVIEW_PORT ?? 4173);
+const baseURL = `http://127.0.0.1:${String(PREVIEW_PORT)}`;
 
 // Real-server project: a real jul binary serves the admin API on loopback so
 // real-server.spec.ts can validate that the Go admin API response shapes match
@@ -124,7 +124,7 @@ export default defineConfig({
     ...(runMocked
       ? [
           {
-            command: `node node_modules/vite/bin/vite.js preview --port ${String(PREVIEW_PORT)}`,
+            command: `node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --strictPort --port ${String(PREVIEW_PORT)}`,
             url: baseURL,
             reuseExistingServer: !process.env.CI,
             timeout: 30_000,

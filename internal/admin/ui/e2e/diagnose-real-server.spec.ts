@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 
+import { selectDiagnostic } from "./diagnostic-picker";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -20,7 +21,6 @@ import { RouteCorrectionProposalSchema } from "../src/api/routeCorrectionProposa
 
 test.use({ extraHTTPHeaders: {} });
 
-const reloadRadio = "What happened to this exact managed apply?";
 const targetVersionLabel = "Expected serving_version (optional)";
 const diagnoseURL = "/api/v1/diagnose";
 
@@ -63,8 +63,7 @@ async function checkReload(
   const remote = cli("diagnose", "--question", "reload", "--apply-id", id, ...flags);
   expect(stableReload(DiagnosisSchema.parse(remote.diagnosis))).toEqual(stableReload(native));
 
-  const radio = page.getByRole("radio", { name: reloadRadio });
-  if (!(await radio.isChecked())) await radio.press("Space");
+  await selectDiagnostic(page, "reload");
   await page.getByLabel("Exact managed apply ID").fill(id);
   await page.getByLabel(targetVersionLabel).fill(servingVersion ?? "");
   const received = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));
@@ -261,7 +260,7 @@ test("Reload Diagnose tracks delayed publication, rejection and degradation via 
     const command = cli("diagnose", "--question", "change", "--apply-id", rejected.apply_id,
       "--host", listen, "--listen", listen, "--path", "/version", "--route-id", "version");
     expect(stableReload(DiagnosisSchema.parse(command.diagnosis))).toEqual(stableReload(native));
-    await page.getByRole("radio", { name: "What changed, and is recovery verified?" }).press("Space");
+    await selectDiagnostic(page, "change");
     for (const [label, value] of [
       ["Host (with port when not 80/443)", listen], ["Listener (optional)", listen],
       ["Path (no query)", "/version"], ["Stable affected route ID", "version"],
@@ -669,6 +668,7 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           })
           .toBe("route.unexpected_selection");
         await page.goto(`${adminURL}/operations/diagnose`);
+        await selectDiagnostic(page, "route");
         await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
         await page.getByLabel("Path (no query)").fill(scope.path);
         await page.getByLabel("Request ID (X-Request-ID)").fill(requestID);
@@ -677,6 +677,13 @@ test("S1 Console reviews without mutation and explains correction and recovery i
         await expect(page.getByRole("article", { name: "Diagnosis finding" })).toContainText(
           "route.unexpected_selection",
         );
+        await page.getByRole("button", { name: "Open Ask Jul with this finding" }).press("Enter");
+        await page.getByRole("button", { name: "Return to Diagnose" }).press("Enter");
+        await expect(page.getByRole("heading", { name: "Route and upstream", exact: true })).toBeVisible();
+        await expect(page.getByLabel("Host (with port when not 80/443)")).toHaveValue(scope.host);
+        await expect(page.getByLabel("Path (no query)")).toHaveValue(scope.path);
+        await expect(page.getByLabel("Request ID (X-Request-ID)")).toHaveValue(requestID);
+        await expect(page.getByLabel("Intended target (optional)")).toHaveValue(scope.intended_target);
         const [reviewResponse] = await Promise.all([
           page.waitForResponse((response) => response.url().endsWith(`${diagnoseURL}/proposal`)),
           page.getByRole("button", { name: "Review route correction" }).press("Enter"),
@@ -721,6 +728,7 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           const current = await status();
           const id = await sample(marker);
           await page.goto(`${adminURL}/operations/diagnose`);
+          await selectDiagnostic(page, "route");
           await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
           await page.getByLabel("Path (no query)").fill(scope.path);
           await page.getByLabel("Request ID (X-Request-ID)").fill(id);
@@ -898,7 +906,7 @@ test("S1 Console reviews without mutation and explains correction and recovery i
                 reload: { apply_id: id, receipt_available: true },
               });
               await reader.goto(`${adminURL}/operations/diagnose`);
-              await reader.getByRole("radio", { name: reloadRadio }).press("Space");
+              await selectDiagnostic(reader, "reload");
               await reader.getByLabel("Exact managed apply ID").fill(id);
               await reader.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
               await expect(reader.getByLabel("Exact apply receipt")).toContainText(id);
@@ -1054,11 +1062,7 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           expect(cliDisk.diagnosis.disk).toEqual(diskFinding.disk);
 
           await page.goto(`${adminURL}/operations/diagnose`);
-          await page
-            .getByRole("radio", {
-              name: "Does the configured source route differently than serving?",
-            })
-            .press("Space");
+          await selectDiagnostic(page, "disk");
           await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
           await page.getByLabel("Path (no query)").fill(scope.path);
           await page
@@ -1238,11 +1242,7 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           if (!rollbackRestore)
             throw new Error("Managed rollback history did not retain the corrected route");
           await page.goto(`${adminURL}/operations/diagnose`);
-          await page
-            .getByRole("radio", {
-              name: "Does the configured source route differently than serving?",
-            })
-            .press("Space");
+          await selectDiagnostic(page, "disk");
           await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
           await page.getByLabel("Path (no query)").fill(rollbackDiskRequest.path);
           await page
@@ -1427,11 +1427,7 @@ test("S1 Console reviews without mutation and explains correction and recovery i
             path: scope.path,
           };
           await page.goto(`${adminURL}/operations/diagnose`);
-          await page
-            .getByRole("radio", {
-              name: "Does the configured source route differently than serving?",
-            })
-            .press("Space");
+          await selectDiagnostic(page, "disk");
           await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
           await page.getByLabel("Path (no query)").fill(scope.path);
           const unpublishedConsoleResponse = page.waitForResponse((response) =>
@@ -1509,11 +1505,7 @@ test("S1 Console reviews without mutation and explains correction and recovery i
           expect(cliDisk.diagnosis.code).toBe(diskFinding.code);
           expect(cliDisk.diagnosis.disk).toEqual(diskFinding.disk);
           await page.goto(`${adminURL}/operations/diagnose`);
-          await page
-            .getByRole("radio", {
-              name: "Does the configured source route differently than serving?",
-            })
-            .press("Space");
+          await selectDiagnostic(page, "disk");
           await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
           await page.getByLabel("Path (no query)").fill(scope.path);
           await page
@@ -2177,6 +2169,7 @@ server_names = ["${host}"]
             });
           }
           await page.goto(`${adminURL}/operations/diagnose`);
+          await selectDiagnostic(page, "route");
           await fill();
           const diagnoseFromPage = page.waitForResponse(
             (response) =>
@@ -2782,14 +2775,10 @@ server_names = ["${host}"]
               : ["--rate", "1"],
             async () => {
               if (isHealth) {
-                await page
-                  .getByRole("radio", { name: "Is this upstream pool eligible to serve?" })
-                  .press("Space");
+                await selectDiagnostic(page, "upstream");
                 await page.getByLabel("Upstream pool", { exact: true }).fill("healthpool");
               } else {
-                await page
-                  .getByRole("radio", { name: "Which traffic control decided this request?" })
-                  .press("Space");
+                await selectDiagnostic(page, "traffic");
                 await page.getByLabel("Host (with port when not 80/443)").fill(requestScope.host);
                 await page.getByLabel("Path (no query)").fill(requestScope.path);
                 await page.getByLabel("Request ID (X-Request-ID)").fill(requestScope.request_id);
@@ -3540,7 +3529,8 @@ return = 503
       const enter = async (credential: string) => {
         await page.setExtraHTTPHeaders({ Authorization: `Bearer ${credential}` });
         await page.goto(`${adminURL}/operations/diagnose`);
-        await page.getByRole("radio", { name: "Which scope is affected without a request ID?" }).press("Space");
+        await page.getByRole("button", { name: "No request ID? Find the affected scope" }).press("Enter");
+        await expect(page.getByRole("heading", { name: "Find the affected scope" })).toBeVisible();
         await expect(page.getByLabel("Request ID (X-Request-ID)")).toHaveCount(0);
       };
       const browserRead = async () => {
@@ -3581,6 +3571,47 @@ return = 503
       expect((await read({})).triage?.state).toBe("insufficient_samples");
       await expect.poll(async () => (await read({})).triage?.state, { timeout: 20_000 }).toBe("no_traffic");
       await parity({}, [], (d) => expect(d.triage?.window?.impact.requests).toBe(0));
+      if (labels) {
+        // Hold a real server response until a different tool has produced its finding.
+        let release!: () => void;
+        const held = new Promise<void>((done) => { release = done; });
+        let received!: () => void;
+        const captured = new Promise<void>((done) => { received = done; });
+        let finish!: () => void;
+        const finished = new Promise<void>((done) => { finish = done; });
+        const holdTriage = async (route: import("@playwright/test").Route) => {
+          if (route.request().postDataJSON()?.question !== "triage") return route.fallback();
+          const response = await route.fetch();
+          received();
+          await held;
+          try {
+            await route.fulfill({ response });
+          } catch (error) {
+            // Playwright may already have disposed the interception after fetch was aborted.
+            if (!(error instanceof Error) || !error.message.includes("Route is already handled")) throw error;
+          } finally {
+            finish();
+          }
+        };
+        await page.route(`**${diagnoseURL}`, holdTriage);
+        try {
+          await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+          await captured;
+          await selectDiagnostic(page, "route");
+          await page.getByLabel("Host (with port when not 80/443)").fill(listen);
+          await page.getByLabel("Path (no query)").fill("/control");
+          await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
+          await expect(page.getByLabel("Diagnosis finding")).toContainText("/control");
+          release();
+          await finished;
+        } finally {
+          release();
+          await page.unroute(`**${diagnoseURL}`, holdTriage);
+        }
+        await expect(page.getByLabel("Diagnosis finding")).toContainText("/control");
+        await expect(page.getByLabel("Route triage evidence")).toHaveCount(0);
+        await enter(token);
+      }
       await expect.poll(async () => (await read({ pool: "selection-pool" })).triage?.pool?.eligible).toBe(0);
 
       const leader = send("admission");
@@ -3975,7 +4006,7 @@ proxy_pass = "http://${failing}"
       const hits = traffic;
       await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
       await page.goto(`${adminURL}/operations/diagnose`);
-      await page.getByRole("radio", { name: "What changed, and is recovery verified?" }).press("Space");
+      await selectDiagnostic(page, "change");
       for (const [label, value] of [
         ["Host (with port when not 80/443)", listen], ["Listener (optional)", listen],
         ["Path (no query)", sentPath], ["Stable affected route ID", "affected"],
@@ -4228,7 +4259,7 @@ cache = true
     }).toEqual(["stale"]);
     await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
     await page.goto(`${adminURL}/operations/diagnose`);
-    await page.getByRole("radio", { name: "Why did the cache bypass, store or reuse it?" }).press("Space");
+    await selectDiagnostic(page, "cache");
     await page.getByLabel("Host (with port when not 80/443)").fill(listen);
     const leader = send("/range-refusal", "range-leader");
     await expect.poll(() => rangeLeaderStarted).toBe(true);
@@ -4337,12 +4368,12 @@ cache = true
       data: cacheHitInput, headers: { Authorization: `Bearer ${inspectToken}` },
     });
     expect(DiagnosisSchema.parse(await readOnlyHit.json()).cache_tool_context).toBeUndefined();
-    await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
+    await selectDiagnostic(page, "lifecycle");
     await page.getByLabel("Path (no query)").fill(hitInput.path);
     await page.getByLabel("Request ID (X-Request-ID)").fill(hitInput.request_id);
     await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
     await expect(page.getByLabel("Exact request lifecycle")).toContainText("Upstream dispatch: not run");
-    await page.getByRole("radio", { name: "Why did the cache bypass, store or reuse it?" }).press("Space");
+    await selectDiagnostic(page, "cache");
     await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
     const shortcutRequests: string[] = [];
     const purgePaths = /\/api\/v1\/cache\/purge(?:\/|$)/;
@@ -4700,6 +4731,7 @@ return = 203
     const cliExport = remote("propose", "--diagnosis-file", diagnosisFile, "--review-file", reviewFile, "--export");
     await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
     await page.goto(`${adminURL}/operations/diagnose`);
+    await selectDiagnostic(page, "route");
     await page.getByLabel("Host (with port when not 80/443)").fill(host);
     await page.getByLabel("Path (no query)").fill("/guest");
     await page.getByLabel("Request ID (X-Request-ID)").fill(requestID);
@@ -4719,14 +4751,14 @@ return = 203
     const lifecycleCLI = remote("diagnose", "--question", "lifecycle", "--host", host, "--path", "/guest", "--request-id", requestID);
     const fields = { scope: lifecycle.scope, target: lifecycle.target, evidence: lifecycle.evidence, lifecycle: lifecycle.lifecycle };
     expect(lifecycleCLI.diagnosis).toMatchObject(fields);
-    await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
+    await selectDiagnostic(page, "lifecycle");
     const lifecycleConsole = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));
     await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
     expect(DiagnosisSchema.parse(await (await lifecycleConsole).json())).toMatchObject(fields);
     await expect(page.getByLabel("Exact request lifecycle")).toContainText("500");
     await expect(page.getByLabel("Exact request lifecycle")).toContainText("Last observed stage: wasm");
     await expect(page.getByText(/WASM guest_exit/)).toBeVisible();
-    await page.getByRole("radio", { name: "Which route and upstream handled it?" }).press("Space");
+    await selectDiagnostic(page, "route");
     await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
     await expect(page.getByText(/WASM guest_exit/)).toBeVisible();
     await page.getByLabel("Operator-confirmed owner or approval reference").fill("fixture-owner");
@@ -4826,6 +4858,7 @@ return = 203
       const evidence = { code: native.code, conclusion: native.conclusion, evidence: native.evidence };
       expect(cli).toMatchObject(evidence);
       await page.goto(`${adminURL}/operations/diagnose`);
+      await selectDiagnostic(page, "route");
       await page.getByLabel("Host (with port when not 80/443)").fill(host);
       await page.getByLabel("Path (no query)").fill("/guest");
       await page.getByLabel("Request ID (X-Request-ID)").fill(id);
@@ -4915,7 +4948,7 @@ return = 203
     });
     expect(DiagnosisSchema.parse(await deniedPreflight.json()).reload?.plugin_failure).toBeUndefined();
     await page.goto(`${adminURL}/operations/diagnose`);
-    await page.getByRole("radio", { name: reloadRadio }).press("Space");
+    await selectDiagnostic(page, "reload");
     await page.getByLabel("Exact managed apply ID").fill(ref);
     await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
     await expect(page.getByLabel("Exact apply receipt")).toContainText("Managed preflight rejection");
@@ -5080,7 +5113,7 @@ return = 204
     };
     await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
     await page.goto(`${adminURL}/operations/diagnose`);
-    await page.getByRole("radio", { name: "Which certificate is installed" }).press("Space");
+    await selectDiagnostic(page, "tls");
     const compare = async (name: string, check: boolean, code: string, handshake: string, listener = listen) => {
       const expected = await native(name, check, listener);
       expect(expected).toMatchObject({ code, tls: { handshake }, provenance: { provider: "not_used" } });
@@ -5566,8 +5599,7 @@ proxy_pass = "https://${disconnected}"
           "route_id" in data ? ["--route-id", data.route_id] : ["--pool", data.pool]),
       ], { input: token, env, encoding: "utf8", timeout: 10_000 });
       const remote = DiagnosisSchema.parse(JSON.parse(output).diagnosis);
-      const radio = page.getByRole("radio", { name: inbound ? /Which certificate is installed/ : /What TLS policy and outcomes/ });
-      if (!(await radio.isChecked())) await radio.press("Space");
+      await selectDiagnostic(page, inbound ? "tls" : "backend_tls");
       if (inbound) {
         await page.getByLabel("TLS listener", { exact: true }).fill(data.listen);
         await page.getByLabel("TLS route ID (optional)", { exact: true }).fill(data.route_id ?? "");
@@ -5632,7 +5664,7 @@ proxy_pass = "https://${disconnected}"
         "--question", "http3", "--listen", required,
       ], { input: token, env, encoding: "utf8", timeout: 10_000 });
       expect(DiagnosisSchema.parse(JSON.parse(output).diagnosis)).toMatchObject({ tls, http3, code, target });
-      await page.getByRole("radio", { name: "Is this listener serving HTTP/3?" }).press("Space");
+      await selectDiagnostic(page, "http3");
       await page.getByLabel("Configured listener address (optional)").fill(required);
       const received = page.waitForResponse((res) => res.url().endsWith(diagnoseURL));
       await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
@@ -6090,6 +6122,7 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
     const tokenDialog = page.getByRole("dialog", { name: "Admin token required" });
     await tokenDialog.getByLabel("Token").fill(token);
     await tokenDialog.getByRole("button", { name: "Save & retry" }).press("Enter");
+    await selectDiagnostic(page, "route");
     await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
     await page.getByLabel("Path (no query)").fill("/");
     await page.getByLabel("Request ID (X-Request-ID)").fill("diag-e2e-1");
@@ -6136,9 +6169,7 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
     await expect(observedSection).not.toContainText("0 upstream attempt");
     expect(await page.content()).not.toContain(canary);
 
-    await page
-      .getByRole("radio", { name: "Is this upstream pool eligible to serve?" })
-      .press("Space");
+    await selectDiagnostic(page, "upstream");
     await page.getByLabel("Request ID (X-Request-ID)").clear();
     await page.getByLabel("Upstream pool", { exact: true }).fill("backend");
     const poolScope = { question: "upstream", pool: "backend", pool_scheme: "http" };
@@ -6388,7 +6419,7 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
     expect(retry).toMatchObject({ provenance: { records_read: 3 } });
     await expect(page.getByLabel("Serving pool health")).toContainText(plainBackend);
     const openLifecycle = async (path: string, id: string) => {
-      await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
+      await selectDiagnostic(page, "lifecycle");
       await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
       await page.getByLabel("Path (no query)").fill(path);
       await page.getByLabel("Request ID (X-Request-ID)").fill(id);
@@ -6406,9 +6437,7 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
     await expect(page.getByLabel("Observed upstream attempts").getByRole("listitem")).toHaveCount(2);
 
     const openTraffic = async (id: string) => {
-      await page
-        .getByRole("radio", { name: "Which traffic control decided this request?" })
-        .press("Space");
+      await selectDiagnostic(page, "traffic");
       await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
       await page.getByLabel("Path (no query)").fill("/rate/");
       await page.getByLabel("Request ID (X-Request-ID)").fill(id);
@@ -6499,9 +6528,7 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
     expect(upstream429.evidence).toEqual([]);
 
     const openWAF = async (id: string) => {
-      await page
-        .getByRole("radio", { name: "What did WAF record for this transaction?" })
-        .press("Space");
+      await selectDiagnostic(page, "waf");
       await page.getByLabel("WAF event ID", { exact: true }).fill(id);
     };
     const wafCase = (id: string, code: string, conclusion: string, credential = token) =>
@@ -6663,9 +6690,7 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
     await openWAF(absent);
     await wafCase(absent, waf ? "waf.no_event" : "waf.capability_unavailable", "unknown");
     await expect(page.getByLabel("WAF evaluation handoff")).toHaveCount(0);
-    await page
-      .getByRole("radio", { name: "Is this upstream pool eligible to serve?" })
-      .press("Space");
+    await selectDiagnostic(page, "upstream");
     await page.getByLabel("Request ID (X-Request-ID)").fill("");
     await page.getByLabel("Upstream pool", { exact: true }).fill("backend");
     const original = (
@@ -6791,9 +6816,7 @@ token = "\${env:DIAG_E2E_STATUS_TOKEN}"
 
     await page.evaluate((value) => sessionStorage.setItem("jul_admin_token", value), statusToken);
     await page.reload();
-    await page
-      .getByRole("radio", { name: "Is this upstream pool eligible to serve?" })
-      .press("Space");
+    await selectDiagnostic(page, "upstream");
     await page.getByLabel("Upstream pool", { exact: true }).fill("backend");
     await page.getByLabel("Request ID (X-Request-ID)").fill("diag-e2e-plain");
     await page.getByLabel("Host (with port when not 80/443)").fill(scope.host);
