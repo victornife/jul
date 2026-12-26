@@ -2118,12 +2118,14 @@ describe("Ask Jul conversations", () => {
     );
     // Focus returns to the decision line rather than being lost with the unmounted control.
     const include = screen.getByRole("button", { name: "Include earlier conversation" });
-    await waitFor(() => {
-      expect(include.parentElement).toHaveFocus();
-    });
+    expect(include.parentElement).toHaveFocus();
 
+    include.focus();
     fireEvent.click(include);
     expect(await screen.findByText("included (chosen by you)")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Leave out earlier conversation" }).parentElement,
+    ).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "Send to provider" }));
     expect(await screen.findByText(answer.answer)).toBeInTheDocument();
 
