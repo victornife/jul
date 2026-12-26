@@ -22,6 +22,19 @@ serving traffic during maintenance.
 
 ## Named hard-capped pools and lending
 
+### Download pool setup and evidence
+
+Define a named child under `[download_pacing.subpools.NAME]` with a maximum
+`rate_bytes_per_second` and `burst_bytes`, and bind a route with
+`download_pacing_subpool`. An eligible unbound route uses the parent directly.
+With `lend_unused_capacity = true`, `reserved_rate_bytes_per_second` sets the
+child's share under contention. Direct-global traffic has no reservation and
+can lose borrowed capacity when reserved owners become ready. A reclaim event
+means reserved demand became schedulable while a borrower held a parent permit;
+it is not request evidence. Diagnose a refusal with its exact ID and scope.
+
+### Download pool policy and rollout
+
 An optional named pool adds a child rate and burst cap while retaining the
 same process-wide parent cap. Bind an eligible location with
 `download_pacing_subpool`; eligible traffic without a binding uses the parent
@@ -147,6 +160,8 @@ also rejected before route middleware. These exceptional 503 paths do not
 dispatch the request; they can take precedence over a route's usual 4xx
 refusal. Fence and listener-certificate refusal bodies are outside the
 selected response budget.
+
+## Protocol-specific deadlines
 
 To avoid bypassing the budget, eligible requests with unsupported framing or
 without a supported per-stream write deadline are rejected. In particular,

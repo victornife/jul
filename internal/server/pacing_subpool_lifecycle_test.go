@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"jul/internal/config"
 	"jul/internal/downloadbudget"
@@ -198,6 +199,69 @@ func TestUploadSubpoolBindingPublicationFencesOnlyChangedEligibleMethod(t *testi
 		}
 		if !errors.Is(err, tc.err) {
 			t.Errorf("%s %s on %s: selection error = %v, want %v", tc.method, tc.path, tc.listen, err, tc.err)
+		}
+	}
+}
+
+func TestPacingPublicationKeepsLastParentPolicyForPinnedTransfers(t *testing.T) {
+	parent := downloadbudget.Policy{Rate: 1_000_000, Burst: downloadbudget.MaxChunk}
+	children := map[string]config.PacingSubpoolConfig{
+		"bulk": {RateBytesPerSecond: 500_000, BurstBytes: downloadbudget.MaxChunk},
+	}
+	initial := config.ProxyTarget("http://127.0.0.1:9001", "127.0.0.1:8080")
+	initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: parent.Rate, BurstBytes: parent.Burst, Subpools: children}
+	initial.UploadPacing = &config.UploadPacingConfig{Enabled: true, RateBytesPerSecond: parent.Rate, BurstBytes: parent.Burst, Subpools: children}
+	download, err := downloadbudget.NewSubpoolManager(parent, downloadbudget.MaxTieredWaiters, downloadbudget.MaxTieredGrants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer download.Close()
+	upload, err := downloadbudget.NewSubpoolManager(parent, downloadbudget.MaxTieredWaiters, downloadbudget.MaxTieredGrants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upload.Close()
+	s := &Server{cfg: initial, DownloadSubpools: download, UploadSubpools: upload}
+	var slots []*downloadbudget.SubpoolTransferSlot
+	for _, dir := range s.pacingDirections() {
+		policy, children, lend := dir.poolConfig(initial)
+		if err := dir.pools.ConfigureWithLending(policy, children, lend); err != nil {
+			t.Fatal(err)
+		}
+		pool, err := dir.pools.Select("bulk")
+		if err != nil {
+			t.Fatal(err)
+		}
+		slot, err := pool.ReserveTransfer()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer slot.Release()
+		slots = append(slots, slot)
+	}
+	candidate := *initial
+	candidate.DownloadPacing = nil
+	candidate.UploadPacing = &config.UploadPacingConfig{}
+	plan := &ReloadPlan{s: s, Candidate: &config.Candidate{Effective: &candidate}, ctx: context.Background()}
+	if err := plan.PreparePacingPublication(); err != nil {
+		t.Fatal(err)
+	}
+	commitSubpoolConfigurations(plan.pacingSubpoolPublications, func() {})
+	releaseSubpoolConfigurations(plan.pacingSubpoolPublications)
+	for _, dir := range s.pacingDirections() {
+		if got := dir.pools.Snapshot().Policy; got != parent {
+			t.Fatalf("%s parent changed for a pinned transfer: %+v", dir.name, got)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	for _, slot := range slots {
+		grant, err := slot.AcquireAtLeast(ctx, 1024, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := grant.Settle(1024); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

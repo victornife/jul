@@ -87,7 +87,7 @@ func (a *parentArbiter) acquire(ctx context.Context, source string, want, minimu
 		return nil, nil, ErrClosed
 	}
 	queue := a.queueForLocked(source)
-	if queue.waiters.Len() >= MaxClassWaiters || a.queued >= MaxTieredWaiters {
+	if !reservedSlot && (queue.waiters.Len() >= MaxClassWaiters || a.queued >= MaxTieredWaiters) {
 		a.parent.mu.Unlock()
 		return nil, nil, ErrQueueFull
 	}

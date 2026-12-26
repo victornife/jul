@@ -106,6 +106,14 @@ describe("issue #82 optional traffic-control projections", () => {
             download_pacing_post: true,
             download_pacing_subpool: "old",
           },
+          {
+            match: "/export",
+            type: "prefix",
+            action: "proxy",
+            predicates: "header X-Tenant present",
+            route_id: "tenant-export",
+            download_pacing_post: true,
+          },
         ],
       },
     ]);
@@ -143,6 +151,27 @@ describe("issue #82 optional traffic-control projections", () => {
           <PacingSubpoolEditor current={current} />
         </MemoryRouter>
       </QueryClientProvider>,
+    );
+    const tenantOption = await screen.findByRole<HTMLOptionElement>("option", {
+      name: /header X-Tenant present.*tenant-export/,
+    });
+    expect(screen.getByRole("option", { name: /export-route$/ })).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Route"), { target: { value: tenantOption.value } });
+    fireEvent.change(screen.getByLabelText("Subpool"), { target: { value: "old" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save route binding" }));
+    expect(mocks.runPatchBatch).toHaveBeenCalledWith(
+      [
+        {
+          op: "location_set_download_pacing_subpool",
+          listen: ":443",
+          server_names: ["example.test"],
+          match_type: "prefix",
+          path: "/export",
+          route_id: "tenant-export",
+          subpool_name: "old",
+        },
+      ],
+      "revision-1",
     );
     fireEvent.change(await screen.findByLabelText("Pool definition"), {
       target: { value: "old" },

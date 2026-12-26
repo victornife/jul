@@ -54,6 +54,19 @@ below.
 
 ## Named pools and lending
 
+### Upload pool setup and evidence
+
+Define a named child under `[upload_pacing.subpools.NAME]`, choose its maximum
+`rate_bytes_per_second` and `burst_bytes`, and bind an opted-in proxy route
+with `upload_pacing_subpool` and `upload_pacing_methods`. Unbound opted-in
+routes remain direct-global and have no guaranteed share when lending is on.
+Upload lending is independent of download lending. Turning it off keeps
+hard caps, saves dormant reservations, and lets issued grants settle. Use
+Diagnose with an exact request ID to identify a parent or child upload
+admission refusal; aggregate reclaim is not request evidence.
+
+### Upload pool policy details
+
 Bind an opted-in route with `upload_pacing_subpool` to add a child cap under
 the upload parent. Eligible unbound traffic uses the parent directly.
 `lend_unused_capacity` defaults to `false` independently of download pacing.

@@ -233,7 +233,7 @@ func newRemotePatchFlagSet() (*flag.FlagSet, *remoteCommon, *remotePatchFlags) {
 	fs.BoolVar(&opts.apply, "apply", false, "apply the reviewed patch batch instead of previewing")
 	fs.StringVar(&opts.mode, "mode", "hot", "apply mode: hot or stage_restart")
 	fs.StringVar(&opts.idem, "idempotency-key", "", "stable 8-128 byte [A-Za-z0-9_-] automation key")
-	fs.StringVar(&opts.cacheCutover, "cache-cutover", "", "one-change cache behavior: retain or invalidate (hot apply only)")
+	fs.StringVar(&opts.cacheCutover, "cache-cutover", "", "one-change cache behavior: retain or invalidate (preview or hot apply)")
 	fs.DurationVar(&opts.pollTimeout, "poll-timeout", adminclient.DefaultPollTimeout, "maximum local wait for a terminal transaction")
 	commonPtr.bind(fs)
 	return fs, commonPtr, opts
@@ -252,8 +252,8 @@ func cmdRemotePatch(args []string) int {
 	if opts.pollTimeout <= 0 {
 		return renderUsageError(common.json, "patch", "--poll-timeout must be positive")
 	}
-	if !opts.apply && (opts.mode != "hot" || opts.idem != "" || opts.cacheCutover != "") {
-		return renderUsageError(common.json, "patch", "--mode, --idempotency-key and --cache-cutover require --apply")
+	if !opts.apply && (opts.mode != "hot" || opts.idem != "") {
+		return renderUsageError(common.json, "patch", "--mode and --idempotency-key require --apply")
 	}
 	if opts.apply && opts.mode != "hot" && opts.mode != "stage_restart" {
 		return renderUsageError(common.json, "patch", "--mode must be hot or stage_restart")

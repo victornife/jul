@@ -214,7 +214,7 @@ func TestDisabledNamedDownloadHoldsLeaseUntilUnpacedReplyEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lease.Done()
-	r := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+	r := httptest.NewRequest(http.MethodPost, "http://example.test/", nil)
 	r = r.WithContext(downloadbudget.WithSelection(r.Context(), downloadbudget.Selection{Budget: budget, Lease: lease}))
 	done := make(chan struct{})
 	go func() {

@@ -431,6 +431,18 @@ heading = "Operate and verify"
 capabilities = []
 
 [[topics]]
+id = "download-named-pool-setup"
+source = "docs/download-pacing.md"
+heading = "Download pool setup and evidence"
+capabilities = []
+
+[[topics]]
+id = "upload-named-pool-setup"
+source = "docs/upload-pacing.md"
+heading = "Upload pool setup and evidence"
+capabilities = []
+
+[[topics]]
 id = "upload-body-configuration"
 source = "docs/upload-pacing.md"
 heading = "Configuration"

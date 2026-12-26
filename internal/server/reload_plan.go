@@ -529,7 +529,7 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 				publications = append(publications, publication)
 			}
 			if c.poolChange {
-				parent, children, lending := c.dir.poolConfig(p.Candidate.Effective)
+				parent, children, lending := c.dir.resolvedPoolConfig(p.Candidate.Effective)
 				configuration, err := c.dir.pools.PrepareConfigurationWithLending(parent, children, lending)
 				if err != nil {
 					releasePacingPublications(publications)

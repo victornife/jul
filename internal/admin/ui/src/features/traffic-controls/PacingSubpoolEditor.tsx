@@ -137,10 +137,12 @@ function RouteBindingEditor({
               className="w-full rounded-md border border-jul-border bg-jul-surface px-3 py-1.5 text-sm text-jul-text"
             >
               <option value="">Select a route</option>
-              {eligibleRoutes.map(({ route, location, key }) => (
+              {eligibleRoutes.map(({ route, location, index, key }) => (
                 <option key={key} value={key}>
                   {route.listen} — {(route.server_names ?? []).join(", ") || "(any host)"} —{" "}
                   {location.type} {location.match}
+                  {location.predicates ? ` (${location.predicates})` : ""}
+                  {` — ${location.route_id ?? `location ${String(index + 1)}`}`}
                 </option>
               ))}
             </select>

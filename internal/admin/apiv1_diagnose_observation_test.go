@@ -207,12 +207,27 @@ func TestDiagnoseTrafficRequiresBoundOwnerDecision(t *testing.T) {
 		{name: "admission", flag: middleware.TrafficAdmissionCapacity, want: adminapi.DiagnosisTrafficObserved, control: "early_admission"},
 		{name: "download", pace: "download_admission_queue_full", want: adminapi.DiagnosisTrafficObserved, control: "download_pacing"},
 		{name: "upload", pace: "upload_admission_timeout", want: adminapi.DiagnosisTrafficObserved, control: "upload_pacing"},
+		{name: "flat download with header predicate", pace: "download_admission_queue_full", want: adminapi.DiagnosisTrafficObserved, control: "download_pacing", alter: func(f *diagnoseFixture) {
+			f.cfg.Servers[0].Locations[2].Match.Headers = []config.HeaderMatch{{Name: "X-Selected", Op: "present"}}
+		}},
 		{name: "named child", pace: "download_admission_queue_full", want: adminapi.DiagnosisTrafficObserved, control: "download_pacing", alter: func(f *diagnoseFixture) {
 			f.cfg.DownloadPacing = &config.DownloadPacingConfig{
 				Enabled: true, RateBytesPerSecond: 100, BurstBytes: 1024,
 				Subpools: map[string]config.PacingSubpoolConfig{"exports": {RateBytesPerSecond: 50, BurstBytes: 512}},
 			}
 			f.cfg.Servers[0].Locations[2].DownloadPacingSubpool = "exports"
+			f.logs[0].PacingDirection, f.logs[0].PacingTier, f.logs[0].PacingPool = "download", "child", "exports"
+		}},
+		{name: "named child with recorded predicate route", pace: "download_admission_queue_full", want: adminapi.DiagnosisTrafficObserved, control: "download_pacing", alter: func(f *diagnoseFixture) {
+			f.cfg.DownloadPacing = &config.DownloadPacingConfig{
+				Enabled: true, RateBytesPerSecond: 100, BurstBytes: 1024,
+				Subpools: map[string]config.PacingSubpoolConfig{"exports": {RateBytesPerSecond: 50, BurstBytes: 512}},
+			}
+			loc := &f.cfg.Servers[0].Locations[2]
+			loc.DownloadPacingSubpool = "exports"
+			loc.Match.Headers = []config.HeaderMatch{{Name: "X-Selected", Op: "present"}}
+			id := "predicate-route"
+			loc.RouteID, f.logs[0].RouteID = &id, id
 			f.logs[0].PacingDirection, f.logs[0].PacingTier, f.logs[0].PacingPool = "download", "child", "exports"
 		}},
 		{name: "named pool without owner attribution", pace: "download_admission_queue_full", want: adminapi.DiagnosisObservationUnavailable, alter: func(f *diagnoseFixture) {

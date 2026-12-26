@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/config"
 	"jul/internal/diagnose"
 	"jul/internal/middleware"
 	"jul/internal/rbac"
@@ -225,15 +226,32 @@ func (s *Server) classifyTrafficRecord(live server.LiveSnapshot, d adminapi.Diag
 	for _, direction := range []string{"download", "upload"} {
 		for _, category := range []string{"queue_full", "timeout", "unavailable"} {
 			if record.PacingReason == direction+"_admission_"+category {
-				simulation, _ := s.simulateServing(live, d.Scope)
-				if simulation.Selected == nil || simulation.Location == nil {
-					d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable,
-						"The request is paced, but its selected route cannot be verified against the current serving generation."
-					return d
-				}
-				expectedPool := simulation.Location.DownloadPacingSubpool
-				if direction == "upload" {
-					expectedPool = simulation.Location.UploadPacingSubpool
+				cfg := live.EffectiveConfig
+				named := (direction == "download" && cfg.DownloadPacing != nil && len(cfg.DownloadPacing.Subpools) != 0) ||
+					(direction == "upload" && cfg.UploadPacing != nil && len(cfg.UploadPacing.Subpools) != 0)
+				var expectedPool string
+				if named {
+					var location *config.LocationConfig
+					if record.RouteID != "" {
+						si, li, unique := proposalRouteIndex(cfg, record.RouteID)
+						if unique && cfg.Servers[si].Listen == record.Listen {
+							location = &cfg.Servers[si].Locations[li]
+						}
+					} else {
+						simulation, _ := s.simulateServing(live, d.Scope)
+						if simulation.Selected != nil {
+							location = simulation.Location
+						}
+					}
+					if location == nil {
+						d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable,
+							"The request is paced, but its selected route cannot be verified against the current serving generation."
+						return d
+					}
+					expectedPool = location.DownloadPacingSubpool
+					if direction == "upload" {
+						expectedPool = location.UploadPacingSubpool
+					}
 				}
 				attributionPresent := record.PacingDirection != "" || record.PacingTier != "" || record.PacingPool != ""
 				tier, pool := record.PacingTier, record.PacingPool

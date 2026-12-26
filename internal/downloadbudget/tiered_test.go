@@ -525,6 +525,55 @@ func TestTieredClassQueueIsBounded(t *testing.T) {
 	}
 }
 
+func TestTieredReservedTransferSurvivesFullParentSourceQueue(t *testing.T) {
+	h, _ := makeTiered(t, Policy{Rate: 1, Burst: 1}, 3, 3)
+	slot, err := h.ReserveTransfer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slot.Release()
+	initial, err := slot.Acquire(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := slot.Acquire(context.Background(), 1); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("slot accepted work before settlement: %v", err)
+	}
+	if err := initial.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var ordinary []<-chan tieredResult
+	for len(ordinary) < MaxClassWaiters+h.arbiter.perWaiting {
+		ordinary = append(ordinary, startTieredAcquire(func() (*TieredGrant, error) {
+			return h.Acquire(ctx, 1)
+		}))
+	}
+	waitFor(t, func() bool {
+		queued, _ := h.arbiter.queueStats()
+		return queued == MaxClassWaiters
+	})
+	if _, err := h.Acquire(ctx, 1); !errors.Is(err, ErrQueueFull) || FailureTier(err) != "parent" {
+		t.Fatalf("ordinary acquisition did not see the full parent queue: %v", err)
+	}
+	next := startTieredAcquire(func() (*TieredGrant, error) { return slot.Acquire(ctx, 1) })
+	waitFor(t, func() bool {
+		queued, _ := h.arbiter.queueStats()
+		return queued == MaxClassWaiters+1
+	})
+	cancel()
+	for _, done := range append(ordinary, next) {
+		if got := receiveTiered(t, done); got.grant != nil || !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("cancelled acquisition: grant=%v error=%v", got.grant, got.err)
+		}
+	}
+	slot.Release()
+	if got := h.parent.Snapshot(); got.Transfers != 0 || got.Waiters != 0 || got.Outstanding != 0 {
+		t.Fatalf("parent retained cancelled work: %+v", got)
+	}
+}
+
 func receiveTiered(t *testing.T, ch <-chan tieredResult) tieredResult {
 	t.Helper()
 	select {

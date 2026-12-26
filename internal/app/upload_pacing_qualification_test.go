@@ -251,7 +251,13 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 	entered, mediaFirst := make(chan time.Time, 1), make(chan time.Time, 1)
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
+	settled := map[string]chan struct{}{
+		"/media": make(chan struct{}), "/exports": make(chan struct{}), "/direct": make(chan struct{}),
+	}
 	frontend := startUploadFrontend(t, protocol, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if done := settled[r.URL.Path]; done != nil {
+			defer close(done)
+		}
 		var before func()
 		switch r.URL.Path {
 		case "/exports":
@@ -308,6 +314,14 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 		case !upload && response.StatusCode == http.StatusOK && n == int64(len(payload)) && bytes.Equal(hash.Sum(nil), digest[:]):
 		default:
 			return fmt.Errorf("%s status=%d bytes=%d sent-digest=%q received-digest=%x", path, response.StatusCode, n, response.Header.Get("X-Body-SHA256"), hash.Sum(nil))
+		}
+		if done := settled[path]; done != nil {
+			// Receiver EOF can precede the server's final pacing settlement.
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return fmt.Errorf("%s did not finish server-side settlement: %w", path, ctx.Err())
+			}
 		}
 		return nil
 	}

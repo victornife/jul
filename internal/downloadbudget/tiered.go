@@ -178,15 +178,17 @@ func (h *TieredBudget) acquire(ctx context.Context, child *Budget, childSlot, pa
 		h.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if h.active >= min(MaxTieredWaiters, MaxTieredGrants) {
+	if !reservedSlot && h.active+h.slots >= min(MaxTieredWaiters, MaxTieredGrants) {
 		h.mu.Unlock()
-		return nil, ErrQueueFull
+		return nil, &tierError{"parent", ErrQueueFull}
 	}
-	h.active++
+	if !reservedSlot {
+		h.active++
+	}
 	h.mu.Unlock()
 	failed := true
 	defer func() {
-		if failed {
+		if failed && !reservedSlot {
 			h.releaseActive()
 		}
 	}()
@@ -258,6 +260,7 @@ type TieredGrant struct {
 	child        *Grant
 	parent       *Grant
 	parentPermit *parentPermit
+	transfer     *TieredTransferSlot
 	size         int64
 	mu           sync.Mutex
 	settled      bool
@@ -285,8 +288,12 @@ func (g *TieredGrant) Settle(actualBytes int64) error {
 		}
 	}
 	g.settled = true
-	g.hierarchy.releaseActive()
 	g.parentPermit.arbiter.release(g.parentPermit)
+	if g.transfer != nil {
+		g.transfer.finish()
+	} else {
+		g.hierarchy.releaseActive()
+	}
 	return nil
 }
 
@@ -317,9 +324,9 @@ func (h *TieredBudget) reserveTransfer(child *Budget, source string) (*TieredTra
 		h.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if h.slots >= MaxTieredTransferSlots {
+	if h.slots >= MaxTieredTransferSlots || h.active+h.slots >= min(MaxTieredWaiters, MaxTieredGrants) {
 		h.mu.Unlock()
-		return nil, ErrQueueFull
+		return nil, &tierError{"parent", ErrQueueFull}
 	}
 	h.slots++
 	h.mu.Unlock()
@@ -373,6 +380,15 @@ func (s *TieredTransferSlot) acquire(ctx context.Context, want, minimum int64) (
 		child = s.child.budget
 	}
 	grant, err := s.hierarchy.acquire(ctx, child, s.child, s.parent, s.source, want, minimum, true)
+	if err != nil {
+		s.finish()
+	} else {
+		grant.transfer = s
+	}
+	return grant, err
+}
+
+func (s *TieredTransferSlot) finish() {
 	s.mu.Lock()
 	s.busy = false
 	free := s.released && !s.freed
@@ -383,7 +399,6 @@ func (s *TieredTransferSlot) acquire(ctx context.Context, want, minimum int64) (
 	if free {
 		s.free()
 	}
-	return grant, err
 }
 
 func (h *TieredBudget) releaseSlot() {

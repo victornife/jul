@@ -169,6 +169,15 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 			budget = selection.Budget
 		}
 		serverIndex, locationIndex, hasRoute := router.PreselectedLocation(r)
+		if hasSelection && selection.Lease != nil {
+			if err := selection.Lease.Begin(); err != nil {
+				selection.Lease.Done()
+				middleware.SetPacingReason(r.Context(), "download_transition")
+				middleware.SetPacingAttribution(r.Context(), "download", "parent", "")
+				http.Error(w, "download pacing transition unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		if cfg.DownloadPacing != nil && cfg.DownloadPacing.Enabled && (subpools != nil || budget == nil) &&
 			hasRoute && eligibleRoutes[[2]int{serverIndex, locationIndex}] {
 			route := cfg.Servers[serverIndex].Locations[locationIndex]
@@ -182,12 +191,6 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 				(r.Method == http.MethodPost && postRoutes[[2]int{serverIndex, locationIndex}]) ||
 				websocketx.ValidExtendedRequest(r)
 			if pacingMethod {
-				if hasSelection && selection.Lease != nil {
-					if err := selection.Lease.Begin(); err != nil {
-						http.Error(w, "download pacing transition unavailable", http.StatusServiceUnavailable)
-						return
-					}
-				}
 				var err error
 				budget, err = selectDownloadPacingBudget(subpools, route)
 				if err != nil {
@@ -201,21 +204,6 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 				}
 				selection.Pacer = budget
 				r = r.WithContext(downloadbudget.WithSelection(r.Context(), selection))
-			}
-		}
-		if hasSelection && selection.Lease != nil && hasRoute &&
-			eligibleRoutes[[2]int{serverIndex, locationIndex}] {
-			methodEligible := r.Method == http.MethodGet || r.Method == http.MethodHead ||
-				(r.Method == http.MethodPost && postRoutes[[2]int{serverIndex, locationIndex}]) ||
-				websocketx.ValidExtendedRequest(r)
-			if methodEligible {
-				if err := selection.Lease.Begin(); err != nil {
-					selection.Lease.Done()
-					middleware.SetPacingReason(r.Context(), "download_transition")
-					middleware.SetPacingAttribution(r.Context(), "download", "parent", "")
-					http.Error(w, "download pacing transition unavailable", http.StatusServiceUnavailable)
-					return
-				}
 			}
 		}
 		if budget == nil {

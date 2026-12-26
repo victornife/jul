@@ -166,11 +166,16 @@ func uploadPoolConfig(cfg *config.Config) (downloadbudget.Policy, []downloadbudg
 	)
 }
 
-func pacingPoolConfig(rate, burst int64, configured map[string]config.PacingSubpoolConfig, lendUnused bool) (downloadbudget.Policy, []downloadbudget.SubpoolPolicy, bool) {
-	policy := downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk}
-	if rate > 0 && burst > 0 {
-		policy = downloadbudget.Policy{Rate: rate, Burst: burst}
+func (d pacingDirection) resolvedPoolConfig(cfg *config.Config) (downloadbudget.Policy, []downloadbudget.SubpoolPolicy, bool) {
+	parent, children, lending := d.poolConfig(cfg)
+	if parent.Rate == 0 || parent.Burst == 0 {
+		// Disabled or absent policy must not throttle already admitted transfers.
+		parent = d.pools.Snapshot().Policy
 	}
+	return parent, children, lending
+}
+
+func pacingPoolConfig(rate, burst int64, configured map[string]config.PacingSubpoolConfig, lendUnused bool) (downloadbudget.Policy, []downloadbudget.SubpoolPolicy, bool) {
 	children := make([]downloadbudget.SubpoolPolicy, 0, len(configured))
 	for name, child := range configured {
 		children = append(children, downloadbudget.SubpoolPolicy{
@@ -182,7 +187,7 @@ func pacingPoolConfig(rate, burst int64, configured map[string]config.PacingSubp
 	slices.SortFunc(children, func(a, b downloadbudget.SubpoolPolicy) int {
 		return strings.Compare(a.Name, b.Name)
 	})
-	return policy, children, lendUnused
+	return downloadbudget.Policy{Rate: rate, Burst: burst}, children, lendUnused
 }
 
 func downloadRouteScope(cfg *config.Config) (func(any) pacingRouteState, error) {

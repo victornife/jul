@@ -1067,7 +1067,7 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 				}
 				return fmt.Errorf("%s pacing: manager unavailable", dir.name)
 			}
-			parent, children, lending := dir.poolConfig(s.cfg)
+			parent, children, lending := dir.resolvedPoolConfig(s.cfg)
 			configuration, err := dir.pools.PrepareConfigurationWithLending(parent, children, lending)
 			if err != nil {
 				if abort != nil {

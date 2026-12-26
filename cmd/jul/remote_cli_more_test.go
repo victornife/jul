@@ -92,7 +92,7 @@ func TestRemotePatchPreviewsSparseOperationFile(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode preview body: %v", err)
 		}
-		if string(body["base_version"]) != `"base-1"` || string(body["ops"]) != ops {
+		if string(body["base_version"]) != `"base-1"` || string(body["ops"]) != ops || string(body["cache_cutover"]) != `"invalidate"` {
 			t.Errorf("request body = %s", body)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -106,7 +106,7 @@ func TestRemotePatchPreviewsSparseOperationFile(t *testing.T) {
 	}
 	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
 		handled, code := dispatchRemoteSubcommand([]string{
-			"patch", "--endpoint", ts.URL, "--ops", opsFile, "--base-version", "base-1", "--json",
+			"patch", "--endpoint", ts.URL, "--ops", opsFile, "--base-version", "base-1", "--cache-cutover=invalidate", "--json",
 		})
 		if !handled || code != 0 || !json.Valid(out.Bytes()) {
 			t.Fatalf("handled=%t code=%d output=%s stderr=%s", handled, code, out, errOut)
@@ -131,7 +131,7 @@ func TestRemotePatchApplySendsSparseMutation(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode apply body: %v", err)
 		}
-		if string(body["base_version"]) != `"base-1"` || string(body["ops"]) != ops {
+		if string(body["base_version"]) != `"base-1"` || string(body["ops"]) != ops || string(body["cache_cutover"]) != `"invalidate"` {
 			t.Errorf("apply body = %s", body)
 		}
 		_, _ = io.WriteString(w, `{"api_version":"v1","apply_id":"apply-1","state":"terminal","terminal":true,"ok":true,"outcome":"applied_live","degraded":[],"boot_id":"boot"}`)
@@ -145,7 +145,7 @@ func TestRemotePatchApplySendsSparseMutation(t *testing.T) {
 	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
 		handled, code := dispatchRemoteSubcommand([]string{
 			"patch", "--endpoint", ts.URL, "--ops", opsFile, "--base-version", "base-1",
-			"--apply", "--mode", "hot", "--idempotency-key", "pool-edit-123", "--json",
+			"--apply", "--mode", "hot", "--cache-cutover=invalidate", "--idempotency-key", "pool-edit-123", "--json",
 		})
 		if !handled || code != 0 || !json.Valid(out.Bytes()) {
 			t.Fatalf("handled=%t code=%d output=%s stderr=%s", handled, code, out, errOut)

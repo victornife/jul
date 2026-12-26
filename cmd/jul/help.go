@@ -1090,6 +1090,7 @@ func allHelpTopics() []helpTopic {
 			Details: []string{
 				"--ops is a non-empty JSON array of sparse versioned operations. The server validates the complete candidate and reports lifecycle, diff, and affected routes.",
 				"Without --apply, submits POST /api/v1/config/patch. With --apply, submits POST /api/v1/config/patch/apply and polls the apply result.",
+				"Pass the same --cache-cutover=retain|invalidate to preview and hot apply to review the intended one-change cache behavior.",
 				"Always preview against the displayed base_version before applying. File-owned authority does not permit this managed mutation; edit the source TOML and reload instead.",
 			},
 			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemotePatchFlagSet(); return fs },
