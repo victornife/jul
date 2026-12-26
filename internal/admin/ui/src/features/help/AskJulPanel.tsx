@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -571,13 +571,10 @@ export function AskJulPanel() {
     previewRef.current = undefined;
     setPreview(undefined);
     setContextState(last.context);
-    focusContextLine.current = true;
     void runPreparation(last.request, last.context, choice, open);
   }
 
-  useEffect(() => {
-    // Return focus to the decision line after a switch, since the control
-    // that started it can unmount. A fast response can commit without a busy render.
+  useLayoutEffect(() => {
     if (busy || !focusContextLine.current) return;
     focusContextLine.current = false;
     contextLine.current?.focus();
@@ -671,6 +668,8 @@ export function AskJulPanel() {
       if (active.signal.aborted) announce("Preparation cancelled; no provider request was sent.");
       else setError(errorMessage(caught));
     } finally {
+      // Restore focus in the completion commit, not on the outgoing review.
+      if (choice && generation === contextGeneration.current) focusContextLine.current = true;
       finishRequest(active);
     }
     if (!withdrawal || !replacing || withdrawalReported) return;
