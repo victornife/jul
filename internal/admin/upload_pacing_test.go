@@ -131,7 +131,7 @@ func TestUploadPacingPatchProjectionAndPreview(t *testing.T) {
 			t.Fatalf("accepted invalid patch %+v", invalid)
 		}
 	}
-	if *cand.UploadPacing != before {
+	if !reflect.DeepEqual(*cand.UploadPacing, before) {
 		t.Fatalf("rejected patch changed config: %+v", cand.UploadPacing)
 	}
 	if _, err := applyPatch(cand, patchRequest{Op: set.Op, UploadPacing: &uploadPacingPatch{MaxUploadDuration: ptr("")}}); err != nil ||

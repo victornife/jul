@@ -48,7 +48,10 @@ func resolvePatchOpAuditIdentity(c *config.Config, op patchRequest) routeAuditId
 	if id := resolveRouteAuditIdentity(c, op.locationTarget()); id != (routeAuditIdentity{}) {
 		return id
 	}
-	if op.Op == "location_set_withdrawn" || op.Op == "location_set_download_pacing_post" || op.Op == "location_set_upload_pacing_methods" || op.Op == "location_set_upload_pacing_timers" {
+	if op.Op == "location_set_withdrawn" || op.Op == "location_set_download_pacing_post" ||
+		op.Op == "location_set_upload_pacing_methods" || op.Op == "location_set_upload_pacing_timers" ||
+		op.Op == "location_set_download_pacing_subpool" || op.Op == "location_clear_download_pacing_subpool" ||
+		op.Op == "location_set_upload_pacing_subpool" || op.Op == "location_clear_upload_pacing_subpool" {
 		if srv, loc, err := resolveLocationMutationTarget(c, op); err == nil && srv != nil && loc != nil {
 			resID, sel := auditIdentityOf(srv.Listen, srv.ServerNames, loc)
 			return routeAuditIdentity{ResourceID: resID, Selector: sel}

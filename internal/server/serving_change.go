@@ -174,7 +174,8 @@ func DownloadPacingScopeEqual(current, candidate *config.Config) bool {
 			yAction, yErr := router.ActionOf(y)
 			if !reflect.DeepEqual(x.Match, y.Match) || x.GRPC != y.GRPC ||
 				xErr != nil || yErr != nil || xAction != yAction ||
-				x.DownloadPacingPost != y.DownloadPacingPost {
+				x.DownloadPacingPost != y.DownloadPacingPost ||
+				x.DownloadPacingSubpool != y.DownloadPacingSubpool {
 				return false
 			}
 		}

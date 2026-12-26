@@ -61,6 +61,7 @@ type UnpacedLease struct {
 // Selection carries a serving decision across the handler-generation boundary.
 type Selection struct {
 	Budget *Budget
+	Pacer  PacingBudget
 	Lease  *UnpacedLease
 	Err    error
 }

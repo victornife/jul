@@ -1,0 +1,241 @@
+// Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"jul/internal/config"
+	"jul/internal/downloadbudget"
+)
+
+func TestDownloadSubpoolBindingPublicationIsRouteLocalAndAtomic(t *testing.T) {
+	initial := config.ProxyTarget("127.0.0.1:9001", "127.0.0.1:8080")
+	initial.DownloadPacing = &config.DownloadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 1_000_000, BurstBytes: downloadbudget.MaxChunk,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"bulk": {RateBytesPerSecond: 500_000, BurstBytes: downloadbudget.MaxChunk},
+			"safe": {RateBytesPerSecond: 500_000, BurstBytes: downloadbudget.MaxChunk},
+		},
+	}
+
+	initial.Servers[0].Locations[0].DownloadPacingSubpool = "bulk"
+	safe := initial.Servers[0].Locations[0]
+	safe.Match = config.MatchConfig{Type: "exact", Path: "/safe"}
+	safe.DownloadPacingSubpool = "safe"
+	initial.Servers[0].Locations = append(initial.Servers[0].Locations, safe)
+
+	candidate := *initial
+	candidate.DownloadPacing = func() *config.DownloadPacingConfig {
+		policy := *initial.DownloadPacing
+		policy.Subpools = map[string]config.PacingSubpoolConfig{
+			"replacement": {RateBytesPerSecond: 500_000, BurstBytes: downloadbudget.MaxChunk},
+			"safe":        {RateBytesPerSecond: 500_000, BurstBytes: downloadbudget.MaxChunk},
+		}
+		return &policy
+	}()
+	candidate.Servers = append([]config.ServerConfig(nil), initial.Servers...)
+	candidate.Servers[0].Locations = append([]config.LocationConfig(nil), initial.Servers[0].Locations...)
+	candidate.Servers[0].Locations[0].DownloadPacingSubpool = "replacement"
+
+	tracker, err := downloadbudget.NewManager(downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+	parent := downloadbudget.Policy{Rate: 1_000_000, Burst: downloadbudget.MaxChunk}
+	children := []downloadbudget.SubpoolPolicy{
+		{Name: "bulk", Policy: downloadbudget.Policy{Rate: 500_000, Burst: downloadbudget.MaxChunk}},
+		{Name: "safe", Policy: downloadbudget.Policy{Rate: 500_000, Burst: downloadbudget.MaxChunk}},
+	}
+	pools, err := downloadbudget.NewSubpoolManager(parent, downloadbudget.MaxTieredWaiters, downloadbudget.MaxTieredGrants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pools.Close()
+	if err := pools.Configure(parent, children); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{cfg: initial, DownloadBudget: tracker, DownloadSubpools: pools}
+	plan := &ReloadPlan{
+		s: s, Candidate: &config.Candidate{Effective: &candidate},
+		ctx: context.Background(),
+	}
+
+	addr := initial.Servers[0].Listen
+	affectedReq, _ := http.NewRequest(http.MethodGet, "http://example.test/target", nil)
+	_, affectedLease, err := tracker.SelectScopedWith(nil, newDownloadScope(addr, affectedReq))
+	if err != nil {
+		t.Fatal(err)
+	}
+	safeReq, _ := http.NewRequest(http.MethodGet, "http://example.test/safe", nil)
+	_, safeLease, err := tracker.SelectScopedWith(nil, newDownloadScope(addr, safeReq))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer safeLease.Done()
+
+	if err := plan.PreparePacingPublication(); err != nil {
+		t.Fatal(err)
+	}
+	if err := affectedLease.Begin(); !errors.Is(err, downloadbudget.ErrTransition) {
+		t.Fatalf("old binding began during candidate publication: %v", err)
+	}
+	affectedLease.Done()
+	if err := safeLease.Begin(); err != nil {
+		t.Fatalf("unaffected route was fenced: %v", err)
+	}
+	if _, err := pools.Select("replacement"); !errors.Is(err, downloadbudget.ErrTransition) {
+		t.Fatalf("candidate membership visible before publish: %v", err)
+	}
+	if _, _, err := tracker.SelectScopedWith(nil, newDownloadScope(addr, affectedReq)); !errors.Is(err, downloadbudget.ErrTransition) {
+		t.Fatalf("changed route was not fenced: %v", err)
+	}
+	if _, lease, err := tracker.SelectScopedWith(nil, newDownloadScope(addr, safeReq)); err != nil {
+		t.Fatalf("unaffected route selection failed: %v", err)
+	} else {
+		lease.Done()
+	}
+
+	published := false
+	callbackVisible := false
+	commitPacingPublications(plan.pacingPublications, func() {
+		commitSubpoolConfigurations(plan.pacingSubpoolPublications, func() {
+			if _, err := pools.Select("replacement"); !errors.Is(err, downloadbudget.ErrTransition) {
+				callbackVisible = true
+			}
+			published = true
+		})
+	})
+	releasePacingPublications(plan.pacingPublications)
+	releaseSubpoolConfigurations(plan.pacingSubpoolPublications)
+	if !published {
+		t.Fatal("generation publish callback was not run")
+	}
+	if callbackVisible {
+		t.Fatal("candidate membership was visible before the generation swap")
+	}
+	if _, err := pools.Select("replacement"); err != nil {
+		t.Fatalf("new child unavailable after publish: %v", err)
+	}
+	if _, err := pools.Select("bulk"); !errors.Is(err, downloadbudget.ErrUnknownSubpool) {
+		t.Fatalf("old child still selectable after publish: %v", err)
+	}
+}
+
+func TestUploadSubpoolBindingPublicationFencesOnlyChangedEligibleMethod(t *testing.T) {
+	initial := config.ProxyTarget("http://127.0.0.1:9001", "127.0.0.1:8080")
+	regional := config.PacingSubpoolConfig{
+		RateBytesPerSecond: 1_000_000, BurstBytes: downloadbudget.MaxChunk, ReservedRateBytesPerSecond: 500_000,
+	}
+	initial.UploadPacing = &config.UploadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 1_000_000, BurstBytes: downloadbudget.MaxChunk,
+		Subpools: map[string]config.PacingSubpoolConfig{"old": regional, "replacement": regional},
+	}
+	direct := &initial.Servers[0].Locations[0]
+	direct.UploadPacingMethods = []string{http.MethodPut}
+	named := *direct
+	named.Match = config.MatchConfig{Type: "exact", Path: "/named"}
+	named.UploadPacingSubpool = "old"
+	initial.Servers[0].Locations = append(initial.Servers[0].Locations, named)
+
+	toggle := *initial
+	settings := *initial.UploadPacing
+	settings.LendUnusedCapacity = true
+	toggle.UploadPacing = &settings
+	if !PacingTuningOnly(initial, &toggle) {
+		t.Fatal("upload lending toggle unexpectedly changed serving scope")
+	}
+	settings.RateBytesPerSecond++
+	if PacingTuningOnly(initial, &toggle) {
+		t.Fatal("mixed parent policy and lending changes were treated as tuning only")
+	}
+
+	candidate := *initial
+	candidate.Servers = append([]config.ServerConfig(nil), initial.Servers...)
+	candidate.Servers[0].Locations = append([]config.LocationConfig(nil), initial.Servers[0].Locations...)
+	candidate.Servers[0].Locations[1].UploadPacingSubpool = "replacement"
+
+	tracker, err := downloadbudget.NewManager(downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+	parent, children, lend := uploadPoolConfig(initial)
+	pools, err := downloadbudget.NewSubpoolManager(parent, downloadbudget.MaxTieredWaiters, downloadbudget.MaxTieredGrants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pools.Close()
+	if err := pools.ConfigureWithLending(parent, children, lend); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{cfg: initial, UploadBudget: tracker, UploadSubpools: pools}
+	plan := &ReloadPlan{s: s, Candidate: &config.Candidate{Effective: &candidate}, ctx: context.Background()}
+	if err := plan.PreparePacingPublication(); err != nil {
+		t.Fatal(err)
+	}
+	defer releasePacingPublications(plan.pacingPublications)
+	defer releaseSubpoolConfigurations(plan.pacingSubpoolPublications)
+	for _, tc := range []struct {
+		path, method, listen string
+		err                  error
+	}{
+		{"/named", http.MethodPut, initial.Servers[0].Listen, downloadbudget.ErrTransition},
+		{"/named", http.MethodPost, initial.Servers[0].Listen, nil},
+		{"/direct", http.MethodPut, initial.Servers[0].Listen, nil},
+		{"/named", http.MethodPut, "127.0.0.1:8081", nil},
+	} {
+		req := httptest.NewRequest(tc.method, "http://example.test"+tc.path, nil)
+		_, lease, err := tracker.SelectScopedWith(nil, newUploadScope(tc.listen, req))
+		if lease != nil {
+			lease.Done()
+		}
+		if !errors.Is(err, tc.err) {
+			t.Errorf("%s %s on %s: selection error = %v, want %v", tc.method, tc.path, tc.listen, err, tc.err)
+		}
+	}
+}
+
+func TestDownloadSubpoolPolicyTuningPreservesIdentityWithoutFencing(t *testing.T) {
+	parent := downloadbudget.Policy{Rate: 1_000_000, Burst: downloadbudget.MaxChunk}
+	initialPolicy := downloadbudget.Policy{Rate: 500_000, Burst: downloadbudget.MaxChunk}
+	pools, err := downloadbudget.NewSubpoolManager(parent, downloadbudget.MaxTieredWaiters, downloadbudget.MaxTieredGrants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pools.Close()
+	if err := pools.Configure(parent, []downloadbudget.SubpoolPolicy{{Name: "bulk", Policy: initialPolicy}}); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := pools.Select("bulk")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nextPolicy := downloadbudget.Policy{Rate: 600_000, Burst: downloadbudget.MaxChunk}
+	prepared, err := pools.PrepareConfiguration(parent, []downloadbudget.SubpoolPolicy{{Name: "bulk", Policy: nextPolicy}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selected, err := pools.Select("bulk"); err != nil || selected != initial {
+		prepared.Release()
+		t.Fatalf("rate-only staging fenced or replaced the live pool: pool=%p err=%v", selected, err)
+	}
+	prepared.CommitWith(nil)
+	prepared.Release()
+
+	updated, err := pools.Select("bulk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated != initial || updated.Snapshot().Policy != nextPolicy {
+		t.Fatalf("tuning changed pool identity or failed to publish policy: same=%t policy=%+v",
+			updated == initial, updated.Snapshot().Policy)
+	}
+}

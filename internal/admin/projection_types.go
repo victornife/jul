@@ -77,6 +77,8 @@ type LocationProjection struct {
 	UploadAdmissionTimeout string `json:"upload_admission_timeout,omitempty"`
 	UploadReadStallTimeout string `json:"upload_read_stall_timeout,omitempty"`
 	UploadMaxDuration      string `json:"upload_max_duration,omitempty"`
+	DownloadPacingSubpool  string `json:"download_pacing_subpool,omitempty"`
+	UploadPacingSubpool    string `json:"upload_pacing_subpool,omitempty"`
 	// RateLimitDetail carries the per-location rate-limit configuration (rate,
 	// burst, key) when the location has a rate_limit block, so the guided editor
 	// can seed the detailed rate-limit form and round-trip values faithfully.

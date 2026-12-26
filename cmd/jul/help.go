@@ -258,6 +258,7 @@ Inspect or preview a running deployment (remote — requires admin endpoint; rea
   jul status            Show active/persisted config version, drift, reload state, and budget
   jul plan              Dry-run a candidate TOML against the live server (/api/v1/config/plan)
   jul diff              Compare a candidate TOML or history revision against active state
+  jul patch             Preview or apply a sparse server-owned configuration batch
   jul propose           Review or export one bounded correction from a qualifying diagnosis
   jul export            Export the redacted structured configuration from the live server
   jul diagnostics       Fetch live remote status and capabilities (/api/v1)
@@ -269,6 +270,7 @@ Inspect or preview a running deployment (remote — requires admin endpoint; rea
 
 Change a running deployment (remote /api/v1 — requires admin endpoint; mutates live state):
   jul apply             Validate and activate a candidate config live (or --adopt-external)
+  jul patch             Apply reviewed sparse operations without replacing a whole TOML file
   jul stage             Validate and stage a candidate config for next restart (stage_restart)
   jul rollback          Preview and roll back active config to a prior history revision
   jul cache purge       Purge cached HTTP responses (pass --preview for a read-only dry run)
@@ -1074,6 +1076,26 @@ func allHelpTopics() []helpTopic {
 				"jul diagnose --profile lab --host 127.0.0.1:18081 --path /api/ --request-id diag-s1 --intended-target http://127.0.0.1:18083 --json > finding.json",
 				"jul propose --profile lab --diagnosis-file finding.json --json > review.json",
 				"jul propose --profile lab --diagnosis-file finding.json --export --review-file review.json",
+			},
+		},
+		{
+			Key:     "patch",
+			Summary: "preview or apply a sparse, server-validated configuration patch batch",
+			Usage: []string{
+				"jul patch [--endpoint <url> | --profile <name>] --ops <operations.json|-> --base-version <ver> [--json]",
+				"jul patch [--endpoint <url> | --profile <name>] --ops <operations.json|-> --base-version <ver> --apply [--mode hot|stage_restart] [--idempotency-key key] [--json]",
+			},
+			Scope:        "Remote (/api/v1) · preview is read-only; --apply mutates the managed configuration and polls for its terminal result.",
+			RemoteCommon: true,
+			Details: []string{
+				"--ops is a non-empty JSON array of sparse versioned operations. The server validates the complete candidate and reports lifecycle, diff, and affected routes.",
+				"Without --apply, submits POST /api/v1/config/patch. With --apply, submits POST /api/v1/config/patch/apply and polls the apply result.",
+				"Always preview against the displayed base_version before applying. File-owned authority does not permit this managed mutation; edit the source TOML and reload instead.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _, _ := newRemotePatchFlagSet(); return fs },
+			Examples: []string{
+				"jul patch --profile prod --ops pools.json --base-version ver_01JXYZ --json",
+				"jul patch --profile prod --ops pools.json --base-version ver_01JXYZ --apply --mode hot --idempotency-key pool-edit-20260420",
 			},
 		},
 		{

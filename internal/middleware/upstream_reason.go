@@ -7,6 +7,8 @@ import (
 	"context"
 	"net/http"
 	"sync/atomic"
+
+	"jul/internal/downloadbudget"
 )
 
 // upstreamReasonKey carries the holder, not the value: the access-log
@@ -20,6 +22,9 @@ func enableUpstreamReason(r *http.Request) *http.Request {
 		scope.upstreamReason = &scope.reasonBuf
 		scope.traffic = &scope.trafficBuf
 		scope.rateDecision = &scope.rateDecisionBuf
+		if scope.pacingAttribution == nil {
+			scope.pacingAttribution = &scope.pacingAttributionBuf
+		}
 		if scope.attempts == nil {
 			scope.attempts = &scope.attemptsBuf
 		}
@@ -38,6 +43,9 @@ func WithUpstreamReason(ctx context.Context) context.Context {
 	scope.upstreamReason = &scope.reasonBuf
 	scope.traffic = &scope.trafficBuf
 	scope.rateDecision = &scope.rateDecisionBuf
+	if scope.pacingAttribution == nil {
+		scope.pacingAttribution = &scope.pacingAttributionBuf
+	}
 	scope.attempts = &scope.attemptsBuf
 	if scope.clientPath == nil {
 		scope.clientPath = &scope.clientPathBuf
@@ -88,11 +96,11 @@ func SetPacingReason(ctx context.Context, reason string) {
 func ValidPacingReason(reason string) bool {
 	switch reason {
 	case "download_admission_timeout", "download_admission_queue_full", "download_admission_unavailable",
-		"download_transition", "download_unavailable", "download_unsupported_request",
+		"download_transition", "download_unavailable", "download_unsupported_request", "download_unsupported_method",
 		"download_unsupported_route", "download_unsupported_deadline", "download_stream_failure", "download_canceled",
 		"download_wait_timeout", "download_write_timeout",
 		"upload_admission_timeout", "upload_admission_queue_full", "upload_admission_unavailable",
-		"upload_transition", "upload_unavailable", "upload_unsupported_request", "upload_unsupported_deadline",
+		"upload_transition", "upload_unavailable", "upload_unsupported_request", "upload_unsupported_method", "upload_unsupported_deadline",
 		"upload_read_stall_timeout", "upload_max_duration", "upload_read_timeout", "upload_canceled":
 		return true
 	}
@@ -107,4 +115,69 @@ func PacingReasonFrom(ctx context.Context) string {
 		}
 	}
 	return ""
+}
+
+// PacingAttribution identifies the budget tier that made a request decision.
+// Pool names are configuration-owned, validated identifiers; an empty pool
+// identifies direct-global traffic.
+type PacingAttribution struct {
+	Direction string
+	Tier      string
+	Pool      string
+}
+
+type pacingAttributionHolder struct {
+	v atomic.Pointer[PacingAttribution]
+}
+
+// SetPacingAttribution records which directional budget tier owns a pacing
+// decision. Invalid or unbounded values are ignored.
+func SetPacingAttribution(ctx context.Context, direction, tier, pool string) {
+	if (direction != "download" && direction != "upload") ||
+		(tier != "parent" && tier != "child") ||
+		(pool != "" && !ValidPacingPoolName(pool)) {
+		return
+	}
+	if scope := requestScopeFrom(ctx); scope != nil && scope.pacingAttribution != nil {
+		scope.pacingAttribution.v.Store(&PacingAttribution{Direction: direction, Tier: tier, Pool: pool})
+	}
+}
+
+// PacingAttributionFrom returns owner-set tier attribution, if present.
+func PacingAttributionFrom(ctx context.Context) (PacingAttribution, bool) {
+	if scope := requestScopeFrom(ctx); scope != nil && scope.pacingAttribution != nil {
+		if value := scope.pacingAttribution.v.Load(); value != nil {
+			return *value, true
+		}
+	}
+	return PacingAttribution{}, false
+}
+
+func recordPacingBudgetFailure(ctx context.Context, direction string, budget downloadbudget.PacingBudget, err error) {
+	tier := downloadbudget.FailureTier(err)
+	if pool, named := budget.(*downloadbudget.Subpool); named {
+		if tier != "" {
+			SetPacingAttribution(ctx, direction, tier, pool.Name())
+			return
+		}
+		if scope := requestScopeFrom(ctx); scope != nil && scope.pacingAttribution != nil {
+			scope.pacingAttribution.v.Store(nil)
+		}
+		return
+	}
+	SetPacingAttribution(ctx, direction, "parent", "")
+}
+
+// ValidPacingPoolName reports whether name is a bounded configuration-owned identifier.
+func ValidPacingPoolName(name string) bool {
+	if len(name) == 0 || len(name) > 32 || name[0] < 'a' || name[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		c := name[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
 }

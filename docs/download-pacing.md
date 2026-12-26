@@ -20,6 +20,64 @@ fleet-wide allocation. Account for the sum of rates and bursts across all
 replicas sharing an uplink, including capacity needed by replicas still
 serving traffic during maintenance.
 
+## Named hard-capped pools and lending
+
+An optional named pool adds a child rate and burst cap while retaining the
+same process-wide parent cap. Bind an eligible location with
+`download_pacing_subpool`; eligible traffic without a binding uses the parent
+directly. Child maximum rates and bursts may oversubscribe the parent, but
+neither a child nor direct-global traffic can exceed the parent accounting
+envelope. See the runnable
+[Media and Exports example](../examples/download-pacing/named-pools.toml).
+
+Each direction has its own `lend_unused_capacity` switch, defaulting to
+`false`. With it off, saved reservations are dormant and ready pools compete
+under the hard-cap scheduler. With it on, a pool can set
+`reserved_rate_bytes_per_second`; each reservation must fit its pool maximum,
+and their sum must fit the parent rate. Reservations are scheduler
+entitlements for eligible work ready to progress, not physical link
+guarantees. Idle reserved capacity is available to other eligible pools and
+direct-global traffic as best effort. Zero-reservation pools and direct-global
+traffic receive no minimum share. If all reservations are active and sum to
+the parent rate, there is no unreserved headroom under simultaneous demand;
+reserve less than the parent rate when direct-global traffic needs headroom.
+
+Turning lending off makes reservations dormant without revoking grants already
+issued. The pool and parent remain charged for an in-flight grant until it is
+settled, and the transfer continues under its existing grant. Rate and
+reservation changes retain the child bucket identity; route eligibility or
+binding changes use scoped publication. A removed name cannot be re-added
+while an older transfer still holds that pool.
+
+In **Traffic Controls → Download pacing → Observed for named pools**, child
+grants include work waiting for the parent. Settled throughput uses the last
+30 complete seconds; it is unavailable until a full window exists. A reclaim event records a
+transition to schedulable reserved demand while another source held a parent
+permit. The count and UTC timestamp are aggregate scheduler evidence: they
+do not establish how many bytes were recovered, a wire rate, or why a
+particular request was slow or refused. Use request Diagnose separately for
+an attributable parent or child refusal.
+
+The [named-pool metrics](observability.md#named-pacing-pool-metrics) expose current waiters, grants,
+child queue rejections, charged bytes, and reclaim activity. Use a named
+window such as `rate(jul_download_pacing_subpool_charged_bytes_total[30s])`
+to estimate settled body-byte throughput, not network emission. Only live
+configured pools are exported, using the `pool` label. After a rename the
+old label disappears from Jul's next scrape; historical Prometheus series
+remain until retention expires. Prefer stable names.
+
+Roll out in one direction on a few routes. In managed mode, start with
+**Use idle reserved capacity** off, preview and apply the named bindings,
+then preview the scheduling change before enabling it. In file-owned mode,
+make the same change in TOML and validate with `jul -check` before reloading.
+Preview lists named and direct-global route methods separately from unpaced
+routes and from any reload-fence warning.
+Check the sampled serving policy and the two tiers' counters; compare bulk
+throughput and interactive latency against workload-specific limits chosen
+before rollout. If a limit is missed, switch lending off via Preview and
+Apply, or set `lend_unused_capacity = false` and reload. This keeps hard
+caps active and reservations saved for later re-enablement.
+
 ## Capacity calculations
 
 As an initial estimate, try 80–85% of measured raw ISP/NIC capacity, then
@@ -53,32 +111,29 @@ POST responses from a selected route to the **same** budget, set
 route method predicates still decide whether the location matches. Static
 handlers keep their normal method restrictions, including 405 for POST, and
 POST opt-in does not make POST responses cacheable. HEAD has no body; PUT,
-PATCH and other methods are unshaped. Accepted
-WebSocket tunnel frames are excluded, although handshake refusal bodies can be
-paced. Eligible plugin-bearing routes are rejected when pacing is enabled.
+PATCH and other methods are unshaped on routes without a named binding.
+Named download bindings allow GET, its HEAD, and opted-in POST, subject to
+route matching. Otherwise they return bodyless `405` with `Allow`, except
+approved bodyless CORS preflight. Unsupported modes receive `503`. Unbound
+WebSocket frames remain unpaced, but handshake refusals can be paced.
+Eligible plugin-bearing routes are rejected when pacing is enabled.
+
+Turning off `lend_unused_capacity` makes `reserved_rate_bytes_per_second`
+dormant; hard caps and issued grants stay in effect. Reclaim counters are
+pool evidence, not request attribution.
 Request bodies can use the separate process-wide
 [upload pacing](upload-pacing.md) budget.
 
-An opted-in proxy POST performs a bounded 100 ms credit probe after normal
-route security and upstream admission, before dispatch. A full pacing queue or
-timed-out probe returns a bodyless 429 with `Retry-After: 1`; an unavailable
-budget returns a bodyless 503. Refusal headers are not body-byte charges. The
-probe refunds its grant immediately: it checks admission but
-does not reserve the first response byte or a concurrency slot. A simultaneous
-burst can therefore dispatch many expensive POSTs while credit is still
-available, then leave their responses waiting for the same budget. The 100 ms
-probe timeout is fixed, not a transfer timeout or a promise of backend
-capacity. Use independently configured upstream `max_active_requests`,
-`max_pending_requests` and `pending_timeout` to bound backend work and its
-queue; a zero active limit is unlimited. Size these controls for the time a
-paced response can hold a slot. Later waits can still occur after a backend
-starts work. A failure after response commitment keeps the original
-status and terminates the stream. POSTs are not automatically retried; a
-backend may have completed a mutation even when its response was interrupted,
-so clients need application-specific idempotency or reconciliation.
-The access-log `pacing_reason` and `jul_download_pacing_failures_total`
-distinguish cancellation, budget-wait timeout, write timeout, and other stream
-failures; the metric also records whether commitment had occurred.
+An opted-in proxy POST probes credit for up to 100 ms before dispatch.
+A full queue or timeout returns a bodyless `429` with `Retry-After: 1`;
+unavailable credit infrastructure returns `503`. The probe refunds its
+grant immediately and reserves neither a response byte nor a concurrency
+slot. Bound origin work independently with `max_active_requests`,
+`max_pending_requests` and `pending_timeout`; a zero active limit is unlimited.
+After response commitment, a pacing failure ends the stream without changing
+its status. Jul does not retry the POST, and a failed response does not prove
+the mutation failed. Check `pacing_reason` and `jul_download_pacing_failures_total`
+for cancellation, budget or write timeout, and pre/post-commit failures.
 
 For an ordinary selected proxy route, the existing early admission, route
 certificate, authentication, rate/quota, WAF and declared-length body-limit

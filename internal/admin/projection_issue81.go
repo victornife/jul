@@ -5,8 +5,10 @@ package admin
 
 import (
 	"strings"
+	"time"
 
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/lifecycle"
 )
 
@@ -70,27 +72,76 @@ type GlobalRateLimitProjection struct {
 
 // DownloadPacingProjection reports persisted settings, not measured throughput.
 type DownloadPacingProjection struct {
-	Enabled            bool  `json:"enabled"`
-	Available          bool  `json:"available"`
-	RateBytesPerSecond int64 `json:"rate_bytes_per_second"`
-	BurstBytes         int64 `json:"burst_bytes"`
+	Enabled            bool                               `json:"enabled"`
+	Available          bool                               `json:"available"`
+	RateBytesPerSecond int64                              `json:"rate_bytes_per_second"`
+	BurstBytes         int64                              `json:"burst_bytes"`
+	LendUnusedCapacity bool                               `json:"lend_unused_capacity"`
+	Subpools           map[string]PacingSubpoolProjection `json:"subpools"`
+}
+
+type PacingSubpoolProjection struct {
+	RateBytesPerSecond         int64 `json:"rate_bytes_per_second"`
+	BurstBytes                 int64 `json:"burst_bytes"`
+	ReservedRateBytesPerSecond int64 `json:"reserved_rate_bytes_per_second"`
 }
 
 // DownloadPacingRuntimeProjection is a sampled process-wide budget, separate
 // from the editable configuration, which may be staged for restart.
 type DownloadPacingRuntimeProjection struct {
-	Enabled               bool   `json:"enabled"`
-	PostRoutes            int    `json:"post_routes"`
-	RateBytesPerSecond    int64  `json:"rate_bytes_per_second"`
-	BurstBytes            int64  `json:"burst_bytes"`
-	AvailableBytes        int64  `json:"available_bytes"`
-	Waiters               int    `json:"waiters"`
-	Outstanding           int    `json:"outstanding"`
-	ReservedBytes         int64  `json:"reserved_bytes"`
-	ChargedBytes          uint64 `json:"charged_bytes"`
-	Waits                 uint64 `json:"waits"`
-	QueueRejected         uint64 `json:"queue_rejected"`
-	PostAdmissionRefusals uint64 `json:"post_admission_refusals"`
+	Enabled               bool                             `json:"enabled"`
+	PostRoutes            int                              `json:"post_routes"`
+	RateBytesPerSecond    int64                            `json:"rate_bytes_per_second"`
+	BurstBytes            int64                            `json:"burst_bytes"`
+	AvailableBytes        int64                            `json:"available_bytes"`
+	Waiters               int                              `json:"waiters"`
+	Outstanding           int                              `json:"outstanding"`
+	ReservedBytes         int64                            `json:"reserved_bytes"`
+	ChargedBytes          uint64                           `json:"charged_bytes"`
+	Waits                 uint64                           `json:"waits"`
+	QueueRejected         uint64                           `json:"queue_rejected"`
+	PostAdmissionRefusals uint64                           `json:"post_admission_refusals"`
+	Subpools              []PacingSubpoolRuntimeProjection `json:"subpools,omitempty"`
+}
+
+type PacingSubpoolRuntimeProjection struct {
+	Name string `json:"name"`
+	PacingSubpoolProjection
+	Waiters                 int     `json:"waiters"`
+	Outstanding             int     `json:"outstanding"`
+	ChargedBytes            uint64  `json:"charged_bytes"`
+	Waits                   uint64  `json:"waits"`
+	QueueRejected           uint64  `json:"queue_rejected"`
+	ReclaimEvents           uint64  `json:"reclaim_events"`
+	LastReclaimAt           string  `json:"last_reclaim_at,omitempty"`
+	SettledBytesPerSecond   *uint64 `json:"settled_bytes_per_second,omitempty"`
+	ThroughputWindowSeconds int     `json:"throughput_window_seconds,omitempty"`
+}
+
+func projectPacingSubpoolRuntime(pools []downloadbudget.SubpoolSnapshot) []PacingSubpoolRuntimeProjection {
+	if len(pools) == 0 {
+		return nil
+	}
+	out := make([]PacingSubpoolRuntimeProjection, 0, len(pools))
+	for _, p := range pools {
+		entry := PacingSubpoolRuntimeProjection{
+			Name: p.Name, PacingSubpoolProjection: PacingSubpoolProjection{
+				RateBytesPerSecond: p.Policy.Rate, BurstBytes: p.Policy.Burst,
+				ReservedRateBytesPerSecond: p.ReservedRateBytesPerSecond,
+			},
+			Waiters: p.Waiters, Outstanding: p.Outstanding, ChargedBytes: p.ChargedBytes,
+			Waits: p.Waits, QueueRejected: p.QueueRejected, ReclaimEvents: p.ReclaimEvents,
+		}
+		if !p.LastReclaim.IsZero() {
+			entry.LastReclaimAt = p.LastReclaim.UTC().Format(time.RFC3339Nano)
+		}
+		if p.SettledBytesPerSecond != nil {
+			entry.SettledBytesPerSecond = p.SettledBytesPerSecond
+			entry.ThroughputWindowSeconds = downloadbudget.ThroughputWindowSeconds
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 // CompleteCacheProjection preserves every current [cache] schema field. The
@@ -130,29 +181,32 @@ type ServerLimitsProjection struct {
 // UploadPacingProjection reports persisted [upload_pacing] settings. Duration
 // fields are effective values, so omitted settings show their defaults.
 type UploadPacingProjection struct {
-	Enabled            bool   `json:"enabled"`
-	RateBytesPerSecond int64  `json:"rate_bytes_per_second"`
-	BurstBytes         int64  `json:"burst_bytes"`
-	AdmissionTimeout   string `json:"admission_timeout"`
-	ReadStallTimeout   string `json:"read_stall_timeout"`
-	MaxUploadDuration  string `json:"max_upload_duration"`
+	Enabled            bool                               `json:"enabled"`
+	RateBytesPerSecond int64                              `json:"rate_bytes_per_second"`
+	BurstBytes         int64                              `json:"burst_bytes"`
+	LendUnusedCapacity bool                               `json:"lend_unused_capacity"`
+	Subpools           map[string]PacingSubpoolProjection `json:"subpools"`
+	AdmissionTimeout   string                             `json:"admission_timeout"`
+	ReadStallTimeout   string                             `json:"read_stall_timeout"`
+	MaxUploadDuration  string                             `json:"max_upload_duration"`
 }
 
 // UploadPacingRuntimeProjection is the sampled process-wide upload budget.
 type UploadPacingRuntimeProjection struct {
-	Enabled            bool   `json:"enabled"`
-	Routes             int    `json:"routes"`
-	RateBytesPerSecond int64  `json:"rate_bytes_per_second"`
-	BurstBytes         int64  `json:"burst_bytes"`
-	AvailableBytes     int64  `json:"available_bytes"`
-	Waiters            int    `json:"waiters"`
-	Outstanding        int    `json:"outstanding"`
-	ReservedBytes      int64  `json:"reserved_bytes"`
-	ChargedBytes       uint64 `json:"charged_bytes"`
-	Waits              uint64 `json:"waits"`
-	QueueRejected      uint64 `json:"queue_rejected"`
-	Refusals           uint64 `json:"refusals"`
-	Failures           uint64 `json:"failures"`
+	Enabled            bool                             `json:"enabled"`
+	Routes             int                              `json:"routes"`
+	RateBytesPerSecond int64                            `json:"rate_bytes_per_second"`
+	BurstBytes         int64                            `json:"burst_bytes"`
+	AvailableBytes     int64                            `json:"available_bytes"`
+	Waiters            int                              `json:"waiters"`
+	Outstanding        int                              `json:"outstanding"`
+	ReservedBytes      int64                            `json:"reserved_bytes"`
+	ChargedBytes       uint64                           `json:"charged_bytes"`
+	Waits              uint64                           `json:"waits"`
+	QueueRejected      uint64                           `json:"queue_rejected"`
+	Refusals           uint64                           `json:"refusals"`
+	Failures           uint64                           `json:"failures"`
+	Subpools           []PacingSubpoolRuntimeProjection `json:"subpools,omitempty"`
 }
 
 // issue81TrafficControlsProjection is the v2 wire response for the existing
@@ -255,13 +309,18 @@ func projectGlobalRateLimit(c *config.Config) *GlobalRateLimitProjection {
 
 func projectDownloadPacing(c *config.Config) DownloadPacingProjection {
 	if c.DownloadPacing == nil {
-		return DownloadPacingProjection{Available: config.DownloadPacingAvailable}
+		return DownloadPacingProjection{
+			Available: config.DownloadPacingAvailable,
+			Subpools:  map[string]PacingSubpoolProjection{},
+		}
 	}
 	return DownloadPacingProjection{
 		Enabled:            c.DownloadPacing.Enabled,
 		Available:          config.DownloadPacingAvailable,
 		RateBytesPerSecond: c.DownloadPacing.RateBytesPerSecond,
 		BurstBytes:         c.DownloadPacing.BurstBytes,
+		LendUnusedCapacity: c.DownloadPacing.LendUnusedCapacity,
+		Subpools:           projectPacingSubpools(c.DownloadPacing.Subpools),
 	}
 }
 
@@ -271,11 +330,26 @@ func projectUploadPacing(c *config.Config) UploadPacingProjection {
 		AdmissionTimeout:  p.EffectiveAdmissionTimeout().String(),
 		ReadStallTimeout:  p.EffectiveReadStallTimeout().String(),
 		MaxUploadDuration: p.EffectiveMaxUploadDuration().String(),
+		Subpools:          map[string]PacingSubpoolProjection{},
 	}
 	if p != nil {
 		out.Enabled = p.Enabled
 		out.RateBytesPerSecond = p.RateBytesPerSecond
 		out.BurstBytes = p.BurstBytes
+		out.LendUnusedCapacity = p.LendUnusedCapacity
+		out.Subpools = projectPacingSubpools(p.Subpools)
+	}
+	return out
+}
+
+func projectPacingSubpools(pools map[string]config.PacingSubpoolConfig) map[string]PacingSubpoolProjection {
+	out := make(map[string]PacingSubpoolProjection, len(pools))
+	for name, pool := range pools {
+		out[name] = PacingSubpoolProjection{
+			RateBytesPerSecond:         pool.RateBytesPerSecond,
+			BurstBytes:                 pool.BurstBytes,
+			ReservedRateBytesPerSecond: pool.ReservedRateBytesPerSecond,
+		}
 	}
 	return out
 }

@@ -367,6 +367,7 @@ func (s *Server) handleTrafficControls(w http.ResponseWriter, r *http.Request) {
 			AvailableBytes: pacing.AvailableBytes, Waiters: pacing.Waiters, Outstanding: pacing.Outstanding,
 			ReservedBytes: pacing.ReservedBytes, ChargedBytes: pacing.ChargedBytes, Waits: pacing.Waits,
 			QueueRejected: pacing.QueueRejected, PostAdmissionRefusals: pacing.PostAdmissionRefusals,
+			Subpools: projectPacingSubpoolRuntime(pacing.Subpools),
 		}
 	}
 	if id, ok := rbac.IdentityFromContext(r.Context()); (!ok || id.Has(rbac.StatusRead)) && s.deps.UploadPacingSnapshot != nil {
@@ -377,6 +378,7 @@ func (s *Server) handleTrafficControls(w http.ResponseWriter, r *http.Request) {
 			AvailableBytes: pacing.AvailableBytes, Waiters: pacing.Waiters, Outstanding: pacing.Outstanding,
 			ReservedBytes: pacing.ReservedBytes, ChargedBytes: pacing.ChargedBytes, Waits: pacing.Waits,
 			QueueRejected: pacing.QueueRejected, Refusals: pacing.UploadRefusals, Failures: pacing.UploadFailures,
+			Subpools: projectPacingSubpoolRuntime(pacing.Subpools),
 		}
 	}
 	if id, ok := rbac.IdentityFromContext(r.Context()); !ok || id.Has(rbac.ConfigRaw) {

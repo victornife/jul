@@ -825,6 +825,14 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 		}
 	}
 	d.cover("servers.*.locations.*.download_pacing_post")
+	if b.DownloadPacingSubpool != a.DownloadPacingSubpool {
+		d.mod(DiffEntry{
+			Kind: "download_pacing", Name: name,
+			Before: orNone(b.DownloadPacingSubpool), After: orNone(a.DownloadPacingSubpool),
+			Detail: "Change hard-capped download pacing subpool binding on route " + key,
+		}, "route "+name+" download pacing subpool")
+	}
+	d.cover("servers.*.locations.*.download_pacing_subpool")
 
 	if !slices.Equal(b.UploadPacingMethods, a.UploadPacingMethods) {
 		methods := func(m []string) string {
@@ -843,6 +851,14 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 		}
 	}
 	d.cover("servers.*.locations.*.upload_pacing_methods")
+	if b.UploadPacingSubpool != a.UploadPacingSubpool {
+		d.mod(DiffEntry{
+			Kind: "upload_pacing", Name: name,
+			Before: orNone(b.UploadPacingSubpool), After: orNone(a.UploadPacingSubpool),
+			Detail: "Change hard-capped upload pacing subpool binding on route " + key,
+		}, "route "+name+" upload pacing subpool")
+	}
+	d.cover("servers.*.locations.*.upload_pacing_subpool")
 	for _, timer := range []struct {
 		field, label  string
 		before, after config.Duration

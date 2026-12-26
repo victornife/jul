@@ -305,6 +305,23 @@ Metric labels must remain bounded and must never contain request paths, queries,
 client identity, destination URLs, raw errors, or secrets. See the
 [cardinality policy and operator playbook](core-http.md#label-cardinality-policy).
 
+### Named pacing pool metrics
+
+Each family has one `pool` label and at most 32 current configured pool names
+per direction. Removed names disappear from Jul's next scrape; the monitoring
+backend can retain historical series. These metrics do not attribute an event
+to an individual request.
+
+| Download | Upload | Type | Meaning |
+| --- | --- | --- | --- |
+| `jul_download_pacing_subpool_waiters` | `jul_upload_pacing_subpool_waiters` | Gauge | Current child-budget waiters. |
+| `jul_download_pacing_subpool_grants` | `jul_upload_pacing_subpool_grants` | Gauge | Outstanding child grants, including those waiting on the parent. |
+| `jul_download_pacing_subpool_charged_bytes_total` | `jul_upload_pacing_subpool_charged_bytes_total` | Counter | Body bytes settled at the child; not wire throughput. |
+| `jul_download_pacing_subpool_waits_total` | `jul_upload_pacing_subpool_waits_total` | Counter | Acquisitions that entered the child queue. |
+| `jul_download_pacing_subpool_queue_rejections_total` | `jul_upload_pacing_subpool_queue_rejections_total` | Counter | Acquisitions refused by the full child queue. |
+| `jul_download_pacing_subpool_reclaim_events_total` | `jul_upload_pacing_subpool_reclaim_events_total` | Counter | Reserved demand became schedulable while another source held a parent permit. |
+| `jul_download_pacing_subpool_last_reclaim_timestamp_seconds` | `jul_upload_pacing_subpool_last_reclaim_timestamp_seconds` | Gauge | Latest reclaim observation as a Unix timestamp, or zero when none was observed. |
+
 ### Inspection governor (#700)
 
 I1 publishes configured limits and the process-owned governor snapshot. Since

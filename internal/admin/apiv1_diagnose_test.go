@@ -497,8 +497,11 @@ func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 			for _, q := range []struct {
 				question string
 				allowed  bool
-			}{{"route", tc.routeHandoff}, {"cache", tc.cacheHandoff}} {
+			}{{"route", tc.routeHandoff}, {"cache", tc.cacheHandoff}, {"traffic", tc.routeHandoff}} {
 				body := `{"host":"127.0.0.1:18081","path":"/api/","question":"` + q.question + `"}`
+				if q.question == "traffic" {
+					body = trafficRef
+				}
 				got := request(http.MethodPost, "/api/v1/diagnose", body)
 				want := ""
 				if q.allowed {
@@ -508,7 +511,7 @@ func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 					t.Errorf("%s diagnosis attestation = %q, want %q", q.question, permission, want)
 				}
 			}
-			for _, body := range []string{`{"question":"upstream","pool":"api"}`, trafficRef, wafRef} {
+			for _, body := range []string{`{"question":"upstream","pool":"api"}`, wafRef} {
 				native := request(http.MethodPost, "/api/v1/diagnose", body)
 				if native.Header().Get(adminapi.DiagnosisAskJulHandoffHeader) != "" {
 					t.Fatalf("native diagnosis must not attest to Ask Jul handoff: %s", body)

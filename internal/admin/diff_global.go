@@ -18,6 +18,7 @@ import (
 	"jul/internal/config"
 	"jul/internal/lifecycle"
 	"jul/internal/rbac"
+	"jul/internal/router"
 	"jul/internal/server"
 )
 
@@ -372,6 +373,10 @@ const (
 // without the route-scoped upload fence.
 func warnUploadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 	b, a := projectUploadPacing(before), projectUploadPacing(after)
+	if len(b.Subpools)+len(a.Subpools) > 0 {
+		warnNamedPacingTransition(before, after, d, "upload", b.Enabled, a.Enabled)
+		return
+	}
 	switch {
 	case !b.Enabled && !a.Enabled:
 	case !b.Enabled:
@@ -394,6 +399,10 @@ func warnUploadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 
 func warnDownloadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 	b, a := projectDownloadPacing(before), projectDownloadPacing(after)
+	if len(b.Subpools)+len(a.Subpools) > 0 {
+		warnNamedPacingTransition(before, after, d, "download", b.Enabled, a.Enabled)
+		return
+	}
 	switch {
 	case !b.Enabled && a.Enabled:
 		d.warn(pacingEnableTransitionWarning)
@@ -416,11 +425,26 @@ func warnDownloadPacingTransition(before, after *config.Config, d *ConfigDiff) {
 	}
 }
 
+func warnNamedPacingTransition(before, after *config.Config, d *ConfigDiff, direction string, beforeEnabled, afterEnabled bool) {
+	if !beforeEnabled && !afterEnabled || server.PacingTuningOnly(before, after) {
+		return
+	}
+	policy, routes := server.NamedPacingFenceInputs(direction, before, after)
+	switch {
+	case policy:
+		d.warn("Named %s pacing publication can temporarily return 503 for requests eligible before or after the policy change. Unrelated requests are not fenced.", direction)
+	case routes:
+		d.warn("Named %s pacing publication can temporarily return 503 only where the selected route, method eligibility, or pool binding changes.", direction)
+	}
+}
+
 func setDownloadPacingTransitionWarnings(d *ConfigDiff, before, after *config.Config) {
 	warnings := d.Warnings[:0]
 	for _, warning := range d.Warnings {
 		if warning != pacingEnableTransitionWarning && warning != pacingChangeTransitionWarning &&
-			warning != uploadPacingEnableTransitionWarning && warning != uploadPacingChangeTransitionWarning {
+			warning != uploadPacingEnableTransitionWarning && warning != uploadPacingChangeTransitionWarning &&
+			!strings.HasPrefix(warning, "Named download pacing publication ") &&
+			!strings.HasPrefix(warning, "Named upload pacing publication ") {
 			warnings = append(warnings, warning)
 		}
 	}
@@ -428,7 +452,8 @@ func setDownloadPacingTransitionWarnings(d *ConfigDiff, before, after *config.Co
 	explanations := d.Explanations[:0]
 	for _, explanation := range d.Explanations {
 		switch explanation.Code {
-		case "download_pacing.live_tuning", "upload_pacing.live_tuning", "download_pacing.upload_only", "upload_pacing.override_change":
+		case "download_pacing.live_tuning", "upload_pacing.live_tuning", "download_pacing.upload_only", "upload_pacing.override_change",
+			"download_pacing.scheduling_scope", "upload_pacing.scheduling_scope":
 		default:
 			explanations = append(explanations, explanation)
 		}
@@ -440,9 +465,90 @@ func setDownloadPacingTransitionWarnings(d *ConfigDiff, before, after *config.Co
 	}
 	warnDownloadPacingTransition(before, after, d)
 	warnUploadPacingTransition(before, after, d)
+	if b, a := projectDownloadPacing(before), projectDownloadPacing(after); b.LendUnusedCapacity != a.LendUnusedCapacity && (b.Enabled || a.Enabled) {
+		explainPacingSchedulingScope(d, before, after, "download", b.Enabled, a.Enabled)
+	}
+	if b, a := projectUploadPacing(before), projectUploadPacing(after); b.LendUnusedCapacity != a.LendUnusedCapacity && (b.Enabled || a.Enabled) {
+		explainPacingSchedulingScope(d, before, after, "upload", b.Enabled, a.Enabled)
+	}
 	explainDownloadPacingTuning(before, after, d)
 	explainUploadPacingTuning(before, after, d)
 	d.Explanations = finalizeExplanations(d.Explanations)
+}
+
+func explainPacingSchedulingScope(d *ConfigDiff, before, after *config.Config, direction string, beforeEnabled, afterEnabled bool) {
+	d.explain(candidateExplanation(
+		direction+"_pacing.scheduling_scope", "information", direction+" lending scheduling scope",
+		"Before: "+pacingSchedulingRoutes(before, direction, beforeEnabled)+
+			" After: "+pacingSchedulingRoutes(after, direction, afterEnabled),
+		"Only matching requests for the listed eligible methods can see different scheduling. This is separate from any reload-fence warning; HEAD responses do not consume body credit.",
+		"docs/"+direction+"-pacing.md#lifecycle",
+	))
+}
+
+func pacingSchedulingRoutes(c *config.Config, direction string, enabled bool) string {
+	if !enabled {
+		return "pacing disabled."
+	}
+	var named, direct, unpaced []string
+	for _, srv := range c.Servers {
+		for i := range srv.Locations {
+			loc := &srv.Locations[i]
+			label := strings.TrimSpace(srv.Listen + " " + strings.Join(srv.ServerNames, ","))
+			label += " " + loc.Match.Type + " " + loc.Match.Path
+			if id := routeID(loc); id != "" {
+				label += " (" + id + ")"
+			}
+			action, err := router.ActionOf(*loc)
+			methods := config.NamedPacingMethods(c, *loc)
+			var eligible []string
+			binding := loc.UploadPacingSubpool
+			supported := action == router.ActionProxy
+			candidates := loc.UploadPacingMethods
+			if direction == "download" {
+				binding = loc.DownloadPacingSubpool
+				supported = supported || action == router.ActionStatic
+				candidates = []string{"GET", "HEAD"}
+				if loc.DownloadPacingPost {
+					candidates = append(candidates, "POST")
+				}
+			}
+			if err == nil && !loc.GRPC && supported {
+				for _, method := range candidates {
+					if methods != nil {
+						if slices.Contains(methods, method) {
+							eligible = append(eligible, method)
+						}
+					} else if len(loc.Match.Methods) == 0 || slices.Contains(loc.Match.Methods, method) ||
+						(method == "HEAD" && slices.Contains(loc.Match.Methods, "GET")) {
+						eligible = append(eligible, method)
+					}
+				}
+			}
+			switch {
+			case len(eligible) == 0:
+				unpaced = append(unpaced, label)
+			case binding == "":
+				direct = append(direct, label+" ["+strings.Join(eligible, ", ")+"]")
+			default:
+				named = append(named, label+" ["+strings.Join(eligible, ", ")+"] -> "+binding)
+			}
+		}
+	}
+	return "Named routes: " + pacingRouteList(named) + ". Eligible direct-global routes: " + pacingRouteList(direct) +
+		". Routes outside this pacing policy: " + pacingRouteList(unpaced) + "."
+}
+
+func pacingRouteList(routes []string) string {
+	if len(routes) == 0 {
+		return "none"
+	}
+	sort.Strings(routes)
+	const limit = 20
+	if len(routes) > limit {
+		return fmt.Sprintf("%s; %d more", strings.Join(routes[:limit], "; "), len(routes)-limit)
+	}
+	return strings.Join(routes, "; ")
 }
 
 func explainDownloadPacingTuning(before, after *config.Config, d *ConfigDiff) {
@@ -490,7 +596,8 @@ func AddDownloadPacingAdoptionWarnings(out *AdoptPreviewResult, before, after *c
 		out.Lint = append(out.Lint, validationError{
 			Code: "download_pacing_transition", Path: "download_pacing", Summary: warning, Severity: "warning",
 		})
-		if warning == uploadPacingEnableTransitionWarning || warning == uploadPacingChangeTransitionWarning {
+		if warning == uploadPacingEnableTransitionWarning || warning == uploadPacingChangeTransitionWarning ||
+			strings.HasPrefix(warning, "Named upload pacing publication ") {
 			out.Lint[len(out.Lint)-1].Code, out.Lint[len(out.Lint)-1].Path = "upload_pacing_transition", "upload_pacing"
 		}
 	}
@@ -498,11 +605,15 @@ func AddDownloadPacingAdoptionWarnings(out *AdoptPreviewResult, before, after *c
 
 func diffDownloadPacing(before, after *config.Config, d *ConfigDiff) {
 	b, a := projectDownloadPacing(before), projectDownloadPacing(after)
-	if b != a {
+	if !reflect.DeepEqual(b, a) {
+		format := func(p DownloadPacingProjection) string {
+			return fmt.Sprintf("enabled=%t rate=%d bytes/s burst=%d bytes lend_unused_capacity=%t subpools=%s",
+				p.Enabled, p.RateBytesPerSecond, p.BurstBytes, p.LendUnusedCapacity, formatPacingSubpools(p.Subpools))
+		}
 		d.mod(DiffEntry{
 			Kind: "download_pacing", Name: "global",
-			Before: fmt.Sprintf("enabled=%t rate=%d bytes/s burst=%d bytes", b.Enabled, b.RateBytesPerSecond, b.BurstBytes),
-			After:  fmt.Sprintf("enabled=%t rate=%d bytes/s burst=%d bytes", a.Enabled, a.RateBytesPerSecond, a.BurstBytes),
+			Before: format(b),
+			After:  format(a),
 			Detail: "Change shared download pacing",
 		}, "download pacing")
 		d.explain(candidateExplanation(
@@ -516,10 +627,63 @@ func diffDownloadPacing(before, after *config.Config, d *ConfigDiff) {
 		explainDownloadPacingTuning(before, after, d)
 		warnDownloadPacingTransition(before, after, d)
 		explainDownloadPacingTransfer(a, d)
+		explainPacingPoolPolicy(d, "download", a.Enabled, a.LendUnusedCapacity, a.RateBytesPerSecond, a.Subpools)
 	}
 	d.cover("download_pacing.enabled")
 	d.cover("download_pacing.rate_bytes_per_second")
 	d.cover("download_pacing.burst_bytes")
+	d.cover("download_pacing.lend_unused_capacity")
+	d.cover("download_pacing.subpools")
+}
+
+func formatPacingSubpools(pools map[string]PacingSubpoolProjection) string {
+	names := make([]string, 0, len(pools))
+	for name := range pools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		pool := pools[name]
+		parts = append(parts, fmt.Sprintf("%s:%d/%d/%d", name, pool.RateBytesPerSecond, pool.BurstBytes, pool.ReservedRateBytesPerSecond))
+	}
+	return strings.Join(parts, ",")
+}
+
+func explainPacingPoolPolicy(d *ConfigDiff, direction string, enabled, lending bool, rate int64, pools map[string]PacingSubpoolProjection) {
+	if !enabled || len(pools) == 0 {
+		return
+	}
+	names := make([]string, 0, len(pools))
+	var reserved int64
+	for name, pool := range pools {
+		names = append(names, name)
+		reserved += pool.ReservedRateBytesPerSecond
+	}
+	sort.Strings(names)
+	alone := make([]string, 0, len(names))
+	competing := make([]string, 0, len(names))
+	for _, name := range names {
+		pool := pools[name]
+		alone = append(alone, fmt.Sprintf("%s %d bytes/s", name, min(rate, pool.RateBytesPerSecond)))
+		competing = append(competing, fmt.Sprintf("%s %d bytes/s reserved", name, pool.ReservedRateBytesPerSecond))
+	}
+	summary := "Configured policy. One pool active: up to " + strings.Join(alone, ", ") + ". "
+	if lending {
+		headroom := max(int64(0), rate-reserved)
+		summary += fmt.Sprintf("Pools competing: %s; %d bytes/s unreserved under full reservation demand. "+
+			"Ready eligible traffic can share spare capacity up to its hard caps.", strings.Join(competing, ", "), headroom)
+		if headroom == 0 {
+			d.warn("Eligible direct-global %s traffic has no unreserved capacity while all saved reservations are in demand.", direction)
+		}
+	} else {
+		summary += "Pools competing: all saved reservations are dormant. Named pools and eligible direct-global traffic share the parent without a minimum share."
+	}
+	d.explain(candidateExplanation(
+		direction+"_pacing.pool_policy", "tradeoff", "configured "+direction+" pool policy", summary,
+		"Review direct-global routes separately from unpaced routes. This is a policy example, not observed throughput or a reload-fence prediction.",
+		"docs/"+direction+"-pacing.md",
+	))
 }
 
 func explainDownloadPacingTransfer(policy DownloadPacingProjection, d *ConfigDiff) {
@@ -544,10 +708,10 @@ func explainDownloadPacingTransfer(policy DownloadPacingProjection, d *ConfigDif
 
 func diffUploadPacing(before, after *config.Config, d *ConfigDiff) {
 	b, a := projectUploadPacing(before), projectUploadPacing(after)
-	if b != a {
+	if !reflect.DeepEqual(b, a) {
 		format := func(p UploadPacingProjection) string {
-			return fmt.Sprintf("enabled=%t rate=%d bytes/s burst=%d bytes admission=%s stall=%s max=%s",
-				p.Enabled, p.RateBytesPerSecond, p.BurstBytes, p.AdmissionTimeout, p.ReadStallTimeout, p.MaxUploadDuration)
+			return fmt.Sprintf("enabled=%t rate=%d bytes/s burst=%d bytes lend_unused_capacity=%t subpools=%s admission=%s stall=%s max=%s",
+				p.Enabled, p.RateBytesPerSecond, p.BurstBytes, p.LendUnusedCapacity, formatPacingSubpools(p.Subpools), p.AdmissionTimeout, p.ReadStallTimeout, p.MaxUploadDuration)
 		}
 		d.mod(DiffEntry{
 			Kind: "upload_pacing", Name: "global", Before: format(b), After: format(a),
@@ -564,10 +728,13 @@ func diffUploadPacing(before, after *config.Config, d *ConfigDiff) {
 		explainUploadPacingTuning(before, after, d)
 		warnUploadPacingTransition(before, after, d)
 		explainUploadPacingSizing(a, d)
+		explainPacingPoolPolicy(d, "upload", a.Enabled, a.LendUnusedCapacity, a.RateBytesPerSecond, a.Subpools)
 	}
 	d.cover("upload_pacing.enabled")
 	d.cover("upload_pacing.rate_bytes_per_second")
 	d.cover("upload_pacing.burst_bytes")
+	d.cover("upload_pacing.lend_unused_capacity")
+	d.cover("upload_pacing.subpools")
 	d.cover("upload_pacing.admission_timeout")
 	d.cover("upload_pacing.read_stall_timeout")
 	d.cover("upload_pacing.max_upload_duration")

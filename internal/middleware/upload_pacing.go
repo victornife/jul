@@ -77,6 +77,14 @@ type uploadPacingKey struct{}
 
 type unpacedUploadKey struct{}
 
+type pacingPreBodyRefusalKey struct{}
+
+// WithPacingPreBodyRefusal lets the selected route refuse after header
+// inspection but before a body consumer could trigger 100 Continue.
+func WithPacingPreBodyRefusal(ctx context.Context, refuse func(http.ResponseWriter, *http.Request) int) context.Context {
+	return context.WithValue(ctx, pacingPreBodyRefusalKey{}, refuse)
+}
+
 // UploadPacing paces the request bodies of opted-in methods against the
 // upload budget selected at the serving boundary. Requests known to have no
 // body, and every non-listed method, keep their existing behavior.
@@ -105,11 +113,15 @@ func UploadPacing(opts UploadPacingOptions) Middleware {
 				return
 			}
 			if selection.Budget == nil {
-				// Disabled: the lease is held through the body phase so an
-				// enable drains or refuses this unpaced body.
-				opts.observeSelection("disabled")
-				opts.trackUnpaced(next).ServeHTTP(w, r)
-				return
+				if selection.Pacer != nil {
+					selection.Budget = nil
+				} else {
+					// Disabled: the lease is held through the body phase so an
+					// enable drains or refuses this unpaced body.
+					opts.observeSelection("disabled")
+					opts.trackUnpaced(next).ServeHTTP(w, r)
+					return
+				}
 			}
 			if unsupportedUpload(r) {
 				opts.observeSelection("rejected_request")
@@ -132,13 +144,14 @@ func UploadPacing(opts UploadPacingOptions) Middleware {
 					return
 				}
 			}
-			if selection.Lease != nil {
-				selection.Lease.Done()
+			budget := selection.Pacer
+			if budget == nil && selection.Budget != nil {
+				budget = selection.Budget
 			}
 			opts.observeSelection("selected")
 			ctx, cancel := context.WithCancelCause(r.Context())
 			defer cancel(nil)
-			body := newPacedUploadBody(ctx, cancel, r, selection.Budget, owner, opts)
+			body := newPacedUploadBody(ctx, cancel, r, budget, selection.Lease, owner, opts)
 			defer body.finish()
 			ctx = context.WithValue(ctx, uploadPacingKey{}, body)
 			// The absolute bound covers forwarding until the upstream has the
@@ -325,6 +338,9 @@ func AdmitUploadPacing(w http.ResponseWriter, r *http.Request) bool {
 // UploadPacingAdmission is AdmitUploadPacing that also returns the refusal
 // status written, or 0 when the client had already gone.
 func UploadPacingAdmission(w http.ResponseWriter, r *http.Request) (int, bool) {
+	if refuse, ok := r.Context().Value(pacingPreBodyRefusalKey{}).(func(http.ResponseWriter, *http.Request) int); ok {
+		return refuse(w, r), false
+	}
 	if tracked, ok := r.Context().Value(unpacedUploadKey{}).(*unpacedUploadBody); ok {
 		if tracked.begin() == nil {
 			return 0, true
@@ -363,7 +379,8 @@ func UploadPacingAdmission(w http.ResponseWriter, r *http.Request) (int, bool) {
 // request's sticky read abort, so no future deadline is ever installed.
 type pacedUploadBody struct {
 	body    io.ReadCloser
-	budget  *downloadbudget.Budget
+	budget  downloadbudget.PacingBudget
+	lease   *downloadbudget.UnpacedLease
 	owner   *reqdeadline.Owner
 	opts    UploadPacingOptions
 	ctx     context.Context
@@ -375,10 +392,10 @@ type pacedUploadBody struct {
 	admitErr  error
 
 	mu        sync.Mutex
-	slot      *downloadbudget.TransferSlot
+	slot      downloadbudget.PacingTransferSlot
 	waiting   bool // a grant wait is using slot
 	ended     bool // the transfer needs no further grants
-	grant     *downloadbudget.Grant
+	grant     downloadbudget.PacingGrant
 	used      int64
 	remaining int64 // declared bytes still expected, or -1
 	reading   bool
@@ -392,9 +409,9 @@ type pacedUploadBody struct {
 	reason    string    // timeout reason at deadline
 }
 
-func newPacedUploadBody(ctx context.Context, cancel context.CancelCauseFunc, r *http.Request, budget *downloadbudget.Budget, owner *reqdeadline.Owner, opts UploadPacingOptions) *pacedUploadBody {
+func newPacedUploadBody(ctx context.Context, cancel context.CancelCauseFunc, r *http.Request, budget downloadbudget.PacingBudget, lease *downloadbudget.UnpacedLease, owner *reqdeadline.Owner, opts UploadPacingOptions) *pacedUploadBody {
 	b := &pacedUploadBody{
-		body: r.Body, budget: budget, owner: owner, opts: opts,
+		body: r.Body, budget: budget, lease: lease, owner: owner, opts: opts,
 		ctx: ctx, waitCtx: ctx, cancel: cancel, h1: r.ProtoMajor == 1,
 		remaining: r.ContentLength, stallLeft: opts.ReadStallTimeout,
 	}
@@ -470,11 +487,11 @@ func (b *pacedUploadBody) admitLocked() error {
 	if failure != nil {
 		return failure
 	}
-	slot, err := b.budget.ReserveTransfer()
+	slot, err := b.budget.PacingReserveTransfer()
 	if err == nil {
 		ctx, cancel := context.WithTimeout(b.waitCtx, b.opts.AdmissionTimeout)
-		var grant *downloadbudget.Grant
-		grant, err = b.budget.Acquire(ctx, b.nextWant(downloadbudget.MaxChunk))
+		var grant downloadbudget.PacingGrant
+		grant, err = slot.Acquire(ctx, b.nextWant(downloadbudget.MaxChunk))
 		cancel()
 		if err == nil {
 			b.mu.Lock()
@@ -488,6 +505,9 @@ func (b *pacedUploadBody) admitLocked() error {
 				return http.ErrBodyReadAfterClose
 			}
 			b.slot, b.grant, b.used = slot, grant, 0
+			if b.lease != nil {
+				b.lease.Done()
+			}
 			return nil
 		}
 		slot.Release()
@@ -511,6 +531,7 @@ func (b *pacedUploadBody) admitLocked() error {
 	if refused.Status == http.StatusTooManyRequests {
 		refused.RetryAfter = b.retryAfter()
 	}
+	recordPacingBudgetFailure(b.ctx, "upload", b.budget, err)
 	recordUploadRefusal(b.ctx, b.opts, refused.Reason)
 	return refused
 }
@@ -570,7 +591,7 @@ func (b *pacedUploadBody) endTransfer() {
 	}
 }
 
-func (b *pacedUploadBody) endTransferLocked() *downloadbudget.TransferSlot {
+func (b *pacedUploadBody) endTransferLocked() downloadbudget.PacingTransferSlot {
 	b.ended = true
 	if b.waiting {
 		return nil

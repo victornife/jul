@@ -207,6 +207,29 @@ func TestDiagnoseTrafficRequiresBoundOwnerDecision(t *testing.T) {
 		{name: "admission", flag: middleware.TrafficAdmissionCapacity, want: adminapi.DiagnosisTrafficObserved, control: "early_admission"},
 		{name: "download", pace: "download_admission_queue_full", want: adminapi.DiagnosisTrafficObserved, control: "download_pacing"},
 		{name: "upload", pace: "upload_admission_timeout", want: adminapi.DiagnosisTrafficObserved, control: "upload_pacing"},
+		{name: "named child", pace: "download_admission_queue_full", want: adminapi.DiagnosisTrafficObserved, control: "download_pacing", alter: func(f *diagnoseFixture) {
+			f.cfg.DownloadPacing = &config.DownloadPacingConfig{
+				Enabled: true, RateBytesPerSecond: 100, BurstBytes: 1024,
+				Subpools: map[string]config.PacingSubpoolConfig{"exports": {RateBytesPerSecond: 50, BurstBytes: 512}},
+			}
+			f.cfg.Servers[0].Locations[2].DownloadPacingSubpool = "exports"
+			f.logs[0].PacingDirection, f.logs[0].PacingTier, f.logs[0].PacingPool = "download", "child", "exports"
+		}},
+		{name: "named pool without owner attribution", pace: "download_admission_queue_full", want: adminapi.DiagnosisObservationUnavailable, alter: func(f *diagnoseFixture) {
+			f.cfg.DownloadPacing = &config.DownloadPacingConfig{
+				Enabled: true, RateBytesPerSecond: 100, BurstBytes: 1024,
+				Subpools: map[string]config.PacingSubpoolConfig{"exports": {RateBytesPerSecond: 50, BurstBytes: 512}},
+			}
+			f.cfg.Servers[0].Locations[2].DownloadPacingSubpool = "exports"
+		}},
+		{name: "mismatched named pool", pace: "download_admission_queue_full", want: adminapi.DiagnosisInconsistent, alter: func(f *diagnoseFixture) {
+			f.cfg.DownloadPacing = &config.DownloadPacingConfig{
+				Enabled: true, RateBytesPerSecond: 100, BurstBytes: 1024,
+				Subpools: map[string]config.PacingSubpoolConfig{"exports": {RateBytesPerSecond: 50, BurstBytes: 512}},
+			}
+			f.cfg.Servers[0].Locations[2].DownloadPacingSubpool = "exports"
+			f.logs[0].PacingDirection, f.logs[0].PacingTier, f.logs[0].PacingPool = "download", "child", "media"
+		}},
 		{name: "other pacing phase", pace: "download_write_timeout", want: adminapi.DiagnosisTrafficUnknown},
 		{name: "stale", flag: middleware.TrafficRateRejected, want: adminapi.DiagnosisStaleGeneration, alter: func(f *diagnoseFixture) { f.gen.Add(1) }},
 		{name: "listener conflict", flag: middleware.TrafficRateRejected, want: adminapi.DiagnosisAmbiguous, alter: func(f *diagnoseFixture) { f.logs[0].ServingListener = "other" }},
@@ -244,6 +267,14 @@ func TestDiagnoseTrafficRequiresBoundOwnerDecision(t *testing.T) {
 				if d.Conclusion != adminapi.ConclusionObserved || len(d.Evidence) != 1 ||
 					d.Evidence[0].Traffic == nil || d.Evidence[0].Traffic.Control != tc.control {
 					t.Fatalf("missing owner evidence: %s", raw)
+				}
+				if strings.HasSuffix(tc.control, "_pacing") {
+					decision := d.Evidence[0].Traffic
+					if decision.Direction == "" || decision.Tier == "" || decision.Reason != tc.pace ||
+						decision.Freshness != "current" || (tc.name == "named child" &&
+						(decision.Pool != "exports" || decision.Tier != "child")) {
+						t.Fatalf("pacing attribution was not preserved: %s", raw)
+					}
 				}
 			} else if d.Conclusion != adminapi.ConclusionUnknown || len(d.Evidence) != 0 {
 				t.Fatalf("unbound evidence: %s", raw)

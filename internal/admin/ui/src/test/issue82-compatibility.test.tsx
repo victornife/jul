@@ -40,8 +40,13 @@ vi.mock("@/lib/useRunPatchBatch.ts", async () => {
 
 import { TrafficControlsPanel } from "@/features/traffic-controls/TrafficControlsPanel.tsx";
 import { TrafficControlEditor } from "@/features/traffic-controls/TrafficControlEditor.tsx";
+import { PacingSubpoolEditor } from "@/features/traffic-controls/PacingSubpoolEditor.tsx";
 import { PermissionContext } from "@/auth/usePermission.ts";
-import { buildDownloadPacingPatch, seedDownloadPacing } from "@/lib/trafficPatchBuilders.ts";
+import {
+  buildDownloadPacingPatch,
+  buildPacingSubpoolPatch,
+  seedDownloadPacing,
+} from "@/lib/trafficPatchBuilders.ts";
 import { fireEvent } from "@testing-library/react";
 
 beforeEach(() => {
@@ -63,6 +68,159 @@ function renderPanel() {
 }
 
 describe("issue #82 optional traffic-control projections", () => {
+  it("sparsely edits lending and reserved subpool rate fields", () => {
+    const current = {
+      download_pacing: {
+        enabled: false,
+        available: true,
+        rate_bytes_per_second: 1000,
+        burst_bytes: 65536,
+        lend_unused_capacity: false,
+      },
+    };
+    const initial = seedDownloadPacing(current);
+    expect(buildDownloadPacingPatch(initial, { ...initial, lendUnusedCapacity: true })).toEqual({
+      op: "download_pacing_set",
+      download_pacing: { lend_unused_capacity: true },
+    });
+    expect(
+      buildPacingSubpoolPatch(
+        { rateBytesPerSecond: 500, burstBytes: 65536, reservedRateBytesPerSecond: 100 },
+        { rateBytesPerSecond: 500, burstBytes: 65536, reservedRateBytesPerSecond: 200 },
+      ),
+    ).toEqual({ reserved_rate_bytes_per_second: 200 });
+  });
+
+  it("renames a pool by atomically creating, rebinding, and removing in one patch batch", async () => {
+    mocks.fetchRoutes.mockResolvedValue([
+      {
+        base_version: "revision-1",
+        listen: ":443",
+        server_names: ["example.test"],
+        locations: [
+          {
+            match: "/export",
+            type: "prefix",
+            action: "proxy",
+            route_id: "export-route",
+            download_pacing_post: true,
+            download_pacing_subpool: "old",
+          },
+        ],
+      },
+    ]);
+    mocks.runPatchBatch.mockResolvedValue(undefined);
+    const current = {
+      base_version: "revision-1",
+      download_pacing: {
+        enabled: false,
+        available: true,
+        rate_bytes_per_second: 1000,
+        burst_bytes: 65536,
+        lend_unused_capacity: true,
+        subpools: {
+          old: {
+            rate_bytes_per_second: 500,
+            burst_bytes: 65536,
+            reserved_rate_bytes_per_second: 100,
+          },
+        },
+      },
+      upload_pacing: {
+        enabled: false,
+        rate_bytes_per_second: 1000,
+        burst_bytes: 65536,
+        admission_timeout: "250ms",
+        read_stall_timeout: "1m0s",
+        max_upload_duration: "1h0m0s",
+        subpools: {},
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <PacingSubpoolEditor current={current} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.change(await screen.findByLabelText("Pool definition"), {
+      target: { value: "old" },
+    });
+    expect(screen.getByLabelText("Reserved rate (bytes per second)")).toHaveValue(100);
+    fireEvent.change(screen.getByLabelText("Rename pool to"), {
+      target: { value: "new" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Rename pool and rebind routes" }));
+    expect(mocks.runPatchBatch).toHaveBeenCalledWith(
+      [
+        {
+          op: "download_pacing_subpool_set",
+          subpool_name: "new",
+          subpool: {
+            rate_bytes_per_second: 500,
+            burst_bytes: 65536,
+            reserved_rate_bytes_per_second: 100,
+          },
+        },
+        {
+          op: "location_set_download_pacing_subpool",
+          listen: ":443",
+          server_names: ["example.test"],
+          match_type: "prefix",
+          path: "/export",
+          route_id: "export-route",
+          subpool_name: "new",
+        },
+        { op: "download_pacing_subpool_remove", subpool_name: "old" },
+      ],
+      "revision-1",
+    );
+  });
+
+  it("hides dormant reserved-rate editing while retaining the saved value", async () => {
+    mocks.fetchRoutes.mockResolvedValue([]);
+    const current = {
+      download_pacing: {
+        enabled: false,
+        available: true,
+        rate_bytes_per_second: 1000,
+        burst_bytes: 65536,
+        lend_unused_capacity: false,
+        subpools: {
+          saved: {
+            rate_bytes_per_second: 500,
+            burst_bytes: 65536,
+            reserved_rate_bytes_per_second: 100,
+          },
+        },
+      },
+      upload_pacing: {
+        enabled: false,
+        rate_bytes_per_second: 1000,
+        burst_bytes: 65536,
+        lend_unused_capacity: false,
+        admission_timeout: "250ms",
+        read_stall_timeout: "1m0s",
+        max_upload_duration: "1h0m0s",
+        subpools: {},
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <PacingSubpoolEditor current={current} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.change(await screen.findByLabelText("Pool definition"), {
+      target: { value: "saved" },
+    });
+    expect(screen.queryByLabelText("Reserved rate (bytes per second)")).not.toBeInTheDocument();
+    expect(screen.getByText("Saved reservations are dormant while lending is off.")).toBeVisible();
+  });
+
   it("disables no-op actions and explains omitted compatibility projections", async () => {
     mocks.fetchTrafficControls.mockResolvedValue({});
     renderPanel();
@@ -156,6 +314,21 @@ describe("issue #82 optional traffic-control projections", () => {
         waits: 6,
         queue_rejected: 7,
         post_admission_refusals: 8,
+        subpools: [
+          {
+            name: "media",
+            rate_bytes_per_second: 200000,
+            burst_bytes: 32768,
+            reserved_rate_bytes_per_second: 100000,
+            waiters: 1,
+            outstanding: 1,
+            charged_bytes: 310,
+            waits: 2,
+            queue_rejected: 0,
+            reclaim_events: 9,
+            last_reclaim_at: "2026-01-01T14:10:00Z",
+          },
+        ],
       },
     });
     renderPanel();
@@ -176,6 +349,10 @@ describe("issue #82 optional traffic-control projections", () => {
     ]) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }
+    fireEvent.click(screen.getByText("Observed for named pools"));
+    expect(screen.getByText("media")).toBeVisible();
+    expect(screen.getByText("2026-01-01T14:10:00Z")).toBeVisible();
+    expect(screen.getByText(/not evidence about a specific request/)).toBeVisible();
   });
 
   it("previews a route POST opt-in against its projected revision with the shared policy", async () => {

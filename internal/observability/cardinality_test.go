@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"jul/internal/downloadbudget"
 )
 
 // TestHTTPMethodLabelBounded proves the client-controlled request method cannot
@@ -185,6 +187,11 @@ func exerciseAllMetrics(m *Metrics) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
 
 	m.ObserveCompression("gzip")
+	pacingPools := func() DownloadPacingMetricsSnapshot {
+		return DownloadPacingMetricsSnapshot{Subpools: []downloadbudget.SubpoolSnapshot{{Name: "media"}}}
+	}
+	m.SetDownloadPacingSource(pacingPools)
+	m.SetUploadPacingSource(pacingPools)
 	m.ObserveDownloadPacingSelection("selected")
 	m.ObserveDownloadPostAdmissionRefusal("timeout")
 	m.ObserveDownloadPacingFailure("wait_timeout", "committed")

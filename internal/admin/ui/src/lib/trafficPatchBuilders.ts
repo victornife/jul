@@ -69,6 +69,7 @@ export interface DownloadPacingDraft {
   enabled: boolean;
   rateBytesPerSecond: number;
   burstBytes: number;
+  lendUnusedCapacity: boolean;
 }
 
 export function seedDownloadPacing(current: TrafficControls): DownloadPacingDraft {
@@ -76,6 +77,7 @@ export function seedDownloadPacing(current: TrafficControls): DownloadPacingDraf
     enabled: current.download_pacing?.enabled ?? false,
     rateBytesPerSecond: current.download_pacing?.rate_bytes_per_second ?? 0,
     burstBytes: current.download_pacing?.burst_bytes ?? 0,
+    lendUnusedCapacity: current.download_pacing?.lend_unused_capacity ?? false,
   };
 }
 
@@ -89,6 +91,8 @@ export function buildDownloadPacingPatch(
   if (current.rateBytesPerSecond !== initial.rateBytesPerSecond)
     download_pacing.rate_bytes_per_second = current.rateBytesPerSecond;
   if (current.burstBytes !== initial.burstBytes) download_pacing.burst_bytes = current.burstBytes;
+  if (current.lendUnusedCapacity !== initial.lendUnusedCapacity)
+    download_pacing.lend_unused_capacity = current.lendUnusedCapacity;
   return Object.keys(download_pacing).length === 0
     ? null
     : { op: "download_pacing_set", download_pacing };
@@ -98,6 +102,7 @@ export interface UploadPacingDraft {
   enabled: boolean;
   rateBytesPerSecond: number;
   burstBytes: number;
+  lendUnusedCapacity: boolean;
   admissionTimeout: string;
   readStallTimeout: string;
   maxUploadDuration: string;
@@ -108,6 +113,7 @@ export function seedUploadPacing(current: TrafficControls): UploadPacingDraft {
     enabled: current.upload_pacing?.enabled ?? false,
     rateBytesPerSecond: current.upload_pacing?.rate_bytes_per_second ?? 0,
     burstBytes: current.upload_pacing?.burst_bytes ?? 0,
+    lendUnusedCapacity: current.upload_pacing?.lend_unused_capacity ?? false,
     admissionTimeout: current.upload_pacing?.admission_timeout ?? "250ms",
     readStallTimeout: current.upload_pacing?.read_stall_timeout ?? "1m0s",
     maxUploadDuration: current.upload_pacing?.max_upload_duration ?? "1h0m0s",
@@ -123,6 +129,8 @@ export function buildUploadPacingPatch(
   if (current.rateBytesPerSecond !== initial.rateBytesPerSecond)
     upload_pacing.rate_bytes_per_second = current.rateBytesPerSecond;
   if (current.burstBytes !== initial.burstBytes) upload_pacing.burst_bytes = current.burstBytes;
+  if (current.lendUnusedCapacity !== initial.lendUnusedCapacity)
+    upload_pacing.lend_unused_capacity = current.lendUnusedCapacity;
   if (current.admissionTimeout.trim() !== initial.admissionTimeout)
     upload_pacing.admission_timeout = current.admissionTimeout.trim();
   if (current.readStallTimeout.trim() !== initial.readStallTimeout)
@@ -132,6 +140,26 @@ export function buildUploadPacingPatch(
   return Object.keys(upload_pacing).length === 0
     ? null
     : { op: "upload_pacing_set", upload_pacing };
+}
+
+export interface PacingSubpoolDraft {
+  rateBytesPerSecond: number;
+  burstBytes: number;
+  reservedRateBytesPerSecond: number;
+}
+
+export function buildPacingSubpoolPatch(
+  initial: PacingSubpoolDraft | null,
+  current: PacingSubpoolDraft,
+): Extract<ConfigPatch, { op: "download_pacing_subpool_set" }>["subpool"] {
+  const subpool: Extract<ConfigPatch, { op: "download_pacing_subpool_set" }>["subpool"] = {};
+  if (initial === null || current.rateBytesPerSecond !== initial.rateBytesPerSecond)
+    subpool.rate_bytes_per_second = current.rateBytesPerSecond;
+  if (initial === null || current.burstBytes !== initial.burstBytes)
+    subpool.burst_bytes = current.burstBytes;
+  if (initial === null || current.reservedRateBytesPerSecond !== initial.reservedRateBytesPerSecond)
+    subpool.reserved_rate_bytes_per_second = current.reservedRateBytesPerSecond;
+  return subpool;
 }
 
 export const UPLOAD_PACING_METHODS = ["POST", "PUT", "PATCH"] as const;

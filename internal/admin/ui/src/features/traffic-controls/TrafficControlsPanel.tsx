@@ -5,7 +5,8 @@
 
 import { Suspense, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { fetchTrafficControls } from "@/api/client.ts";
+import { Link } from "react-router-dom";
+import { fetchTrafficControls, type PacingSubpoolRuntime } from "@/api/client.ts";
 import { GlobalSettingsEditor } from "@/features/config/GlobalSettingsEditor.tsx";
 import {
   CacheInspectorPanel,
@@ -16,6 +17,7 @@ import { TracingEditor } from "@/features/traffic-controls/TracingEditor.tsx";
 import { AccessLogEditor } from "@/features/traffic-controls/AccessLogEditor.tsx";
 import { QuotaPolicyEditor } from "@/features/traffic-controls/QuotaPolicyEditor.tsx";
 import { AdmissionPolicyEditor } from "@/features/traffic-controls/AdmissionPolicyEditor.tsx";
+import { PacingSubpoolEditor } from "@/features/traffic-controls/PacingSubpoolEditor.tsx";
 import { PanelError } from "@/components/PanelError.tsx";
 import { Loading } from "@/components/ui.tsx";
 
@@ -78,6 +80,53 @@ function KV({ k, v }: { readonly k: string; readonly v: string | number | undefi
   );
 }
 
+function PacingPoolActivity({
+  pools,
+}: {
+  readonly pools?: readonly PacingSubpoolRuntime[] | undefined;
+}) {
+  if (!pools?.length) return null;
+  return (
+    <details className="pt-2">
+      <summary className="cursor-pointer text-sm text-jul-text">Observed for named pools</summary>
+      <p className="py-1 text-xs text-jul-muted">
+        Reclaim events are scheduler observations, not evidence about a specific request or delivery
+        rate. For a specific refusal, open{" "}
+        <Link to="/operations/diagnose" className="text-jul-accent underline">
+          Diagnose
+        </Link>{" "}
+        and run the traffic check with the request ID. Look for a matching parent or child pacing
+        refusal.
+      </p>
+      <ul className="space-y-2">
+        {pools.map((pool) => (
+          <li key={pool.name}>
+            <span className="text-sm font-medium text-jul-text">{pool.name}</span>
+            <KV k="maximum bytes/s" v={pool.rate_bytes_per_second} />
+            <KV k="burst bytes" v={pool.burst_bytes} />
+            <KV k="saved reserve bytes/s" v={pool.reserved_rate_bytes_per_second} />
+            <KV k="child waiters" v={pool.waiters} />
+            <KV k="child grants" v={pool.outstanding} />
+            <KV k="charged bytes" v={pool.charged_bytes} />
+            <KV
+              k="Settled throughput"
+              v={
+                pool.settled_bytes_per_second !== undefined &&
+                pool.throughput_window_seconds !== undefined
+                  ? `${String(pool.settled_bytes_per_second)} bytes/s (${String(pool.throughput_window_seconds)}s window)`
+                  : "Insufficient samples"
+              }
+            />
+            <KV k="child queue refusals" v={pool.queue_rejected} />
+            <KV k="reclaim events" v={pool.reclaim_events} />
+            <KV k="last reclaim (UTC)" v={pool.last_reclaim_at ?? "None observed"} />
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 export function TrafficControlsPanel() {
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["traffic-controls"],
@@ -107,6 +156,11 @@ export function TrafficControlsPanel() {
       </div>
     );
   }
+
+  const pacingEditUnavailable =
+    data.config_authority === "file_owned"
+      ? "File-owned configuration: edit the pacing settings in TOML."
+      : undefined;
 
   return (
     <div className="space-y-6">
@@ -194,7 +248,7 @@ export function TrafficControlsPanel() {
           unavailableReason={
             data.download_pacing === undefined
               ? "Unavailable on this server; no download-pacing projection was provided."
-              : undefined
+              : pacingEditUnavailable
           }
           onEdit={() => {
             setEditing("download_pacing");
@@ -225,6 +279,7 @@ export function TrafficControlsPanel() {
                 <KV k="waits since start" v={data.download_pacing_runtime.waits} />
                 <KV k="queue refusals" v={data.download_pacing_runtime.queue_rejected} />
                 <KV k="POST refusals" v={data.download_pacing_runtime.post_admission_refusals} />
+                <PacingPoolActivity pools={data.download_pacing_runtime.subpools} />
               </>
             ) : (
               data.download_pacing !== undefined && (
@@ -242,7 +297,7 @@ export function TrafficControlsPanel() {
           unavailableReason={
             data.upload_pacing === undefined
               ? "Unavailable on this server; no upload-pacing projection was provided."
-              : undefined
+              : pacingEditUnavailable
           }
           onEdit={() => {
             setEditing("upload_pacing");
@@ -273,6 +328,7 @@ export function TrafficControlsPanel() {
                 <KV k="queue refusals" v={data.upload_pacing_runtime.queue_rejected} />
                 <KV k="refusals since start" v={data.upload_pacing_runtime.refusals} />
                 <KV k="timeouts since start" v={data.upload_pacing_runtime.failures} />
+                <PacingPoolActivity pools={data.upload_pacing_runtime.subpools} />
               </>
             ) : (
               data.upload_pacing !== undefined && (
@@ -424,6 +480,8 @@ export function TrafficControlsPanel() {
           </div>
         </SectionCard>
       </div>
+
+      <PacingSubpoolEditor current={data} />
 
       {globalEditing && data.global && (
         <GlobalSettingsEditor

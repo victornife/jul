@@ -11943,11 +11943,26 @@
               "decision": {
                 "type": "string"
               },
+              "direction": {
+                "type": "string"
+              },
+              "freshness": {
+                "type": "string"
+              },
               "phase": {
+                "type": "string"
+              },
+              "pool": {
+                "type": "string"
+              },
+              "reason": {
                 "type": "string"
               },
               "route_policy_bound": {
                 "type": "boolean"
+              },
+              "tier": {
+                "type": "string"
               }
             },
             "required": [
@@ -13526,6 +13541,9 @@
                     "enabled": {
                       "type": "boolean"
                     },
+                    "lend_unused_capacity": {
+                      "type": "boolean"
+                    },
                     "rate_bytes_per_second": {
                       "type": "integer",
                       "format": "int64"
@@ -14342,6 +14360,27 @@
                 "stream_protocol": {
                   "type": "string"
                 },
+                "subpool": {
+                  "type": "object",
+                  "properties": {
+                    "burst_bytes": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "rate_bytes_per_second": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "reserved_rate_bytes_per_second": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "subpool_name": {
+                  "type": "string"
+                },
                 "target": {
                   "type": "string"
                 },
@@ -14414,6 +14453,9 @@
                       "format": "int64"
                     },
                     "enabled": {
+                      "type": "boolean"
+                    },
+                    "lend_unused_capacity": {
                       "type": "boolean"
                     },
                     "max_upload_duration": {

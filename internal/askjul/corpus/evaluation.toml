@@ -2662,6 +2662,14 @@ expected_sources = ["download-response-accounting", "upload-body-eligibility", "
 required_facts = ["jul_upload_pacing_waiters", "upload_unsupported_request"]
 
 [[open_cases]]
+id = "named-pacing-lending-rollback"
+query = "When I turn off lend_unused_capacity for named download pacing pools, what happens to reserved_rate_bytes_per_second and grants already issued?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["download-response-accounting"]
+required_facts = ["dormant", "hard caps", "issued grants stay", "not request attribution"]
+
+[[open_cases]]
 id = "traffic-console-policy-lean"
 query = "How does the admin Console's global rate-limit editor differ from route-level overrides?"
 build = "lean"

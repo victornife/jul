@@ -1,0 +1,51 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+[download_pacing]
+enabled = true
+rate_bytes_per_second = 100000000
+burst_bytes = 1048576
+lend_unused_capacity = true
+
+  [download_pacing.subpools.media]
+  rate_bytes_per_second = 100000000
+  burst_bytes = 786432
+  reserved_rate_bytes_per_second = 60000000
+
+  [download_pacing.subpools.exports]
+  rate_bytes_per_second = 100000000
+  burst_bytes = 786432
+  reserved_rate_bytes_per_second = 40000000
+
+[[upstreams]]
+name = "media"
+servers = ["127.0.0.1:18082"]
+
+[[upstreams]]
+name = "exports"
+servers = ["127.0.0.1:18081"]
+
+[[upstreams]]
+name = "direct"
+servers = ["127.0.0.1:18083"]
+
+[[servers]]
+listen = "127.0.0.1:18080"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/media/" }
+  proxy_pass = "http://media"
+  download_pacing_subpool = "media"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/exports/" }
+  proxy_pass = "http://exports"
+  download_pacing_subpool = "exports"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/direct/" }
+  proxy_pass = "http://direct"
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/interactive" }
+  return = 204

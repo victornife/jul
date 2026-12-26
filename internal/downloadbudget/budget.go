@@ -42,6 +42,7 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"time"
 )
@@ -84,36 +85,193 @@ func (p Policy) valid() bool {
 // waiters cannot progress until a holder settles. The owner must bound write
 // duration and settle grants; this package never revokes in-flight writes.
 type Budget struct {
-	mu             sync.Mutex
-	policy         Policy
-	minimumBurst   int64
-	burstHolders   map[int64]uint64
-	credit         int64 // bytes scaled by one second, including fractions
-	last           time.Time
-	now            func() time.Time
-	tinyWaiters    list.List
-	shortWaiters   list.List
-	largeWaiters   list.List
-	tinyStreak     int
-	shortStreak    int
-	maxWaiters     int
-	maxOutstanding int
-	outstanding    int
-	transfers      int // admitted transfers holding a TransferSlot
-	reserved       int64
-	chargedBytes   uint64
-	waits          uint64
-	queueRejected  uint64
-	pendingDone    <-chan struct{}
-	pendingBurst   int64
-	closed         bool
+	mu              sync.Mutex
+	policy          Policy
+	minimumBurst    int64
+	burstHolders    map[int64]uint64
+	credit          int64 // bytes scaled by one second, including fractions
+	last            time.Time
+	now             func() time.Time
+	tinyWaiters     list.List
+	shortWaiters    list.List
+	largeWaiters    list.List
+	priorityTiny    list.List
+	priorityShort   list.List
+	priorityLarge   list.List
+	priorityMode    bool
+	arbiter         *parentArbiter
+	priorityService map[string]*priorityService
+	priorityTime    float64
+	tinyStreak      int
+	shortStreak     int
+	maxWaiters      int
+	maxOutstanding  int
+	outstanding     int
+	transfers       int // admitted transfers holding a TransferSlot
+	reserved        int64
+	chargedBytes    uint64
+	recentCharges   *pacingChargeWindow
+	waits           uint64
+	queueRejected   uint64
+	pendingDone     <-chan struct{}
+	pendingBurst    int64
+	closed          bool
 }
 
 type waiter struct {
-	wake     chan struct{}
-	elem     *list.Element
-	class    grantClass
-	reserved int64
+	wake          chan struct{}
+	elem          *list.Element
+	class         grantClass
+	priority      bool
+	ownerPriority bool
+	source        string
+	priorityKey   string
+	priorityRate  int64
+	reserved      int64
+	service       *priorityService
+	provisional   float64
+	virtualStart  float64
+}
+
+type priorityService struct {
+	finish      float64
+	provisional float64
+	tinyStreak  int
+	shortStreak int
+}
+
+func (b *Budget) setPriorityModeLocked(enabled bool) {
+	if b.priorityMode == enabled {
+		return
+	}
+	if enabled {
+		for _, queue := range []*list.List{&b.tinyWaiters, &b.shortWaiters, &b.largeWaiters} {
+			for element := queue.Front(); element != nil; {
+				next := element.Next()
+				w := element.Value.(*waiter)
+				if w.ownerPriority {
+					queue.Remove(element)
+					w.elem = b.priorityQueue(w.class).PushBack(w)
+					w.priority = true
+				}
+				element = next
+			}
+		}
+	} else if b.priorityMode != enabled {
+		b.refill(b.now())
+		for _, queue := range []*list.List{&b.priorityTiny, &b.priorityShort, &b.priorityLarge} {
+			for element := queue.Front(); element != nil; {
+				next := element.Next()
+				w := element.Value.(*waiter)
+				queue.Remove(element)
+				w.priority = false
+				if w.reserved > 0 {
+					b.credit = min(b.policy.Burst*scale, b.credit+w.reserved*scale)
+					b.reserved -= w.reserved
+					w.reserved = 0
+					w.service, w.provisional = nil, 0
+				}
+				switch w.class {
+				case tinyClass:
+					w.elem = b.tinyWaiters.PushBack(w)
+				case shortClass:
+					w.elem = b.shortWaiters.PushBack(w)
+				case largeClass:
+					w.elem = b.largeWaiters.PushBack(w)
+				}
+				element = next
+			}
+		}
+	}
+	b.priorityMode = enabled
+	b.priorityService = make(map[string]*priorityService)
+	b.priorityTime = 0
+	b.wakeSelected()
+}
+
+func (b *Budget) retainPriorityKeysLocked(allowed map[string]struct{}) {
+	for key := range b.priorityService {
+		if key == globalParentSource || key == bestEffortParentSource {
+			continue
+		}
+		if _, ok := allowed[key]; !ok {
+			delete(b.priorityService, key)
+		}
+	}
+}
+
+func (b *Budget) refreshParentPriorityLocked() {
+	for _, queue := range []*list.List{
+		&b.tinyWaiters, &b.shortWaiters, &b.largeWaiters,
+		&b.priorityTiny, &b.priorityShort, &b.priorityLarge,
+	} {
+		for element := queue.Front(); element != nil; {
+			next := element.Next()
+			w := element.Value.(*waiter)
+			if w.source != "" {
+				key, rate := b.arbiter.priorityLocked(w.source)
+				if priority := rate > 0; w.priority != priority || w.priorityKey != key {
+					b.detachWaiter(w)
+					w.priority = priority
+					if priority {
+						w.elem = b.priorityQueue(w.class).PushBack(w)
+					} else {
+						w.elem = b.normalQueue(w.class).PushBack(w)
+					}
+				}
+				w.priorityKey, w.priorityRate = key, rate
+			}
+			element = next
+		}
+	}
+	b.wakeSelected()
+}
+
+func (b *Budget) normalQueue(class grantClass) *list.List {
+	switch class {
+	case tinyClass:
+		return &b.tinyWaiters
+	case shortClass:
+		return &b.shortWaiters
+	default:
+		return &b.largeWaiters
+	}
+}
+
+func (b *Budget) priorityQueue(class grantClass) *list.List {
+	switch class {
+	case tinyClass:
+		return &b.priorityTiny
+	case shortClass:
+		return &b.priorityShort
+	default:
+		return &b.priorityLarge
+	}
+}
+
+func (b *Budget) reservePriority(w *waiter, bytes int64) {
+	if !w.priority || w.priorityRate <= 0 || bytes <= 0 {
+		return
+	}
+	service := b.priorityService[w.priorityKey]
+	if service == nil {
+		service = &priorityService{}
+		b.priorityService[w.priorityKey] = service
+	}
+	if w.service != service {
+		if w.service != nil {
+			w.service.provisional = max(0, w.service.provisional-w.provisional)
+			w.provisional = 0
+		}
+		w.virtualStart = max(b.priorityTime, service.finish+service.provisional)
+	}
+	// Anchor this reservation once. Outstanding bytes count as service,
+	// but must not keep moving ahead of a source as the other sources run.
+	service.finish = max(service.finish, b.priorityTime-service.provisional)
+	charge := float64(bytes) / float64(w.priorityRate)
+	w.service = service
+	w.provisional += charge
+	service.provisional += charge
 }
 
 type grantClass uint8
@@ -162,20 +320,68 @@ func (b *Budget) refill(now time.Time) {
 }
 
 func (b *Budget) selected() *list.Element {
-	if b.largeWaiters.Len() > 0 && b.shortStreak >= shortStreakMax {
-		return b.largeWaiters.Front()
+	if b.priorityTiny.Len()+b.priorityShort.Len()+b.priorityLarge.Len() > 0 {
+		// Weight sources by bytes first; otherwise size-class streaks can
+		// overrule a source's configured share for the entire busy period.
+		queues := [...]*list.List{&b.priorityTiny, &b.priorityShort, &b.priorityLarge}
+		key, earliest := "", math.Inf(1)
+		var heads [3]*list.Element
+		for class, queue := range queues {
+			for element := queue.Front(); element != nil; element = element.Next() {
+				w := element.Value.(*waiter)
+				if w.priorityKey != key || heads[class] == nil {
+					start := b.priorityTime
+					if service := b.priorityService[w.priorityKey]; service != nil {
+						start = max(start, service.finish+service.provisional)
+					}
+					if start < earliest {
+						key, earliest = w.priorityKey, start
+						heads = [3]*list.Element{}
+					}
+					if key == w.priorityKey && heads[class] == nil {
+						heads[class] = element
+					}
+				}
+			}
+		}
+		service := b.priorityService[key]
+		if service == nil {
+			service = &priorityService{}
+		}
+		return heads[selectGrantClass(heads[tinyClass] != nil, heads[shortClass] != nil, heads[largeClass] != nil,
+			service.tinyStreak, service.shortStreak)]
 	}
-	if b.tinyWaiters.Len() > 0 && (b.shortWaiters.Len() == 0 || b.tinyStreak < shortStreakMax) {
-		return b.tinyWaiters.Front()
+	if b.bestEffortPaused() {
+		return nil
 	}
-	if b.shortWaiters.Len() > 0 {
-		return b.shortWaiters.Front()
+	return selectGrantQueue(&b.tinyWaiters, &b.shortWaiters, &b.largeWaiters, b.tinyStreak, b.shortStreak).Front()
+}
+
+func (b *Budget) bestEffortPaused() bool {
+	return b.arbiter != nil && b.arbiter.lendUnused && b.arbiter.bestEffortRate == 0
+}
+
+func selectGrantQueue(tiny, short, large *list.List, tinyStreak, shortStreak int) *list.List {
+	queues := [...]*list.List{tiny, short, large}
+	return queues[selectGrantClass(tiny.Len() > 0, short.Len() > 0, large.Len() > 0, tinyStreak, shortStreak)]
+}
+
+func selectGrantClass(tiny, short, large bool, tinyStreak, shortStreak int) grantClass {
+	switch {
+	case large && shortStreak >= shortStreakMax:
+		return largeClass
+	case tiny && (!short || tinyStreak < shortStreakMax):
+		return tinyClass
+	case short:
+		return shortClass
+	default:
+		return largeClass
 	}
-	return b.largeWaiters.Front()
 }
 
 func (b *Budget) waiterCount() int {
-	return b.tinyWaiters.Len() + b.shortWaiters.Len() + b.largeWaiters.Len()
+	return b.tinyWaiters.Len() + b.shortWaiters.Len() + b.largeWaiters.Len() +
+		b.priorityTiny.Len() + b.priorityShort.Len() + b.priorityLarge.Len()
 }
 
 func (b *Budget) wakeSelected() {
@@ -188,7 +394,10 @@ func (b *Budget) wakeSelected() {
 }
 
 func (b *Budget) wakeAll() {
-	for _, q := range []*list.List{&b.tinyWaiters, &b.shortWaiters, &b.largeWaiters} {
+	for _, q := range []*list.List{
+		&b.priorityTiny, &b.priorityShort, &b.priorityLarge,
+		&b.tinyWaiters, &b.shortWaiters, &b.largeWaiters,
+	} {
 		for e := q.Front(); e != nil; e = e.Next() {
 			select {
 			case e.Value.(*waiter).wake <- struct{}{}:
@@ -328,6 +537,14 @@ func (s *TransferSlot) Acquire(ctx context.Context, want int64) (*Grant, error) 
 	return s.budget.acquire(ctx, want, 0, true)
 }
 
+// AcquireAtLeast is Acquire with a minimum grant size.
+func (s *TransferSlot) AcquireAtLeast(ctx context.Context, want, minimum int64) (*Grant, error) {
+	if minimum <= 0 || minimum > want || minimum > MaxChunk {
+		return nil, ErrInvalid
+	}
+	return s.budget.acquire(ctx, want, minimum, true)
+}
+
 // Release frees the slot. It remains valid after the budget is closed.
 func (s *TransferSlot) Release() {
 	s.once.Do(func() {
@@ -352,6 +569,18 @@ func (b *Budget) AcquireAtLeast(ctx context.Context, want, minimum int64) (*Gran
 }
 
 func (b *Budget) acquire(ctx context.Context, want, minimum int64, reservedSlot bool) (*Grant, error) {
+	return b.acquirePriority(ctx, want, minimum, reservedSlot, false)
+}
+
+func (b *Budget) acquirePriority(ctx context.Context, want, minimum int64, reservedSlot, priority bool) (*Grant, error) {
+	return b.acquireScheduled(ctx, want, minimum, reservedSlot, priority, "", 0)
+}
+
+func (b *Budget) acquireScheduled(ctx context.Context, want, minimum int64, reservedSlot bool, priority bool, priorityKey string, priorityRate int64) (*Grant, error) {
+	return b.acquireFrom(ctx, want, minimum, reservedSlot, "", priority, priorityKey, priorityRate)
+}
+
+func (b *Budget) acquireFrom(ctx context.Context, want, minimum int64, reservedSlot bool, source string, priority bool, priorityKey string, priorityRate int64) (*Grant, error) {
 	if ctx == nil || want <= 0 {
 		return nil, ErrInvalid
 	}
@@ -376,6 +605,10 @@ func (b *Budget) acquire(ctx context.Context, want, minimum int64, reservedSlot 
 			b.mu.Unlock()
 			return nil, ErrInvalid
 		}
+		if source != "" {
+			priorityKey, priorityRate = b.arbiter.priorityLocked(source)
+			priority = priorityRate > 0
+		}
 		b.refill(b.now())
 		lowRateMinimum := min(minBatch, max(1, b.policy.Rate/10))
 		batch := min(want, b.policy.Burst, max(lowRateMinimum, min(MaxChunk, b.policy.Rate/100)))
@@ -391,39 +624,66 @@ func (b *Budget) acquire(ctx context.Context, want, minimum int64, reservedSlot 
 		if head == nil && b.maxWaiters == 0 {
 			threshold = max(1, minimum) * scale
 		}
-		if (head == nil || (w != nil && head == w.elem)) && b.outstanding < b.maxOutstanding && b.credit >= threshold {
+		selected := (head == nil && (priority || !b.bestEffortPaused())) || (head != nil && w != nil && head == w.elem)
+		if selected && b.outstanding < b.maxOutstanding && b.credit >= threshold {
 			if w != nil && minimum > 0 {
 				n := min(minimum-w.reserved, b.credit/scale)
+				competing := w.priority && b.hasCompetingPrioritySource(w)
+				if competing {
+					n = min(n, batch)
+				}
 				b.credit -= n * scale
 				b.reserved += n
 				w.reserved += n
+				b.reservePriority(w, n)
 				if w.reserved < minimum {
 					b.served(w)
 					b.moveToBack(w)
 					b.wakeSelected()
 					continue
 				}
-				extra := min(want-w.reserved, b.policy.Burst-w.reserved, b.credit/scale)
+				extra := int64(0)
+				if !competing {
+					extra = min(want-w.reserved, b.policy.Burst-w.reserved, b.credit/scale)
+				}
 				b.credit -= extra * scale
 				b.reserved += extra
 				n = w.reserved + extra
 				w.reserved = 0
 				b.outstanding++
+				b.reservePriority(w, extra)
+				grant := b.issueGrant(w, n)
 				b.served(w)
 				b.remove(w)
 				b.mu.Unlock()
-				return &Grant{budget: b, size: n}, nil
+				return grant, nil
 			}
 			n := min(want, b.credit/scale)
+			if w != nil && w.priority && b.hasCompetingPrioritySource(w) {
+				n = min(n, batch)
+			}
 			b.credit -= n * scale
 			b.outstanding++
 			b.reserved += n
+			var grant *Grant
+			if w == nil && priority && b.priorityMode {
+				p := waiter{
+					priority: true, priorityKey: priorityKey, priorityRate: priorityRate,
+				}
+				b.reservePriority(&p, n)
+				grant = b.issueGrant(&p, n)
+			} else {
+				if w != nil {
+					b.reservePriority(w, n)
+				}
+				grant = b.issueGrant(w, n)
+			}
 			if w != nil {
 				b.served(w)
 			}
 			b.remove(w)
 			b.mu.Unlock()
-			return &Grant{budget: b, size: n}, nil
+			return grant, nil
 		}
 		if w == nil {
 			if !reservedSlot && b.waiterCount() >= b.maxWaiters {
@@ -436,17 +696,24 @@ func (b *Budget) acquire(ctx context.Context, want, minimum int64, reservedSlot 
 			if b.waits < ^uint64(0) {
 				b.waits++
 			}
-			w = &waiter{wake: make(chan struct{}, 1)}
+			w = &waiter{
+				wake: make(chan struct{}, 1), ownerPriority: priority,
+				source: source, priorityKey: priorityKey, priorityRate: priorityRate,
+			}
 			switch {
 			case want <= minBatch:
 				w.class = tinyClass
-				w.elem = b.tinyWaiters.PushBack(w)
 			case want <= shortGrant:
 				w.class = shortClass
-				w.elem = b.shortWaiters.PushBack(w)
 			default:
 				w.class = largeClass
-				w.elem = b.largeWaiters.PushBack(w)
+			}
+
+			w.priority = priority && b.priorityMode
+			if w.priority {
+				w.elem = b.priorityQueue(w.class).PushBack(w)
+			} else {
+				w.elem = b.normalQueue(w.class).PushBack(w)
 			}
 			continue
 		}
@@ -476,11 +743,28 @@ func (b *Budget) remove(w *waiter) {
 	if w == nil || w.elem == nil {
 		return
 	}
+	b.detachWaiter(w)
+	b.wakeSelected()
+}
+
+func (b *Budget) detachWaiter(w *waiter) {
+	if w == nil || w.elem == nil {
+		return
+	}
 	if w.reserved > 0 {
+		if w.service != nil {
+			w.service.provisional = max(0, w.service.provisional-w.provisional)
+			w.service, w.provisional = nil, 0
+		}
 		b.refill(b.now())
 		b.credit = min(b.policy.Burst*scale, b.credit+w.reserved*scale)
 		b.reserved -= w.reserved
 		w.reserved = 0
+	}
+	if w.priority {
+		b.priorityQueue(w.class).Remove(w.elem)
+		w.elem = nil
+		return
 	}
 	switch w.class {
 	case tinyClass:
@@ -497,10 +781,28 @@ func (b *Budget) remove(w *waiter) {
 		}
 	}
 	w.elem = nil
-	b.wakeSelected()
 }
 
 func (b *Budget) served(w *waiter) {
+	if w.priority {
+		service := b.priorityService[w.priorityKey]
+		if service == nil {
+			service = &priorityService{}
+			b.priorityService[w.priorityKey] = service
+		}
+		switch w.class {
+		case tinyClass:
+			service.tinyStreak = min(service.tinyStreak+1, shortStreakMax)
+		case shortClass:
+			service.tinyStreak = 0
+		}
+		if w.class == largeClass {
+			service.shortStreak = 0
+		} else {
+			service.shortStreak = min(service.shortStreak+1, shortStreakMax)
+		}
+		return
+	}
 	if w.class == tinyClass && b.shortWaiters.Len() > 0 {
 		b.tinyStreak++
 	} else if w.class == shortClass {
@@ -513,7 +815,26 @@ func (b *Budget) served(w *waiter) {
 	}
 }
 
+func (b *Budget) hasCompetingPrioritySource(w *waiter) bool {
+	for _, queue := range []*list.List{
+		&b.priorityTiny, &b.priorityShort, &b.priorityLarge,
+		&b.tinyWaiters, &b.shortWaiters, &b.largeWaiters,
+	} {
+		for element := queue.Front(); element != nil; element = element.Next() {
+			candidate := element.Value.(*waiter)
+			if candidate != w && (!candidate.priority || candidate.priorityKey != w.priorityKey) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (b *Budget) moveToBack(w *waiter) {
+	if w.priority {
+		b.priorityQueue(w.class).MoveToBack(w.elem)
+		return
+	}
 	switch w.class {
 	case tinyClass:
 		b.tinyWaiters.MoveToBack(w.elem)
@@ -561,7 +882,11 @@ type Snapshot struct {
 func (b *Budget) Snapshot() Snapshot {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.refill(b.now())
+	return b.snapshotLocked(b.now())
+}
+
+func (b *Budget) snapshotLocked(now time.Time) Snapshot {
+	b.refill(now)
 	return Snapshot{
 		Policy: b.policy, AvailableBytes: b.credit / scale, Waiters: b.waiterCount(),
 		Outstanding: b.outstanding, ReservedBytes: b.reserved, ChargedBytes: b.chargedBytes, Waits: b.waits,
@@ -571,12 +896,47 @@ func (b *Budget) Snapshot() Snapshot {
 
 // Grant represents a single exclusive reservation. It must not be copied.
 type Grant struct {
-	budget  *Budget
-	size    int64
-	settled bool // guarded by budget.mu
+	budget       *Budget
+	size         int64
+	service      *priorityService
+	serviceKey   string
+	provisional  float64
+	virtualStart float64
+	settled      bool // guarded by budget.mu
+}
+
+func (b *Budget) issueGrant(w *waiter, size int64) *Grant {
+	g := &Grant{budget: b, size: size}
+	if w != nil {
+		g.service, g.serviceKey, g.provisional = w.service, w.priorityKey, w.provisional
+		g.virtualStart = w.virtualStart
+		w.service, w.provisional = nil, 0
+	}
+	return g
 }
 
 func (g *Grant) Size() int64 { return g.size }
+
+// trim refunds unused authorization before the grant is handed to the caller.
+func (g *Grant) trim(size int64) {
+	refund := g.size - size
+	if refund <= 0 {
+		return
+	}
+	b := g.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refill(b.now())
+	b.credit = min(b.policy.Burst*scale, b.credit+refund*scale)
+	b.reserved -= refund
+	if g.service != nil {
+		refundService := g.provisional * float64(refund) / float64(g.size)
+		g.service.provisional = max(0, g.service.provisional-refundService)
+		g.provisional -= refundService
+	}
+	g.size = size
+	b.wakeSelected()
+}
 
 // Settle records consumed bytes and refunds the unused part. When a caller
 // counts output-writer acceptance, that does not imply emission to the network.
@@ -594,11 +954,26 @@ func (g *Grant) Settle(written int64) error {
 		return ErrSettled
 	}
 	g.settled = true
+	b.settlePriority(g, written)
 	b.chargedBytes += uint64(written)
-	b.refill(b.now())
+	now := b.now()
+	if b.recentCharges != nil && written > 0 {
+		b.recentCharges.add(now, uint64(written))
+	}
+	b.refill(now)
 	b.credit = min(b.policy.Burst*scale, b.credit+(g.size-written)*scale)
 	b.outstanding--
 	b.reserved -= g.size
 	b.wakeSelected()
 	return nil
+}
+
+func (b *Budget) settlePriority(g *Grant, written int64) {
+	if g.service != nil {
+		g.service.provisional = max(0, g.service.provisional-g.provisional)
+		if written > 0 && b.priorityService[g.serviceKey] == g.service {
+			g.service.finish += g.provisional * float64(written) / float64(g.size)
+			b.priorityTime = max(b.priorityTime, g.virtualStart)
+		}
+	}
 }

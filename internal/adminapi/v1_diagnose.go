@@ -101,7 +101,8 @@ const (
 
 // AllowsDiagnosisHandoff is the explicit allowlist for Ask Jul projections.
 func AllowsDiagnosisHandoff(question string) bool {
-	return question == "" || question == DiagnosisQuestionRoute || question == DiagnosisQuestionCache
+	return question == "" || question == DiagnosisQuestionRoute ||
+		question == DiagnosisQuestionCache || question == DiagnosisQuestionTraffic
 }
 
 // Attribution states.
@@ -515,6 +516,11 @@ type DiagnosisTrafficDecision struct {
 	Decision         string `json:"decision"`
 	Category         string `json:"category"`
 	RoutePolicyBound bool   `json:"route_policy_bound,omitempty"`
+	Direction        string `json:"direction,omitempty"`
+	Tier             string `json:"tier,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	Pool             string `json:"pool,omitempty"`
+	Freshness        string `json:"freshness,omitempty"`
 }
 
 type DiagnosisWAFEvent struct {

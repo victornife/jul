@@ -229,6 +229,11 @@ type Server struct {
 	// UploadBudget is the independent process-owned request-body pacing
 	// manager. Its selections wrap download selections (lock order).
 	UploadBudget *downloadbudget.Manager
+	// DownloadSubpools and UploadSubpools own the process-wide aggregate
+	// parent and the generation-published named child buckets for each
+	// independent direction.
+	DownloadSubpools *downloadbudget.SubpoolManager
+	UploadSubpools   *downloadbudget.SubpoolManager
 
 	// HTTP3ConnHook, when set, is invoked with +1 when an HTTP/3 (QUIC)
 	// connection opens and -1 when it closes, so the composition root can track
@@ -1051,8 +1056,37 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 	}
 	var pacingPublications []*downloadbudget.Publication
 	defer func() { releasePacingPublications(pacingPublications) }()
+	var subpoolPublications []*downloadbudget.SubpoolConfiguration
+	defer func() { releaseSubpoolConfigurations(subpoolPublications) }()
 	for _, dir := range s.pacingDirections() {
 		policy := dir.policy(s.cfg)
+		if dir.pools != nil {
+			if dir.manager == nil {
+				if abort != nil {
+					abort()
+				}
+				return fmt.Errorf("%s pacing: manager unavailable", dir.name)
+			}
+			parent, children, lending := dir.poolConfig(s.cfg)
+			configuration, err := dir.pools.PrepareConfigurationWithLending(parent, children, lending)
+			if err != nil {
+				if abort != nil {
+					abort()
+				}
+				return fmt.Errorf("%s pacing subpools: %w", dir.name, err)
+			}
+			configuration.SetEnabled(policy != nil)
+			subpoolPublications = append(subpoolPublications, configuration)
+			publication, err := dir.manager.PreparePublication(ctx, nil)
+			if err != nil {
+				if abort != nil {
+					abort()
+				}
+				return fmt.Errorf("%s pacing: %w", dir.name, err)
+			}
+			pacingPublications = append(pacingPublications, publication)
+			continue
+		}
 		if policy == nil {
 			continue
 		}
@@ -1080,8 +1114,11 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 	}
 	s.registerRedactionGen(genID, initialRedaction)
 	newGen := s.newGeneration(handlers, snapshots, genID)
-	commitPacingPublications(pacingPublications, func() { s.publishHandlerGeneration(newGen) })
+	commitPacingPublications(pacingPublications, func() {
+		commitSubpoolConfigurations(subpoolPublications, func() { s.publishHandlerGeneration(newGen) })
+	})
 	releasePacingPublications(pacingPublications)
+	releaseSubpoolConfigurations(subpoolPublications)
 
 	addrs := uniqueListenAddrs(s.cfg.Servers)
 	if len(addrs) == 0 {
@@ -1616,7 +1653,14 @@ func (s *Server) listenerHandler(addr string, protocols *listenerProtocolHistory
 		if s.DownloadBudget != nil {
 			pinGen := pin
 			pin = func() {
-				budget, lease, err := s.DownloadBudget.SelectTrackedWith(pinGen)
+				var budget *downloadbudget.Budget
+				var lease *downloadbudget.UnpacedLease
+				var err error
+				if s.DownloadSubpools != nil {
+					budget, lease, err = s.DownloadBudget.SelectScopedWith(pinGen, newDownloadScope(addr, r))
+				} else {
+					budget, lease, err = s.DownloadBudget.SelectTrackedWith(pinGen)
+				}
 				r = r.WithContext(downloadbudget.WithSelection(r.Context(), downloadbudget.Selection{Budget: budget, Lease: lease, Err: err}))
 			}
 		}

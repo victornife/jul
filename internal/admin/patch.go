@@ -111,6 +111,52 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 		}
 		return applyUploadPacingTimers(srv, loc, req.UploadPacingTimers)
 
+	case "location_set_download_pacing_subpool":
+		_, loc, err := resolveLocationMutationTarget(c, req)
+		if err != nil {
+			return "", err
+		}
+		name := strings.TrimSpace(req.SubpoolName)
+		if name == "" {
+			return "", fmt.Errorf("location_set_download_pacing_subpool: subpool_name is required")
+		}
+		loc.DownloadPacingSubpool = name
+		return fmt.Sprintf("route %s%s download pacing subpool set", req.Listen, req.Path), nil
+
+	case "location_clear_download_pacing_subpool":
+		_, loc, err := resolveLocationMutationTarget(c, req)
+		if err != nil {
+			return "", err
+		}
+		if loc.DownloadPacingSubpool == "" {
+			return "", fmt.Errorf("route %s%s has no download pacing subpool", req.Listen, req.Path)
+		}
+		loc.DownloadPacingSubpool = ""
+		return fmt.Sprintf("route %s%s download pacing subpool cleared", req.Listen, req.Path), nil
+
+	case "location_set_upload_pacing_subpool":
+		_, loc, err := resolveLocationMutationTarget(c, req)
+		if err != nil {
+			return "", err
+		}
+		name := strings.TrimSpace(req.SubpoolName)
+		if name == "" {
+			return "", fmt.Errorf("location_set_upload_pacing_subpool: subpool_name is required")
+		}
+		loc.UploadPacingSubpool = name
+		return fmt.Sprintf("route %s%s upload pacing subpool set", req.Listen, req.Path), nil
+
+	case "location_clear_upload_pacing_subpool":
+		_, loc, err := resolveLocationMutationTarget(c, req)
+		if err != nil {
+			return "", err
+		}
+		if loc.UploadPacingSubpool == "" {
+			return "", fmt.Errorf("route %s%s has no upload pacing subpool", req.Listen, req.Path)
+		}
+		loc.UploadPacingSubpool = ""
+		return fmt.Sprintf("route %s%s upload pacing subpool cleared", req.Listen, req.Path), nil
+
 	case "route_toggle_cache":
 		loc, err := findLocation(c, req.locationTarget())
 		if err != nil {
@@ -899,6 +945,18 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 
 	case "upload_pacing_set":
 		return applyUploadPacingSet(c, req.UploadPacing)
+
+	case "download_pacing_subpool_set":
+		return applyPacingSubpoolSet(c, true, req.SubpoolName, req.PacingSubpool)
+
+	case "download_pacing_subpool_remove":
+		return removePacingSubpool(c, true, req.SubpoolName)
+
+	case "upload_pacing_subpool_set":
+		return applyPacingSubpoolSet(c, false, req.SubpoolName, req.PacingSubpool)
+
+	case "upload_pacing_subpool_remove":
+		return removePacingSubpool(c, false, req.SubpoolName)
 
 	case "location_set_predicates":
 		loc, err := findLocation(c, req.locationTarget())

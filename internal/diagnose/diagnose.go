@@ -122,14 +122,17 @@ type Record struct {
 	Plugin               middleware.PluginInvocationOutcome
 	// ClientPath is the path the client sent when a location rewrite changed
 	// it to Path, or "". The request is correlated by the path it was sent to.
-	ClientPath    string
-	Traffic       middleware.TrafficDecision
-	RateDecision  *middleware.RateDecision
-	PacingReason  string
-	Listen        string
-	TLS           bool
-	CacheExchange uint64
-	WAFEventID    string
+	ClientPath      string
+	Traffic         middleware.TrafficDecision
+	RateDecision    *middleware.RateDecision
+	PacingReason    string
+	PacingDirection string
+	PacingTier      string
+	PacingPool      string
+	Listen          string
+	TLS             bool
+	CacheExchange   uint64
+	WAFEventID      string
 }
 
 // sentTo is the path the client sent the recorded request to.

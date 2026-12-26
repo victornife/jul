@@ -136,7 +136,7 @@ func TestDownloadPacingRejectsPluginRoutesBeforeServing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = downloadPacingHandler(rtr, ":0", cfg, nil, nil, nil)
+			_, err = downloadPacingHandler(rtr, ":0", cfg, nil, nil, nil, nil)
 			if tc.wantFailure {
 				if preflightErr == nil || !strings.Contains(preflightErr.Error(), "plugins are not supported") {
 					t.Fatalf("preflight got %v, want explicit unsupported plugin error", preflightErr)
@@ -176,14 +176,14 @@ func TestDownloadPacingRuntimeRefusalsAreAttributed(t *testing.T) {
 	// Simulate an incompatible compiled route reaching runtime despite preflight.
 	cfg.Servers[0].Locations[0].Plugins = nil
 	metrics := observability.NewMetrics()
-	pacing, err := downloadPacingHandler(rtr, "test", cfg, nil, nil, metrics)
+	pacing, err := downloadPacingHandler(rtr, "test", cfg, nil, nil, nil, metrics)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sink := &recordingSink{}
 	handler := func(budget *downloadbudget.Budget) http.Handler {
 		return middleware.RequestID()(middleware.AccessLog(sink)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := context.WithValue(r.Context(), downloadPacingBudgetKey{}, budget)
+			ctx := downloadbudget.WithSelection(r.Context(), downloadbudget.Selection{Budget: budget})
 			pacing.ServeHTTP(w, r.WithContext(ctx))
 		})))
 	}

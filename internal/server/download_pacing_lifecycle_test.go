@@ -32,7 +32,12 @@ import (
 
 func TestPacingTuningOnlyUsesServingComparison(t *testing.T) {
 	initial := cfgWithReturn("127.0.0.1:8080", http.StatusOK)
-	initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	initial.DownloadPacing = &config.DownloadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"api_v1": {RateBytesPerSecond: 50, BurstBytes: 65536},
+		},
+	}
 	initial.Servers[0].Locations = append(initial.Servers[0].Locations, initial.Servers[0].Locations[0])
 	var err error
 	initial, err = initial.Clone()
@@ -47,9 +52,31 @@ func TestPacingTuningOnlyUsesServingComparison(t *testing.T) {
 		{"rate", func(c *config.Config) { c.DownloadPacing.RateBytesPerSecond++ }, true},
 		{"burst", func(c *config.Config) { c.DownloadPacing.BurstBytes *= 2 }, true},
 		{"both", func(c *config.Config) { c.DownloadPacing.RateBytesPerSecond++; c.DownloadPacing.BurstBytes *= 2 }, true},
+		{"subpool-rate", func(c *config.Config) {
+			pool := c.DownloadPacing.Subpools["api_v1"]
+			pool.RateBytesPerSecond++
+			c.DownloadPacing.Subpools["api_v1"] = pool
+		}, true},
+		{"subpool-add", func(c *config.Config) {
+			c.DownloadPacing.Subpools["bulk"] = config.PacingSubpoolConfig{
+				RateBytesPerSecond: 50, BurstBytes: 65536,
+			}
+		}, true},
+		{"lending-toggle", func(c *config.Config) {
+			c.DownloadPacing.LendUnusedCapacity = true
+			pool := c.DownloadPacing.Subpools["api_v1"]
+			pool.ReservedRateBytesPerSecond = 25
+			c.DownloadPacing.Subpools["api_v1"] = pool
+		}, true},
 		{"unchanged", func(*config.Config) {}, false},
 		{"disable", func(c *config.Config) { c.DownloadPacing.Enabled = false }, false},
 		{"mixed-global", func(c *config.Config) { c.DownloadPacing.RateBytesPerSecond++; c.Global.LogLevel = "debug" }, false},
+		{"mixed-subpool", func(c *config.Config) {
+			c.DownloadPacing.RateBytesPerSecond++
+			c.DownloadPacing.Subpools = map[string]config.PacingSubpoolConfig{
+				"api_v1": {RateBytesPerSecond: 51, BurstBytes: 65536},
+			}
+		}, false},
 		{"mixed-duplicate-route", func(c *config.Config) {
 			c.DownloadPacing.RateBytesPerSecond++
 			c.Servers[0].Locations[0].Return = http.StatusForbidden
@@ -72,6 +99,70 @@ func TestPacingTuningOnlyUsesServingComparison(t *testing.T) {
 	}
 	if PacingTuningOnly(nil, initial) || PacingTuningOnly(initial, nil) {
 		t.Fatal("missing policy was classified as tuning")
+	}
+}
+
+func TestDownloadSubpoolTuningDoesNotChangeRouteFenceScope(t *testing.T) {
+	initial := config.ProxyTarget("127.0.0.1:9001", "127.0.0.1:8080")
+	initial.DownloadPacing = &config.DownloadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 1000, BurstBytes: 65536,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"exports": {RateBytesPerSecond: 500, BurstBytes: 65536},
+		},
+	}
+	initial.Servers[0].Locations[0].DownloadPacingSubpool = "exports"
+	candidate, err := initial.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := candidate.DownloadPacing.Subpools["exports"]
+	pool.RateBytesPerSecond++
+	candidate.DownloadPacing.Subpools["exports"] = pool
+	candidate.Servers[0].Locations = append([]config.LocationConfig{
+		{Match: config.MatchConfig{Type: "exact", Path: "/unrelated"}, Return: http.StatusNoContent},
+	}, candidate.Servers[0].Locations...)
+
+	direction := pacingDirection{
+		name: "download", policy: downloadPolicy, poolConfig: downloadPoolConfig,
+		routeScope: downloadRouteScope,
+	}
+	predicates, err := direction.scopePredicates(initial, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "http://example.test/file", nil)
+	affected, candidateEligible := predicates(newDownloadScope(initial.Servers[0].Listen, request))
+	if affected || candidateEligible {
+		t.Fatalf("pool tuning or reindexing an unchanged route fenced it: affected=%t candidateEligible=%t", affected, candidateEligible)
+	}
+}
+
+func TestPacingPoolConfigCarriesIndependentReservationsAndLending(t *testing.T) {
+	cfg := cfgWithReturn("127.0.0.1:8080", http.StatusOK)
+	cfg.DownloadPacing = &config.DownloadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 1000, BurstBytes: 65536,
+		LendUnusedCapacity: true,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"media": {RateBytesPerSecond: 800, BurstBytes: 65536, ReservedRateBytesPerSecond: 600},
+		},
+	}
+	cfg.UploadPacing = &config.UploadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 500, BurstBytes: 65536,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"exports": {RateBytesPerSecond: 400, BurstBytes: 65536, ReservedRateBytesPerSecond: 300},
+		},
+	}
+	downloadParent, downloadPools, downloadLending := downloadPoolConfig(cfg)
+	if downloadParent.Rate != 1000 || !downloadLending || len(downloadPools) != 1 ||
+		downloadPools[0].Name != "media" || downloadPools[0].ReservedRateBytesPerSecond != 600 {
+		t.Fatalf("download pool config lost reservation or lending: parent=%+v pools=%+v lending=%t",
+			downloadParent, downloadPools, downloadLending)
+	}
+	uploadParent, uploadPools, uploadLending := uploadPoolConfig(cfg)
+	if uploadParent.Rate != 500 || uploadLending || len(uploadPools) != 1 ||
+		uploadPools[0].Name != "exports" || uploadPools[0].ReservedRateBytesPerSecond != 300 {
+		t.Fatalf("upload pool config inherited download lending or lost reservation: parent=%+v pools=%+v lending=%t",
+			uploadParent, uploadPools, uploadLending)
 	}
 }
 

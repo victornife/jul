@@ -69,6 +69,8 @@ func projectRoutes(c *config.Config) []RouteProjection {
 				UploadAdmissionTimeout: durationOverride(loc.UploadAdmissionTimeout),
 				UploadReadStallTimeout: durationOverride(loc.UploadReadStallTimeout),
 				UploadMaxDuration:      durationOverride(loc.UploadMaxDuration),
+				DownloadPacingSubpool:  loc.DownloadPacingSubpool,
+				UploadPacingSubpool:    loc.UploadPacingSubpool,
 				Compression:            c.Compression.IsEnabled(),
 				Secure:                 srv.TLS != nil && srv.TLS.Enabled,
 				RequireClientCert:      loc.RequireClientCert,

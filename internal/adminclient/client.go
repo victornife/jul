@@ -57,7 +57,9 @@ var operations = []Operation{
 	{ID: "listConfigHistory", Method: http.MethodGet, Path: "/api/v1/config/history"},
 	{ID: "diffHistoryRevision", Method: http.MethodGet, Path: "/api/v1/config/history/{id}/diff"},
 	{ID: "exportConfig", Method: http.MethodGet, Path: "/api/v1/config/export"},
+	{ID: "previewConfigPatch", Method: http.MethodPost, Path: "/api/v1/config/patch", ContentType: "application/json"},
 	{ID: "applyConfig", Method: http.MethodPost, Path: "/api/v1/config/apply", ContentType: "application/toml", Mutation: true},
+	{ID: "applyConfigPatch", Method: http.MethodPost, Path: "/api/v1/config/patch/apply", ContentType: "application/json", Mutation: true},
 	{ID: "rollbackConfig", Method: http.MethodPost, Path: "/api/v1/config/rollback", ContentType: "application/json", Mutation: true},
 	{ID: "previewAdoptExternal", Method: http.MethodPost, Path: "/api/v1/config/adopt-external/preview", ContentType: "application/json"},
 	{ID: "adoptExternal", Method: http.MethodPost, Path: "/api/v1/config/adopt-external", ContentType: "application/json", Mutation: true},
@@ -414,6 +416,23 @@ func (c *Client) Plan(ctx context.Context, candidate []byte, baseVersion string)
 	return c.do(ctx, operation("planConfig"), nil, q, candidate, "application/toml", "")
 }
 
+// ConfigPatchRequest is one sparse, server-validated patch batch.
+type ConfigPatchRequest struct {
+	BaseVersion     string            `json:"base_version,omitempty"`
+	Ops             []json.RawMessage `json:"ops"`
+	KeepOpenEntries []string          `json:"keep_open_entries,omitempty"`
+	CacheCutover    string            `json:"cache_cutover,omitempty"`
+}
+
+// PreviewPatch evaluates a sparse batch against the server-owned baseline.
+func (c *Client) PreviewPatch(ctx context.Context, req ConfigPatchRequest) (RawResponse, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return RawResponse{}, err
+	}
+	return c.do(ctx, operation("previewConfigPatch"), nil, nil, body, "application/json", "")
+}
+
 func (c *Client) HistoryDiff(ctx context.Context, id string, cacheCutover ...string) (RawResponse, error) {
 	q := make(url.Values)
 	if len(cacheCutover) > 0 && cacheCutover[0] != "" {
@@ -550,6 +569,41 @@ type PreparedMutation struct {
 	Body           []byte
 	ContentType    string
 	IdempotencyKey string
+}
+
+func (c *Client) PreparePatch(req ConfigPatchRequest, mode, idemKey string) (PreparedMutation, error) {
+	if strings.TrimSpace(req.BaseVersion) == "" {
+		return PreparedMutation{}, errors.New("base_version is required")
+	}
+	if mode != "hot" && mode != "stage_restart" {
+		return PreparedMutation{}, errors.New("mode must be hot or stage_restart")
+	}
+	if len(req.Ops) == 0 {
+		return PreparedMutation{}, errors.New("at least one patch operation is required")
+	}
+	if idemKey == "" {
+		var err error
+		idemKey, err = NewIdempotencyKey()
+		if err != nil {
+			return PreparedMutation{}, err
+		}
+	}
+	if !ValidIdempotencyKey(idemKey) {
+		return PreparedMutation{}, errors.New("invalid idempotency key")
+	}
+	if err := config.ValidateCacheCutoverMode(req.CacheCutover, mode); err != nil {
+		return PreparedMutation{}, err
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return PreparedMutation{}, err
+	}
+	query := make(url.Values)
+	query.Set("mode", mode)
+	return PreparedMutation{
+		Operation: operation("applyConfigPatch"), Query: query, Body: body,
+		ContentType: "application/json", IdempotencyKey: idemKey,
+	}, nil
 }
 
 func (c *Client) PrepareApply(candidate []byte, baseVersion, mode, idemKey string, confirmAdmin bool, cacheCutover ...string) (PreparedMutation, error) {

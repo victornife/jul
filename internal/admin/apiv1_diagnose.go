@@ -880,6 +880,8 @@ func diagnosisLogBytes(e observability.LogEntry, raw []byte) int {
 		cacheBytes = 8
 	}
 	return len(raw) + len(e.ClientPath) + len(e.ServingListener) + len(e.RouteID) + 5 + e.RateDecision.EvidenceBytes() +
+		len(e.PacingDirection) + len(e.PacingTier) + len(e.PacingPool) +
+		len(e.TrafficControl) + len(e.TrafficReason) +
 		len(e.GRPC.Mode) + len(e.GRPC.Outcome) + len(e.GRPC.RPC) + len(e.GRPC.Descriptor) + len(e.GRPC.Status) + len(e.GRPC.Backend) +
 		e.Plugin.EvidenceBytes() + len(e.WAFEventID) + cacheBytes
 }
@@ -894,7 +896,9 @@ func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
 		GRPC:                 e.GRPC,
 		Plugin:               e.Plugin,
 		ClientPath:           e.ClientPath,
-		Traffic:              e.Traffic, RateDecision: e.RateDecision, PacingReason: e.PacingReason, Listen: e.ServingListener, TLS: e.TLS,
+		Traffic:              e.Traffic, RateDecision: e.RateDecision, PacingReason: e.PacingReason,
+		PacingDirection: e.PacingDirection, PacingTier: e.PacingTier, PacingPool: e.PacingPool,
+		Listen: e.ServingListener, TLS: e.TLS,
 		CacheExchange: e.CacheExchange,
 		WAFEventID:    e.WAFEventID,
 	}

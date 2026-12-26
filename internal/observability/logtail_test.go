@@ -165,6 +165,46 @@ func TestLogTailPacingReasonIsBounded(t *testing.T) {
 	}
 }
 
+func TestLogTailPacingAttributionIsBounded(t *testing.T) {
+	lt := NewLogTail(4)
+	lt.Log(middleware.AccessRecord{
+		PacingDirection: "download", PacingTier: "child", PacingPool: "exports",
+	})
+	lt.Log(middleware.AccessRecord{
+		PacingDirection: "download", PacingTier: "child", PacingPool: "private/pool",
+	})
+	lt.Log(middleware.AccessRecord{
+		PacingDirection: "unexpected", PacingTier: "child", PacingPool: "exports",
+	})
+	lt.Log(middleware.AccessRecord{Traffic: middleware.TrafficQuotaRejected})
+	got := lt.Snapshot(0)
+	if got[0].TrafficControl != "application_quota" || got[0].TrafficReason != "budget" {
+		t.Fatalf("request-quota owner category was lost: %+v", got[0])
+	}
+	if got[3].PacingDirection != "download" || got[3].PacingTier != "child" || got[3].PacingPool != "exports" {
+		t.Fatalf("valid attribution was lost: %+v", got[3])
+	}
+	for _, entry := range got[1:3] {
+		if entry.PacingDirection != "" || entry.PacingTier != "" || entry.PacingPool != "" {
+			t.Fatalf("invalid attribution was retained: %+v", entry)
+		}
+	}
+}
+
+func TestLogTailPacingPoolRedactionDropsAttribution(t *testing.T) {
+	prev := redact.Global()
+	t.Cleanup(func() { redact.Install(prev) })
+	redact.Install(redact.NewState([]string{"secretpool"}, 0))
+	lt := NewLogTail(1)
+	lt.Log(middleware.AccessRecord{
+		PacingDirection: "download", PacingTier: "child", PacingPool: "secretpool",
+	})
+	entry := lt.Snapshot(1)[0]
+	if entry.PacingDirection != "" || entry.PacingTier != "" || entry.PacingPool != "" {
+		t.Fatalf("sensitive pool attribution was retained: %+v", entry)
+	}
+}
+
 func TestLogTailSubscribeDeliversAndUnsubscribe(t *testing.T) {
 	lt := NewLogTail(4)
 	ch, cancel := lt.Subscribe()

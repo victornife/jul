@@ -271,6 +271,13 @@ function generatedFragment(route: RouteProjection, loc: LocationProjection): str
       );
   }
   if (loc.cache) lines.push("  cache = true");
+  if (loc.download_pacing_post) lines.push("  download_pacing_post = true");
+  if (loc.download_pacing_subpool)
+    lines.push(`  download_pacing_subpool = ${quoted(loc.download_pacing_subpool)}`);
+  if (loc.upload_pacing_methods?.length)
+    lines.push(`  upload_pacing_methods = [${loc.upload_pacing_methods.map(quoted).join(", ")}]`);
+  if (loc.upload_pacing_subpool)
+    lines.push(`  upload_pacing_subpool = ${quoted(loc.upload_pacing_subpool)}`);
   if (loc.rate_limit) {
     const rl = loc.rate_limit_detail;
     if (rl) {
@@ -1355,6 +1362,16 @@ export function RouteDetail({ route, loc, onClose, onEdit }: RouteDetailProps) {
           <Flag on={Boolean(loc.response_headers)} label="response headers" />
           <Flag on={Boolean(loc.cors?.enabled)} label="CORS" />
         </div>
+
+        {(loc.action === "static" || loc.action === "proxy") && (
+          <div className="space-y-1">
+            {loc.download_pacing_subpool && <Row label="Download pacing pool" value={loc.download_pacing_subpool} />}
+            {loc.upload_pacing_subpool && <Row label="Upload pacing pool" value={loc.upload_pacing_subpool} />}
+            <Link to="/traffic#pacing-pools" className="text-sm text-jul-accent underline">
+              Open pacing pools in Traffic Controls
+            </Link>
+          </div>
+        )}
 
         <QuickEdits route={route} loc={loc} />
 

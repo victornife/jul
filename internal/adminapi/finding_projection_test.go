@@ -68,7 +68,6 @@ func TestProjectDiagnosisRejectsInvalidAndStaleFindings(t *testing.T) {
 		{"unsupported evidence", func(d *Diagnosis) { d.Evidence[0].Fact = "private" }, "unsupported evidence"},
 		{"invalid tuple", func(d *Diagnosis) { d.Evidence[0].Source = "cache.decisions" }, "is invalid"},
 		{"upstream route fallback", func(d *Diagnosis) { d.Scope.Question = DiagnosisQuestionUpstream }, "does not support"},
-		{"traffic route fallback", func(d *Diagnosis) { d.Scope.Question = DiagnosisQuestionTraffic }, "does not support"},
 		{"waf route fallback", func(d *Diagnosis) { d.Scope.Question = DiagnosisQuestionWAF }, "does not support"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -87,5 +86,30 @@ func TestProjectDiagnosisRejectsInvalidAndStaleFindings(t *testing.T) {
 		Schema: DiagnosisSchemaV1, Code: DiagnosisRouteSelectionObserved, Conclusion: ConclusionObserved, Freshness: "stale",
 	}).Validate(); err == nil || err.Error() != "finding_stale" {
 		t.Fatalf("received %v for stale projection", err)
+	}
+}
+
+func TestProjectDiagnosisCategorizesPacingTierWithoutRequestDetails(t *testing.T) {
+	finding := Diagnosis{
+		Schema: DiagnosisSchemaV1, Code: DiagnosisTrafficObserved, Conclusion: ConclusionObserved,
+		Freshness: DiagnosisFreshness{State: "current"},
+		Scope:     DiagnosisScope{Question: DiagnosisQuestionTraffic, RequestID: "private-request"},
+		Evidence: []DiagnosisEvidence{{
+			Type: "observed", Source: "access_log.tail",
+			Traffic: &DiagnosisTrafficDecision{
+				Control: "download_pacing", Decision: "refused", Tier: "child",
+				Direction: "download", Pool: "private-pool", Reason: "download_admission_queue_full",
+			},
+		}},
+	}
+	projected, err := ProjectDiagnosis(finding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(projected)
+	if err != nil || len(projected.Evidence) != 1 ||
+		projected.Evidence[0].FactCode != "pacing_child_refusal" ||
+		strings.Contains(string(raw), "private") || strings.Contains(string(raw), "download_admission_queue_full") {
+		t.Fatalf("projection retained details or lost tier: %s (%v)", raw, err)
 	}
 }

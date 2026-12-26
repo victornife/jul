@@ -296,6 +296,149 @@ test("POST response pacing route preview, apply and rollback use the live revisi
   await editRoute(false, false);
 });
 
+test("Pacing pool Preview explains full reservations and the keyboard off-switch keeps them saved", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000);
+  const current = async () => {
+    const response = await request.get("/api/traffic-controls");
+    expect(response.ok()).toBe(true);
+    return await response.json();
+  };
+  const prior = await current();
+  const rawResponse = await request.get("/api/config");
+  expect(rawResponse.ok()).toBe(true);
+  const originalRaw = RawConfigSchema.parse(await rawResponse.json()).raw;
+  if (!originalRaw) throw new Error("Unable to capture the fixture's baseline configuration");
+  const install = await request.post("/api/config/patch/apply", {
+    data: {
+      base_version: prior.base_version,
+      ops: [
+        {
+          op: "download_pacing_set",
+          download_pacing: { enabled: true, rate_bytes_per_second: 100000000, burst_bytes: 1048576, lend_unused_capacity: false },
+        },
+        ...Object.entries({ "media-lab": 60000000, "exports-lab": 40000000 }).map(
+          ([subpool_name, reserved_rate_bytes_per_second]) => ({
+            op: "download_pacing_subpool_set",
+            subpool_name,
+            subpool: { rate_bytes_per_second: 100000000, burst_bytes: 786432, reserved_rate_bytes_per_second },
+          }),
+        ),
+        {
+          op: "location_set_download_pacing_subpool",
+          listen: "127.0.0.1:9292",
+          server_names: ["localhost"],
+          match_type: "prefix",
+          path: "/e2e-upstream",
+          subpool_name: "media-lab",
+        },
+      ],
+    },
+  });
+  expect(install.status(), await install.text()).toBe(200);
+  try {
+    await waitForConfigQuiescence();
+    const historyIDs = async () => {
+      const response = await request.get("/api/config/history");
+      expect(response.ok()).toBe(true);
+      return z.array(HistoryEntrySchema).parse(await response.json()).map((entry) => entry.id);
+    };
+    let beforeOff = new Set<string>();
+    for (const enabled of [true, false]) {
+      if (!enabled) beforeOff = new Set(await historyIDs());
+      await page.goto("/traffic");
+      const heading = page.getByText("Download pacing", { exact: true }).first();
+      await heading.locator("..").getByRole("button", { name: "Edit" }).click();
+      const dialog = page.getByRole("dialog", { name: "Edit download pacing" });
+      const toggle = dialog.getByRole("checkbox", { name: "Use idle reserved capacity" });
+      await toggle.focus();
+      await expect(toggle).toBeFocused();
+      await toggle.press("Space");
+      if (enabled) await expect(toggle).toBeChecked();
+      else await expect(toggle).not.toBeChecked();
+
+      await dialog.getByRole("button", { name: "Review changes" }).click();
+      await expect(page).toHaveURL(/\/config$/);
+      const consequences = page.getByRole("region", { name: "Configuration consequences" });
+      await expect(consequences.getByText(/One pool active:/)).toBeVisible();
+      await consequences.getByText(/^More consequences/).press("Enter");
+      await expect(
+        consequences.getByText(/Named routes:.*\/e2e-upstream \[GET, HEAD\] -> media-lab.*Eligible direct-global routes:/),
+      ).toBeVisible();
+      await expect(consequences.getByText(
+        enabled ? /0 bytes\/s unreserved under full reservation demand/ : /all saved reservations are dormant/,
+      )).toBeVisible();
+      await page.getByRole("button", { name: "Apply live", exact: true }).click();
+      const confirm = page.getByRole("dialog", { name: "Apply live?" });
+      const acknowledgement = confirm.getByRole("checkbox");
+      if ((await acknowledgement.count()) > 0) await acknowledgement.check();
+      const applied = page.waitForResponse((response) =>
+        response.url().endsWith("/api/config/patch/apply") && response.request().method() === "POST",
+      );
+      await confirm.getByRole("button", { name: "Apply live", exact: true }).click();
+      expect((await applied).status()).toBe(200);
+      await expect(confirm).not.toBeVisible();
+      await waitForConfigQuiescence();
+
+      const projection = await current();
+      expect(projection.download_pacing.lend_unused_capacity).toBe(enabled);
+      expect(projection.download_pacing.subpools["media-lab"].reserved_rate_bytes_per_second).toBe(60000000);
+      expect(projection.upload_pacing.lend_unused_capacity).toBe(prior.upload_pacing.lend_unused_capacity);
+    }
+
+    let enabledSnapshot = "";
+    await expect.poll(async () => {
+      enabledSnapshot = (await historyIDs()).find((id) => !beforeOff.has(id)) ?? "";
+      return enabledSnapshot;
+    }, { timeout: 20_000 }).not.toBe("");
+    await page.goto("/history");
+    await page.getByText(enabledSnapshot, { exact: true }).locator("xpath=ancestor::tr")
+      .getByRole("button", { name: "Rollback", exact: true }).press("Enter");
+    const rollback = page.getByRole("dialog", { name: "Roll back to this snapshot?" });
+    const submitRollback = rollback.getByRole("button", { name: "Roll back", exact: true });
+    await expect(submitRollback).toBeEnabled();
+    const [rolledBack] = await Promise.all([
+      page.waitForResponse((response) =>
+        response.url().includes("/api/config/rollback") && response.request().method() === "POST",
+      ),
+      submitRollback.press("Enter"),
+    ]);
+    expect([200, 204]).toContain(rolledBack.status());
+    await expect.poll(async () => (await current()).download_pacing.lend_unused_capacity).toBe(true);
+    await waitForConfigQuiescence();
+    const reenabled = await current();
+    expect(reenabled.download_pacing.subpools["media-lab"].reserved_rate_bytes_per_second).toBe(60000000);
+    expect(reenabled.upload_pacing.lend_unused_capacity).toBe(prior.upload_pacing.lend_unused_capacity);
+
+    await page.goto("/traffic");
+    const poolEditor = page.getByRole("heading", { name: "Hard-capped pacing subpools" }).locator("../..");
+    await poolEditor.getByLabel("Pool name (lowercase letters, digits, _ or -)").fill("media-lab");
+    await poolEditor.getByLabel("Rate (bytes per second)", { exact: true }).fill("90000000");
+    await poolEditor.getByLabel("Burst (bytes)").fill("786432");
+    await expect(poolEditor.getByRole("alert")).toHaveText("This pool already exists. Select it to edit its settings.");
+    await expect(poolEditor.getByRole("button", { name: "Save pool", exact: true })).toBeDisabled();
+    const activity = page.getByText("Observed for named pools");
+    await activity.focus();
+    await activity.press("Enter");
+    await expect(activity.locator("..").getByText("media-lab", { exact: true })).toBeVisible();
+    await expect(page.getByText(/not evidence about a specific request/)).toBeVisible();
+    await expect(activity.locator("..").getByRole("link", { name: "Diagnose" })).toHaveAttribute(
+      "href",
+      "/operations/diagnose",
+    );
+  } finally {
+    const baseline = await current();
+    const restored = await request.post(`/api/config/apply?base_version=${encodeURIComponent(baseline.base_version)}`, {
+      headers: { "Content-Type": "application/toml" },
+      data: originalRaw,
+    });
+    expect(restored.status(), await restored.text()).toBe(200);
+    await waitForConfigQuiescence();
+  }
+});
+
 test(
   "Phase 5 typed Console closure: create, prove data plane, stage/update/discard, delete, rollback",
   async ({ page, request }) => {

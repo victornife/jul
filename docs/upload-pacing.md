@@ -4,8 +4,8 @@ Upload pacing limits the aggregate rate at which Jul reads request bodies from
 clients on explicitly opted-in proxy routes. It uses one process-wide token
 bucket, `[upload_pacing]`, which is independent of the
 [download pacing](download-pacing.md) budget. A route never borrows from the
-other direction. Hierarchical sub-pools and borrowing are tracked separately in
-#769.
+other direction. Each direction can also define named hard-capped subpools and
+independently opt in to lending unused reserved capacity.
 
 Upload pacing is a byte-rate budget, not a request-rate limit and not link
 shaping. Use [rate limiting](ratelimit.md), [early admission](traffic-protection.md)
@@ -49,7 +49,21 @@ require `upload_pacing_methods` on the same route. For example, a general API
 can keep the default `1h` while a backup route allows `6h`, and an interactive
 form can fail fast with a `250ms` admission wait while a background sync
 endpoint waits `2s` to ride out brief spikes. Per-route rates and borrowing
-belong to #769.
+are not configured by these timer overrides; named child pools are described
+below.
+
+## Named pools and lending
+
+Bind an opted-in route with `upload_pacing_subpool` to add a child cap under
+the upload parent. Eligible unbound traffic uses the parent directly.
+`lend_unused_capacity` defaults to `false` independently of download pacing.
+Its reservation, reclaim and reload accounting follow the
+[same rules as download pools](download-pacing.md#named-hard-capped-pools-and-lending).
+Turning lending off preserves saved reservations and grants already issued.
+An approved bodyless CORS preflight may complete locally on a named route.
+Use **Upload pacing → Observed for named pools** and the
+[named-pool metrics](observability.md#named-pacing-pool-metrics) for aggregate upload body accounting,
+not request attribution or wire rate.
 
 ## Eligibility
 
@@ -65,9 +79,12 @@ A request is paced only when all of the following hold:
 On an opted-in route, these requests are refused with `400` and pacing reason
 `upload_unsupported_request` instead of silently bypassing the budget:
 WebSocket and other `Upgrade` requests, `CONNECT` and extended CONNECT, and
-`application/grpc*` bodies. Requests with unlisted methods or no body are
-served unchanged. When pacing is disabled, opted-in routes behave like
-unconfigured routes.
+`application/grpc*` bodies. This is the flat contract: requests with unlisted
+methods or no body are served unchanged. With an enabled named binding, only
+opted-in `POST`, `PUT` or `PATCH` can dispatch; other methods receive a
+bodyless `405` with `Allow`. Unsupported protocol modes receive
+`503`. On a route bound for both directions, both method policies must allow
+the request. When pacing is disabled, its bindings do not constrain methods.
 
 ## Request flow and ordering
 

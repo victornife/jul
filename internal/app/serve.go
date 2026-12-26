@@ -365,14 +365,24 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		return 1
 	}
 	defer downloadBudget.Close()
+	downloadSubpools, err := downloadbudget.NewSubpoolManager(
+		downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk},
+		downloadbudget.MaxTieredWaiters, downloadbudget.MaxTieredGrants,
+	)
+	if err != nil {
+		log.Error("failed to initialize download pacing subpools", "error", err)
+		return 1
+	}
+	defer downloadSubpools.Close()
 	pacingSnapshot := func() observability.DownloadPacingMetricsSnapshot {
-		snapshot, enabled := downloadBudget.Snapshot()
+		snapshot := downloadSubpools.Snapshot()
 		return observability.DownloadPacingMetricsSnapshot{
-			Enabled: enabled, RateBytesPerSecond: snapshot.Policy.Rate, BurstBytes: snapshot.Policy.Burst,
+			Enabled: downloadSubpools.Enabled(), RateBytesPerSecond: snapshot.Policy.Rate, BurstBytes: snapshot.Policy.Burst,
 			Waiters: snapshot.Waiters, Outstanding: snapshot.Outstanding,
 			ReservedBytes: snapshot.ReservedBytes, ChargedBytes: snapshot.ChargedBytes,
 			Waits: snapshot.Waits, QueueRejected: snapshot.QueueRejected,
 			AvailableBytes: snapshot.AvailableBytes, PostAdmissionRefusals: metrics.DownloadPostAdmissionRefusalCount(),
+			Subpools: downloadSubpools.LiveSubpoolSnapshots(),
 		}
 	}
 	metrics.SetDownloadPacingSource(pacingSnapshot)
@@ -382,7 +392,16 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		return 1
 	}
 	defer uploadBudget.Close()
-	uploadSnapshot := uploadPacingSnapshot(uploadBudget, metrics)
+	uploadSubpools, err := downloadbudget.NewSubpoolManager(
+		downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk},
+		downloadbudget.MaxTieredWaiters, downloadbudget.MaxTieredGrants,
+	)
+	if err != nil {
+		log.Error("failed to initialize upload pacing subpools", "error", err)
+		return 1
+	}
+	defer uploadSubpools.Close()
+	uploadSnapshot := uploadPacingSnapshot(uploadSubpools, metrics)
 	metrics.SetUploadPacingSource(uploadSnapshot)
 	metrics.SetQuotaDecisionSource(quotaStore.decisionSnapshot)
 	metrics.SetQuotaCapacitySource(quotaStore.capacitySnapshot)
@@ -405,6 +424,8 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		AdmissionRuntime: admissionStore,
 		DownloadBudget:   downloadBudget,
 		UploadBudget:     uploadBudget,
+		DownloadSubpools: downloadSubpools,
+		UploadSubpools:   uploadSubpools,
 	}
 	if waf.Compiled {
 		f.wafVerification = &waf.VerificationStore{}
@@ -590,6 +611,8 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	srv.Inspection = rt.Inspection
 	srv.DownloadBudget = downloadBudget
 	srv.UploadBudget = uploadBudget
+	srv.DownloadSubpools = downloadSubpools
+	srv.UploadSubpools = uploadSubpools
 	// Overrides the src.Load()-backed default from BuildAdminDeps: certificate
 	// status must reflect the server's actually-installed certificate, not
 	// whatever bytes currently sit on disk — a rejected candidate, or an

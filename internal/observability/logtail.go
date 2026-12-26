@@ -27,22 +27,27 @@ const logTailCap = 512
 // kept because the log tail is the operator's access log — they need it to
 // diagnose — and the admin surface is loopback- and token-gated.
 type LogEntry struct {
-	Time           time.Time `json:"time"`
-	CompletedAt    time.Time `json:"-"`
-	Method         string    `json:"method"`
-	Host           string    `json:"host"`
-	Path           string    `json:"path"`
-	Status         int       `json:"status"`
-	Bytes          int64     `json:"bytes"`
-	DurationMs     float64   `json:"duration_ms"`
-	ClientIP       string    `json:"client_ip,omitempty"`
-	PeerIP         string    `json:"peer_ip,omitempty"`
-	RequestID      string    `json:"request_id,omitempty"`
-	TraceID        string    `json:"trace_id,omitempty"`
-	UpstreamReason string    `json:"upstream_reason,omitempty"`
-	PacingReason   string    `json:"pacing_reason,omitempty"`
-	UserAgent      string    `json:"user_agent,omitempty"` // coarse family only
-	Proto          string    `json:"proto,omitempty"`
+	Time            time.Time `json:"time"`
+	CompletedAt     time.Time `json:"-"`
+	Method          string    `json:"method"`
+	Host            string    `json:"host"`
+	Path            string    `json:"path"`
+	Status          int       `json:"status"`
+	Bytes           int64     `json:"bytes"`
+	DurationMs      float64   `json:"duration_ms"`
+	ClientIP        string    `json:"client_ip,omitempty"`
+	PeerIP          string    `json:"peer_ip,omitempty"`
+	RequestID       string    `json:"request_id,omitempty"`
+	TraceID         string    `json:"trace_id,omitempty"`
+	UpstreamReason  string    `json:"upstream_reason,omitempty"`
+	PacingReason    string    `json:"pacing_reason,omitempty"`
+	PacingDirection string    `json:"pacing_direction,omitempty"`
+	PacingTier      string    `json:"pacing_tier,omitempty"`
+	PacingPool      string    `json:"pacing_pool,omitempty"`
+	TrafficControl  string    `json:"traffic_control,omitempty"`
+	TrafficReason   string    `json:"traffic_reason,omitempty"`
+	UserAgent       string    `json:"user_agent,omitempty"` // coarse family only
+	Proto           string    `json:"proto,omitempty"`
 	// Generation is the serving handler generation that dispatched the request.
 	Generation uint64 `json:"generation,omitempty"`
 	// Attempts are the first middleware.MaxRecordedAttempts upstream attempts in
@@ -126,9 +131,22 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 	if pacingReason != "" && !middleware.ValidPacingReason(pacingReason) {
 		pacingReason = "unrecognized"
 	}
+	attribution, attributionOK := middleware.PacingAttribution{
+		Direction: rec.PacingDirection,
+		Tier:      rec.PacingTier,
+		Pool:      rec.PacingPool,
+	}, rec.PacingDirection != "" || rec.PacingTier != "" || rec.PacingPool != ""
+	if attributionOK && !validPacingAttribution(attribution) {
+		attribution = middleware.PacingAttribution{}
+		attributionOK = false
+	}
 	// Draining generations keep their secrets in the installed union, so the
 	// state current at completion covers the generation that served the request.
 	secrets := redact.Global()
+	if attributionOK && attribution.Pool != "" && secrets.Overlaps(attribution.Pool) {
+		attribution = middleware.PacingAttribution{}
+		attributionOK = false
+	}
 	listener := rec.ServingListener
 	if len(listener) > 261 || secrets.Overlaps(listener) {
 		listener = ""
@@ -178,6 +196,11 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 		TraceID:              rec.TraceID,
 		UpstreamReason:       reason,
 		PacingReason:         pacingReason,
+		PacingDirection:      pacingDirection(attribution, attributionOK),
+		PacingTier:           pacingTier(attribution, attributionOK),
+		PacingPool:           pacingPool(attribution, attributionOK),
+		TrafficControl:       trafficControl(rec.Traffic),
+		TrafficReason:        trafficReason(rec.Traffic),
 		UserAgent:            userAgentFamily(rec.UserAgent),
 		Proto:                rec.Proto,
 		Generation:           rec.Generation,
@@ -197,6 +220,45 @@ func (t *LogTail) Log(rec middleware.AccessRecord) {
 		CacheExchange:        rec.Upstream.CacheExchange,
 		WAFEventID:           wafEventID,
 	})
+}
+
+func validPacingAttribution(a middleware.PacingAttribution) bool {
+	if (a.Direction != "download" && a.Direction != "upload") ||
+		(a.Tier != "parent" && a.Tier != "child") {
+		return false
+	}
+	return a.Pool == "" || middleware.ValidPacingPoolName(a.Pool)
+}
+
+func pacingDirection(a middleware.PacingAttribution, ok bool) string {
+	if ok {
+		return a.Direction
+	}
+	return ""
+}
+
+func pacingTier(a middleware.PacingAttribution, ok bool) string {
+	if ok {
+		return a.Tier
+	}
+	return ""
+}
+
+func pacingPool(a middleware.PacingAttribution, ok bool) string {
+	if !ok || a.Pool == "" {
+		return ""
+	}
+	return a.Pool
+}
+
+func trafficControl(decision middleware.TrafficDecision) string {
+	control, _ := middleware.TrafficDecisionLabels(decision)
+	return control
+}
+
+func trafficReason(decision middleware.TrafficDecision) string {
+	_, reason := middleware.TrafficDecisionLabels(decision)
+	return reason
 }
 
 func sanitizedClientPath(p string) string {

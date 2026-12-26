@@ -421,6 +421,12 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 		case ev.Traffic != nil:
 			t := ev.Traffic
 			fmt.Fprintf(w, "Observed %s: %s (%s) at %s; client status %d\n", t.Control, t.Decision, t.Category, t.Phase, ev.Status)
+			if t.Tier != "" {
+				fmt.Fprintf(w, "  Budget tier: %s\n", t.Tier)
+			}
+			if t.Pool != "" {
+				fmt.Fprintf(w, "  Pacing pool: %s\n", t.Pool)
+			}
 			if t.RoutePolicyBound {
 				fmt.Fprintln(w, "  Current route rate policy matched the recorded local decision.")
 			}

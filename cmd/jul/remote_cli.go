@@ -74,6 +74,8 @@ func dispatchRemoteSubcommand(args []string) (handled bool, code int) {
 		return true, cmdRemotePlan(args[1:])
 	case "diff":
 		return true, cmdRemoteDiff(args[1:])
+	case "patch":
+		return true, cmdRemotePatch(args[1:])
 	case "apply":
 		return true, cmdRemoteApply(args[1:])
 	case "stage":
@@ -210,6 +212,107 @@ func cmdRemotePlan(args []string) int {
 		return renderRemoteError(common.json, "plan", err, r.RequestID)
 	}
 	return renderRawSuccess(common, "plan", r, "candidate assessed by remote server")
+}
+
+type remotePatchFlags struct {
+	opsFile      string
+	base         string
+	mode         string
+	idem         string
+	apply        bool
+	cacheCutover string
+	pollTimeout  time.Duration
+}
+
+func newRemotePatchFlagSet() (*flag.FlagSet, *remoteCommon, *remotePatchFlags) {
+	fs := flag.NewFlagSet("patch", flag.ContinueOnError)
+	commonPtr := &remoteCommon{}
+	opts := &remotePatchFlags{}
+	fs.StringVar(&opts.opsFile, "ops", "", "JSON array of sparse patch operations; - reads stdin")
+	fs.StringVar(&opts.base, "base-version", "", "reviewed canonical base version (required)")
+	fs.BoolVar(&opts.apply, "apply", false, "apply the reviewed patch batch instead of previewing")
+	fs.StringVar(&opts.mode, "mode", "hot", "apply mode: hot or stage_restart")
+	fs.StringVar(&opts.idem, "idempotency-key", "", "stable 8-128 byte [A-Za-z0-9_-] automation key")
+	fs.StringVar(&opts.cacheCutover, "cache-cutover", "", "one-change cache behavior: retain or invalidate (hot apply only)")
+	fs.DurationVar(&opts.pollTimeout, "poll-timeout", adminclient.DefaultPollTimeout, "maximum local wait for a terminal transaction")
+	commonPtr.bind(fs)
+	return fs, commonPtr, opts
+}
+
+func cmdRemotePatch(args []string) int {
+	fs, commonPtr, opts := newRemotePatchFlagSet()
+	client, code, ok := parseRemote(fs, args, commonPtr)
+	if !ok {
+		return code
+	}
+	common := *commonPtr
+	if strings.TrimSpace(opts.base) == "" {
+		return renderUsageError(common.json, "patch", "--base-version is required")
+	}
+	if opts.pollTimeout <= 0 {
+		return renderUsageError(common.json, "patch", "--poll-timeout must be positive")
+	}
+	if !opts.apply && (opts.mode != "hot" || opts.idem != "" || opts.cacheCutover != "") {
+		return renderUsageError(common.json, "patch", "--mode, --idempotency-key and --cache-cutover require --apply")
+	}
+	if opts.apply && opts.mode != "hot" && opts.mode != "stage_restart" {
+		return renderUsageError(common.json, "patch", "--mode must be hot or stage_restart")
+	}
+	raw, err := readPatchOperations(opts.opsFile)
+	if err != nil {
+		return renderUsageError(common.json, "patch", err.Error())
+	}
+	var ops []json.RawMessage
+	if err := json.Unmarshal(raw, &ops); err != nil || len(ops) == 0 {
+		return renderUsageError(common.json, "patch", "--ops must contain a non-empty JSON array of operations")
+	}
+	for i, op := range ops {
+		if len(bytes.TrimSpace(op)) == 0 || bytes.TrimSpace(op)[0] != '{' {
+			return renderUsageError(common.json, "patch", fmt.Sprintf("--ops item %d must be a JSON object", i))
+		}
+	}
+	req := adminclient.ConfigPatchRequest{
+		BaseVersion: opts.base, Ops: ops, CacheCutover: opts.cacheCutover,
+	}
+	ctx, cancel := remoteContext()
+	defer cancel()
+	if !opts.apply {
+		preview, err := client.PreviewPatch(ctx, req)
+		if err != nil {
+			return renderRemoteError(common.json, "patch", err, preview.RequestID)
+		}
+		return renderRawSuccess(common, "patch", preview, "sparse patch preview")
+	}
+	prepared, err := client.PreparePatch(req, opts.mode, opts.idem)
+	if err != nil {
+		return renderUsageError(common.json, "patch", err.Error())
+	}
+	return executeMutationWithContext(ctx, client, common, "patch", prepared, opts.pollTimeout)
+}
+
+func readPatchOperations(filename string) ([]byte, error) {
+	if filename == "" {
+		return nil, errors.New("--ops is required (use - for stdin)")
+	}
+	var reader io.Reader
+	if filename == "-" {
+		reader = os.Stdin
+	} else {
+		file, err := os.Open(filename)
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		reader = file
+	}
+	raw, err := io.ReadAll(io.LimitReader(reader, (1<<16)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > 1<<16 {
+		return nil, errors.New("patch operation input exceeds 65536 bytes")
+	}
+	return raw, nil
 }
 
 type remoteDiffFlags struct {

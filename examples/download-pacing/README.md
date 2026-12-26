@@ -12,6 +12,102 @@ Pacing is disabled by default; enabling requires an integer rate of 1 through
 1,073,741,824 bytes/s and burst of 65,536 through 16,777,216 bytes. Disabled
 configurations may retain these values.
 
+For a named-pool configuration with Media reserved at 60 MB/s and Exports at
+40 MB/s under a 100 MB/s parent, validate
+[`named-pools.toml`](named-pools.toml) with:
+
+```sh
+go run ./cmd/jul check -config examples/download-pacing/named-pools.toml
+```
+
+In three terminals, start independent, loopback-only origins:
+
+```sh
+python3 examples/download-pacing/pool_origin.py 18081    # Exports
+python3 examples/download-pacing/pool_origin.py 18082    # Media
+python3 examples/download-pacing/pool_origin.py 18083    # Direct-global
+```
+
+Run Jul with `jul serve -config examples/download-pacing/named-pools.toml`.
+If this is a fresh lab with no effective-version key, run
+`jul version-key init` first. To keep the lab isolated from an existing Jul
+installation, set `JUL_EFFECTIVE_VERSION_KEY_FILE` to a key path in a private
+lab directory before both commands.
+The names are bound to `/exports/` and `/media/`; `/direct/` goes through the
+parent only, and `/interactive` returns an unpaced `204`. Check the response
+hashes and overlapping transfers with:
+
+```sh
+curl -fsS http://127.0.0.1:18081/expected | sha256sum
+curl -fsS http://127.0.0.1:18080/exports/body | sha256sum &
+curl -fsS http://127.0.0.1:18080/media/body | sha256sum &
+curl -fsS http://127.0.0.1:18080/direct/body | sha256sum &
+curl -fsS -o /dev/null -w 'interactive: %{http_code}\n' http://127.0.0.1:18080/interactive
+wait
+```
+
+The four hashes should match. For a hard-cap control, set
+`lend_unused_capacity = false` and keep both bindings. For the flat control,
+also remove both `download_pacing_subpool` bindings and child tables; keep
+the same parent and routing. Revalidate each config with `jul check` before
+restarting. These examples are loopback smoke tests, not a saturated-link
+or reclaim latency measurement.
+
+The automated HTTP/1.1, HTTP/2 and HTTP/3 fixture verifies exact per-tier
+settlement, response hashes and fixed-length and streaming upload integrity.
+It uses a 4,000,000 B/s parent and two 3,000,000 B/s child maxima with 2,400,000
+and 1,600,000 B/s reservations, a 65,536-byte burst at each tier, and three
+384 KiB transfers per named pool, plus a direct-global GET and unpaced
+control. Run it and the separate first-grant timing fixture with:
+
+```sh
+go test -tags http3 ./internal/app -run '^TestPacingSubpoolsHTTP123$' -count=1 -v
+go test -race ./internal/downloadbudget -run '^TestSubpoolReclaimsFullReservationUnderSustainedDemand$' -count=3
+go test ./internal/downloadbudget -run '^$' -bench '^BenchmarkSubpoolReclaimFirstGrant$' -benchtime=100x -count=1
+go test -tags http3 ./internal/app -run '^TestPacingSubpoolReclaimWhileBorrowerBlockedHTTP123$' -count=3 -v
+```
+
+The timing fixture uses the example's 100 MB/s parent, 60/40 MB/s
+reservations and 65,536-byte grants. It compares 100 first-grant observations
+with and without an outstanding Exports authorization. The p99 threshold
+is 100 ms for this scheduler-only fixture. It does not measure sustained
+reserved-rate recovery, transport-blocked I/O, or interactive latency.
+The fake-clock recovery test feeds one 20,000-byte quantum every 200 us for
+100 ms. Both owners and a direct-global contender stay ready; it compares
+runs with and without an outstanding Exports grant. It requires zero new
+direct-global grants, a first Media grant within two quanta, and 6,000,000
+Media bytes within one initial grant plus two quanta. Parent and child
+settlement must conserve bytes exactly. The separate HTTP/1-3 fixture holds
+Exports at a body I/O barrier while Media and direct-global finish and a
+separate unpaced API continues serving. Each route uses its own origin and
+single-slot upstream with no pending queue. It checks a 250 ms ceiling for
+each concurrent API probe, not a production tail-latency target. HTTP/2 and
+HTTP/3 share a connection across the exchanges. Run this workload with
+headroom for the configured 100 MB/s parent; it does not measure sustained
+reserved-rate recovery on the wire. The pacing maintainer should replay these
+fixtures when changing the scheduler, settlement boundary, or transports.
+
+For a constrained-link control, use the same four upstreams on a private
+64 Mbit/s loopback link. `TestPacingSubpoolNoisyNeighborWithHeadroomHTTP123`
+uses a 2,500,000 B/s parent and 65,536-byte bursts, so both proxy hops
+fit below the link capacity. It compares 1,500,000/1,000,000 B/s hard caps
+against those same reservations with lending and child maxima of 2,500,000
+B/s. It verifies body integrity, exact accounting, progress for both ready
+bulk routes, and the same per-probe API ceiling in both directions.
+
+```sh
+lab=$(mktemp -d)
+CGO_ENABLED=0 go test -c -tags http3 -o "$lab/app.test" ./internal/app
+unshare -Urn -- sh -ec '
+  ip link set lo up
+  tc qdisc add dev lo root tbf rate 64mbit burst 128kb latency 50ms
+  TMPDIR=/ chroot "$1" /app.test -test.run "^TestPacingSubpool(sHTTP123|NoisyNeighborWithHeadroomHTTP123)$" -test.count=3 -test.v
+  tc -s qdisc show dev lo
+' sh "$lab"
+rm -f "$lab/app.test"
+rmdir "$lab"
+```
+
 The candidate selects GET responses from static and non-gRPC proxy routes.
 Locations can also opt their POST responses into the same budget with
 `download_pacing_post = true`; unconfigured POST and other methods are

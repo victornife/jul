@@ -18,7 +18,12 @@ import {
   type ConfigPatch,
   type DiagnoseQuestion,
 } from "@/api/client.ts";
-import type { Diagnosis, DiagnosisEvidence, NativeStreamScope, WAFEvaluationContext } from "@/api/diagnosis.ts";
+import type {
+  Diagnosis,
+  DiagnosisEvidence,
+  NativeStreamScope,
+  WAFEvaluationContext,
+} from "@/api/diagnosis.ts";
 import { WAFVerificationFields, WAFVerificationFinding } from "./WAFVerification.tsx";
 import { emptyWAFVerification, wafVerificationInput } from "./wafVerificationForm.ts";
 import type {
@@ -88,6 +93,8 @@ function EvidenceLine({
     return (
       <li>
         {t.control}: {t.decision} ({t.category}) at {t.phase}; client status {ev.status ?? "-"}
+        {t.tier ? `; budget tier ${t.tier}` : ""}
+        {t.pool ? `; pacing pool ${t.pool}` : ""}
         {t.route_policy_bound
           ? "; current route rate policy matched the recorded local decision"
           : ""}
@@ -260,7 +267,11 @@ function EvidenceLine({
   );
 }
 
-function Finding({ d, selectListener, onStreamSelect }: {
+function Finding({
+  d,
+  selectListener,
+  onStreamSelect,
+}: {
   readonly d: Diagnosis;
   readonly selectListener: (listen: string) => void;
   readonly onStreamSelect?: (scope: NativeStreamScope) => void;
@@ -321,11 +332,23 @@ function Finding({ d, selectListener, onStreamSelect }: {
             <li key={`${c.api}:${c.cli ?? ""}`}>
               {c.cli ? <code>{c.cli}</code> : null} <code>{c.api}</code> [{c.permission}]:{" "}
               {c.purpose}
-              {d.scope.question === "auth" && c.api === "GET /api/security" && has("status:read") ? (
-                <> <Link className="underline" to="/security">Open Security</Link></>
+              {d.scope.question === "auth" &&
+              c.api === "GET /api/security" &&
+              has("status:read") ? (
+                <>
+                  {" "}
+                  <Link className="underline" to="/security">
+                    Open Security
+                  </Link>
+                </>
               ) : null}
               {c.api === "GET /api/runtime/overview" && has("status:read") ? (
-                <> <Link className="underline" to="/">Open Overview</Link></>
+                <>
+                  {" "}
+                  <Link className="underline" to="/">
+                    Open Overview
+                  </Link>
+                </>
               ) : null}
             </li>
           ))}
@@ -362,16 +385,21 @@ function Finding({ d, selectListener, onStreamSelect }: {
             {String(clientAuth.has_protected_locations)}.
           </p>
           {clientAuth.route_requires_client_cert !== undefined ? (
-            <p>Route {d.scope.route_id} requires a client certificate: {String(clientAuth.route_requires_client_cert)}.</p>
+            <p>
+              Route {d.scope.route_id} requires a client certificate:{" "}
+              {String(clientAuth.route_requires_client_cert)}.
+            </p>
           ) : null}
           <p>
-            Local evidence: {clientAuth.state}.{clientAuth.truncated ? " History was truncated." : ""}
+            Local evidence: {clientAuth.state}.
+            {clientAuth.truncated ? " History was truncated." : ""}
           </p>
           {clientAuth.observations?.length ? (
             <ol className="list-decimal space-y-1 pl-5">
               {clientAuth.observations.map((event, index) => (
                 <li key={`${event.time}-${String(index)}`}>
-                  {event.time}: {event.stage} on {event.transport} {event.protocol} — {event.outcome}
+                  {event.time}: {event.stage} on {event.transport} {event.protocol} —{" "}
+                  {event.outcome}
                 </li>
               ))}
             </ol>
@@ -384,15 +412,19 @@ function Finding({ d, selectListener, onStreamSelect }: {
           <p>
             {d.scope.route_id ?? d.scope.pool}: {backendTLS.source} on {backendTLS.transport},{" "}
             {backendTLS.policy_source} policy, trust mode {backendTLS.ca_mode}, minimum TLS{" "}
-            {backendTLS.min_version}. Verification disabled: {String(backendTLS.verification_disabled)}.
+            {backendTLS.min_version}. Verification disabled:{" "}
+            {String(backendTLS.verification_disabled)}.
           </p>
           {backendTLS.server_name ? <p>Expected server name: {backendTLS.server_name}.</p> : null}
           <p>
-            Peer identity requirements: {backendTLS.peer_identity_count}. Client credential installed:{" "}
-            {String(backendTLS.client_installed)}.
+            Peer identity requirements: {backendTLS.peer_identity_count}. Client credential
+            installed: {String(backendTLS.client_installed)}.
           </p>
           {backendTLS.client_not_after ? (
-            <p>Client credential validity: {backendTLS.client_not_before} to {backendTLS.client_not_after}.</p>
+            <p>
+              Client credential validity: {backendTLS.client_not_before} to{" "}
+              {backendTLS.client_not_after}.
+            </p>
           ) : null}
           <p>
             Recent backend evidence: {backendTLS.state}.
@@ -411,7 +443,11 @@ function Finding({ d, selectListener, onStreamSelect }: {
       ) : null}
       {d.reload ? (
         <section aria-label="Exact apply receipt" className="space-y-2">
-          <h3 className="font-medium">{d.reload.failed_phase === "preflight" ? "Managed preflight rejection" : "Exact managed-apply receipt"}</h3>
+          <h3 className="font-medium">
+            {d.reload.failed_phase === "preflight"
+              ? "Managed preflight rejection"
+              : "Exact managed-apply receipt"}
+          </h3>
           <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
             <dt>{d.reload.failed_phase === "preflight" ? "Diagnosis reference" : "Apply ID"}</dt>
             <dd>
@@ -530,7 +566,12 @@ function Finding({ d, selectListener, onStreamSelect }: {
           </dl>
         </section>
       ) : null}
-      {d.long_lived ? <LongLivedFinding d={d.long_lived} {...(onStreamSelect ? { onSelect: onStreamSelect } : {})} /> : null}
+      {d.long_lived ? (
+        <LongLivedFinding
+          d={d.long_lived}
+          {...(onStreamSelect ? { onSelect: onStreamSelect } : {})}
+        />
+      ) : null}
       {requestQuestion || d.scope.question === "grpc" ? (
         <section aria-label="Simulated route">
           <h3 className="font-medium">Simulated route (serving configuration)</h3>
@@ -568,7 +609,9 @@ function Finding({ d, selectListener, onStreamSelect }: {
       {decisions.length > 0 ? (
         <section aria-label="Cache decisions">
           <h3 className="font-medium">
-            {d.lifecycle ? "Cache decisions for this exchange" : "Cache decisions (sampled for this path, newest first)"}
+            {d.lifecycle
+              ? "Cache decisions for this exchange"
+              : "Cache decisions (sampled for this path, newest first)"}
           </h3>
           <ul className="list-disc pl-5">
             {decisions.map((ev, i) => (
@@ -621,31 +664,56 @@ function DiscoveryFinding({ finding }: { readonly finding: Diagnosis }) {
   if (!d) return null;
   return (
     <section aria-label="Pool discovery evidence" className="space-y-2">
-      <p>Pool <code>{finding.scope.pool}</code> ({finding.scope.pool_scheme}); provider{" "}
-        <code>{d.provider ?? "unavailable"}</code>; activation {d.activation_id}.</p>
-      <p>Source <code>{d.source}</code>; sampled {d.sampled_at}. Consul:{" "}
+      <p>
+        Pool <code>{finding.scope.pool}</code> ({finding.scope.pool_scheme}); provider{" "}
+        <code>{d.provider ?? "unavailable"}</code>; activation {d.activation_id}.
+      </p>
+      <p>
+        Source <code>{d.source}</code>; sampled {d.sampled_at}. Consul:{" "}
         {d.consul_compiled ? "compiled" : "not compiled"}; Kubernetes:{" "}
-        {d.kubernetes_compiled ? "compiled" : "not compiled"}.</p>
+        {d.kubernetes_compiled ? "compiled" : "not compiled"}.
+      </p>
       {d.worker === undefined ? null : (
-        <p>Worker {d.worker}; last result: <code>{d.latest_outcome ?? "pending"}</code>{" "}
+        <p>
+          Worker {d.worker}; last result: <code>{d.latest_outcome ?? "pending"}</code>{" "}
           {d.latest_finished_at}; refresh {d.refreshing ? "in flight" : "not in flight"}.
-          {d.egress_generation === undefined ? null : ` Egress generation ${String(d.egress_generation)}.`}</p>
+          {d.egress_generation === undefined
+            ? null
+            : ` Egress generation ${String(d.egress_generation)}.`}
+        </p>
       )}
-      {d.accepted_at ? <p>Last accepted: {d.accepted_at} ({d.accepted_age_ms} ms ago);{" "}
-        membership {d.accepted_membership_changed ? "changed" : "unchanged"}.</p> : null}
+      {d.accepted_at ? (
+        <p>
+          Last accepted: {d.accepted_at} ({d.accepted_age_ms} ms ago); membership{" "}
+          {d.accepted_membership_changed ? "changed" : "unchanged"}.
+        </p>
+      ) : null}
       {d.recovered_at ? <p>Recovered at {d.recovered_at}.</p> : null}
       {d.membership ? (
         <>
-          <p>Members: {d.membership.total} ({d.membership.source});{" "}
+          <p>
+            Members: {d.membership.total} ({d.membership.source});{" "}
             {d.membership.retained ? "retained" : "not retained"};{" "}
-            {d.membership.eligible === undefined ? "full eligibility unavailable (sample truncated)" :
-              d.membership.ordinary_eligible === undefined || d.membership.probe_eligible === undefined ? `${String(d.membership.eligible)} eligible` :
-              `${String(d.membership.ordinary_eligible)} ordinary eligible; ${String(d.membership.probe_eligible)} recovery probe eligible`}.</p>
+            {d.membership.eligible === undefined
+              ? "full eligibility unavailable (sample truncated)"
+              : d.membership.ordinary_eligible === undefined ||
+                  d.membership.probe_eligible === undefined
+                ? `${String(d.membership.eligible)} eligible`
+                : `${String(d.membership.ordinary_eligible)} ordinary eligible; ${String(d.membership.probe_eligible)} recovery probe eligible`}
+            .
+          </p>
           <ol className="list-decimal pl-5">
             {d.membership.samples.map((m, i) => (
-              <li key={i}>Active health {m.active}; circuit {m.circuit};{" "}
+              <li key={i}>
+                Active health {m.active}; circuit {m.circuit};{" "}
                 {m.at_capacity ? "at capacity" : "capacity available"};{" "}
-                {m.eligible && m.circuit === "circuit_half_open" ? "eligible for a recovery probe" : m.eligible ? "eligible" : "not eligible"}.</li>
+                {m.eligible && m.circuit === "circuit_half_open"
+                  ? "eligible for a recovery probe"
+                  : m.eligible
+                    ? "eligible"
+                    : "not eligible"}
+                .
+              </li>
             ))}
           </ol>
         </>
@@ -654,25 +722,43 @@ function DiscoveryFinding({ finding }: { readonly finding: Diagnosis }) {
   );
 }
 
-function AuthFinding({ route, d }: { readonly route: string; readonly d: NonNullable<Diagnosis["auth"]> }) {
+function AuthFinding({
+  route,
+  d,
+}: {
+  readonly route: string;
+  readonly d: NonNullable<Diagnosis["auth"]>;
+}) {
   return (
     <section aria-label="Route authentication evidence" className="space-y-2">
       <p>
-        Route <code>{route}</code>{d.listener ? <> on <code>{d.listener}</code></> : null}; owner{" "}
-        <code>{d.owner}</code>; activation {d.activation_id}: {d.state}.
+        Route <code>{route}</code>
+        {d.listener ? (
+          <>
+            {" "}
+            on <code>{d.listener}</code>
+          </>
+        ) : null}
+        ; owner <code>{d.owner}</code>; activation {d.activation_id}: {d.state}.
       </p>
       <p>
         Window {d.window_start} to {d.window_end} (up to {d.retention_seconds}s retained).
       </p>
       {d.egress_policy ? (
-        <p>Egress policy: {d.egress_policy}{d.egress_generation ? ` (generation ${String(d.egress_generation)})` : ""}</p>
+        <p>
+          Egress policy: {d.egress_policy}
+          {d.egress_generation ? ` (generation ${String(d.egress_generation)})` : ""}
+        </p>
       ) : null}
       {d.checks.map((check) => (
         <div key={check.stage} aria-label={check.stage}>
-          <strong>{check.stage}</strong>: {check.state === "not_observed" ? "not observed" : check.state}
+          <strong>{check.stage}</strong>:{" "}
+          {check.state === "not_observed" ? "not observed" : check.state}
           <ul className="list-disc pl-5">
             {check.outcomes.map((outcome) => (
-              <li key={outcome.reason}><code>{outcome.reason}</code>: {outcome.count}</li>
+              <li key={outcome.reason}>
+                <code>{outcome.reason}</code>: {outcome.count}
+              </li>
             ))}
           </ul>
         </div>
@@ -686,13 +772,23 @@ function ChangeFinding({ d }: { readonly d: NonNullable<Diagnosis["change"]> }) 
   const navigate = useNavigate();
   return (
     <section aria-label="Change investigation evidence" className="space-y-2">
-      <p>{d.state.replaceAll("_", " ")} · {d.config_authority} authority · activation {d.activation_id}</p>
-      {([["Original operation", d.original], ["Recovery operation", d.recovery]] as const).map(
-        ([label, receipt]) => receipt ? (
+      <p>
+        {d.state.replaceAll("_", " ")} · {d.config_authority} authority · activation{" "}
+        {d.activation_id}
+      </p>
+      {(
+        [
+          ["Original operation", d.original],
+          ["Recovery operation", d.recovery],
+        ] as const
+      ).map(([label, receipt]) =>
+        receipt ? (
           <p key={label}>
             {label}: <code>{receipt.apply_id}</code> · {receipt.outcome ?? receipt.state} ·{" "}
             {receipt.serving_relation}
-            {receipt.publication_activation ? ` · activation ${String(receipt.publication_activation)}` : ""}
+            {receipt.publication_activation
+              ? ` · activation ${String(receipt.publication_activation)}`
+              : ""}
           </p>
         ) : null,
       )}
@@ -706,18 +802,29 @@ function ChangeFinding({ d }: { readonly d: NonNullable<Diagnosis["change"]> }) 
         <p>
           History snapshot <code>{d.history.snapshot_id}</code>{" "}
           {has("history:read") ? (
-            <button type="button" onClick={() => void navigate("/history")}>Open Configuration History</button>
+            <button type="button" onClick={() => void navigate("/history")}>
+              Open Configuration History
+            </button>
           ) : null}
         </p>
       ) : null}
       {d.route ? <TriageFinding d={d.route} /> : null}
       {d.control ? <TriageFinding d={d.control} /> : null}
-      {([["Prior", d.prior_check], ["Current", d.route_check], ["Control", d.control_check]] as const).map(([label, check]) => check ? (
-        <p key={label}>
-          {label} {check.route_id}: HTTP {check.status} at {check.completed_at ?? check.time} (generation {check.generation}, request {check.request_id})
-          {check.response_source ? ` — ${check.response_source} response` : ""}
-        </p>
-      ) : null)}
+      {(
+        [
+          ["Prior", d.prior_check],
+          ["Current", d.route_check],
+          ["Control", d.control_check],
+        ] as const
+      ).map(([label, check]) =>
+        check ? (
+          <p key={label}>
+            {label} {check.route_id}: HTTP {check.status} at {check.completed_at ?? check.time}{" "}
+            (generation {check.generation}, request {check.request_id})
+            {check.response_source ? ` — ${check.response_source} response` : ""}
+          </p>
+        ) : null,
+      )}
     </section>
   );
 }
@@ -726,21 +833,34 @@ function LifecycleFinding({ d }: { readonly d: NonNullable<Diagnosis["lifecycle"
   const label = (value: string) => value.replaceAll("_", " ");
   return (
     <section aria-label="Exact request lifecycle" className="space-y-2">
-      <p>Resolved route: <code>{d.route_id ?? "not observed"}</code></p>
+      <p>
+        Resolved route: <code>{d.route_id ?? "not observed"}</code>
+      </p>
       <p>Last observed stage: {label(d.last_observed_stage)}</p>
-      <p>WAF: {label(d.waf_state)} · Cache: {label(d.cache_state)} · Upstream dispatch: {label(d.dispatch_state)}</p>
+      <p>
+        WAF: {label(d.waf_state)} · Cache: {label(d.cache_state)} · Upstream dispatch:{" "}
+        {label(d.dispatch_state)}
+      </p>
       {d.attempts?.length ? (
         <ol className="list-decimal pl-5" aria-label="Observed upstream attempts">
           {d.attempts.map((a) => (
             <li key={a.n}>
-              <code>{a.backend}</code>: {label(a.outcome)}{a.status ? ` (${String(a.status)})` : ""}
+              <code>{a.backend}</code>: {label(a.outcome)}
+              {a.status ? ` (${String(a.status)})` : ""}
               {a.tls_failure ? `; ${label(a.tls_failure)}` : ""}
             </li>
           ))}
         </ol>
       ) : null}
-      {d.responder ? <p>Recorded responder: <code>{d.responder}</code></p> : null}
-      <p>Terminal evidence: {label(d.terminal_state)}{d.status ? ` (${String(d.status)})` : ""}</p>
+      {d.responder ? (
+        <p>
+          Recorded responder: <code>{d.responder}</code>
+        </p>
+      ) : null}
+      <p>
+        Terminal evidence: {label(d.terminal_state)}
+        {d.status ? ` (${String(d.status)})` : ""}
+      </p>
     </section>
   );
 }
@@ -763,23 +883,36 @@ function CacheToolShortcut({ finding }: { readonly finding: Diagnosis }) {
     setLoading(true);
     const { question, host, path, method, scheme, listen, request_id } = finding.scope;
     try {
-      const current = await diagnoseRequest({
-        host, path, method, sent_under: finding.target,
-        ...(question ? { question } : {}),
-        ...(scheme ? { scheme } : {}),
-        ...(listen ? { listen } : {}),
-        ...(request_id ? { request_id } : {}),
-      }, controller.signal);
+      const current = await diagnoseRequest(
+        {
+          host,
+          path,
+          method,
+          sent_under: finding.target,
+          ...(question ? { question } : {}),
+          ...(scheme ? { scheme } : {}),
+          ...(listen ? { listen } : {}),
+          ...(request_id ? { request_id } : {}),
+        },
+        controller.signal,
+      );
       if (controller.signal.aborted) return;
       const verified = current.cache_tool_context;
-      if (current.freshness.state !== "current" || !verified ||
-          verified.host !== offered.host || verified.route_id !== offered.route_id) {
-        setError("The cache context is stale, no longer available, or no longer authorized. Diagnose again.");
+      if (
+        current.freshness.state !== "current" ||
+        !verified ||
+        verified.host !== offered.host ||
+        verified.route_id !== offered.route_id
+      ) {
+        setError(
+          "The cache context is stale, no longer available, or no longer authorized. Diagnose again.",
+        );
         return;
       }
       setContext(verified);
     } catch (e) {
-      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Unable to verify cache context.");
+      if (!controller.signal.aborted)
+        setError(e instanceof Error ? e.message : "Unable to verify cache context.");
     } finally {
       pending.current = null;
       if (!controller.signal.aborted) setLoading(false);
@@ -793,13 +926,19 @@ function CacheToolShortcut({ finding }: { readonly finding: Diagnosis }) {
         <Suspense fallback={null}>
           <CacheInvalidationPanel
             cacheEnabled
-            tagIngestionEnabled={context.tag_ingestion_enabled === undefined ? null : context.tag_ingestion_enabled}
+            tagIngestionEnabled={
+              context.tag_ingestion_enabled === undefined ? null : context.tag_ingestion_enabled
+            }
             displayContext={{ host: context.host, route_id: context.route_id }}
           />
         </Suspense>
       ) : (
-        <button type="button" onClick={() => void openTool()} disabled={loading}
-          className="rounded border border-jul-border px-3 py-1 text-sm">
+        <button
+          type="button"
+          onClick={() => void openTool()}
+          disabled={loading}
+          className="rounded border border-jul-border px-3 py-1 text-sm"
+        >
           Open Cache Invalidation
         </button>
       )}
@@ -821,7 +960,9 @@ function TriageFinding({ d }: { readonly d: NonNullable<Diagnosis["triage"]> }) 
       {d.fallback ? <p>Scope fallback: {d.fallback}</p> : null}
       {window ? (
         <>
-          <p>Sampled window: {window.start} to {window.end}</p>
+          <p>
+            Sampled window: {window.start} to {window.end}
+          </p>
           <p>
             {window.impact.requests} completed, {window.impact.affected} affected,{" "}
             {window.impact.http_5xx} HTTP 5xx
@@ -835,22 +976,31 @@ function TriageFinding({ d }: { readonly d: NonNullable<Diagnosis["triage"]> }) 
           {window.impact.failures.length ? (
             <ul aria-label="Classified failures">
               {window.impact.failures.map((failure) => (
-                <li key={failure.class}>{failure.class}: {failure.requests}</li>
+                <li key={failure.class}>
+                  {failure.class}: {failure.requests}
+                </li>
               ))}
             </ul>
           ) : null}
           {window.ranking_state ? <p>Ranking: {window.ranking_state}</p> : null}
-          {(window.ranked?.length || window.buckets?.length) ? (
+          {window.ranked?.length || window.buckets?.length ? (
             <ul aria-label="Ranked scopes and traffic buckets">
               {[...(window.ranked ?? []), ...(window.buckets ?? [])].map((row) => (
                 <li key={scopeText(row.scope)}>
                   {scopeText(row.scope)}: {row.impact.requests} completed, {row.impact.affected}{" "}
                   affected, {row.impact.http_5xx} HTTP 5xx
                   {row.impact.failures.map((failure) => (
-                    <span key={failure.class}> · {failure.class}: {failure.requests}</span>
+                    <span key={failure.class}>
+                      {" "}
+                      · {failure.class}: {failure.requests}
+                    </span>
                   ))}
                   {row.impact.last_classified_failure ? (
-                    <span> · Last classified failure at {row.impact.last_failure_at}: {row.impact.last_classified_failure}</span>
+                    <span>
+                      {" "}
+                      · Last classified failure at {row.impact.last_failure_at}:{" "}
+                      {row.impact.last_classified_failure}
+                    </span>
                   ) : null}
                 </li>
               ))}
@@ -860,10 +1010,10 @@ function TriageFinding({ d }: { readonly d: NonNullable<Diagnosis["triage"]> }) 
       ) : null}
       {pool ? (
         <p>
-          Current pool {pool.name} ({pool.scheme}) at {pool.captured_at} ({pool.owner}, {pool.state}):{" "}
-          {pool.eligible ?? "unknown"} eligible of {pool.members}; active {pool.active}{" "}
-          (limit {pool.max_active || "unlimited"}), pending {pool.pending}{" "}
-          ({pool.max_pending ? `limit ${String(pool.max_pending)}` : "no queue"}).
+          Current pool {pool.name} ({pool.scheme}) at {pool.captured_at} ({pool.owner}, {pool.state}
+          ): {pool.eligible ?? "unknown"} eligible of {pool.members}; active {pool.active} (limit{" "}
+          {pool.max_active || "unlimited"}), pending {pool.pending} (
+          {pool.max_pending ? `limit ${String(pool.max_pending)}` : "no queue"}).
         </p>
       ) : null}
     </section>
@@ -872,8 +1022,12 @@ function TriageFinding({ d }: { readonly d: NonNullable<Diagnosis["triage"]> }) 
 
 function selectiveRecipe(d: Diagnosis): ProposalRecipe | undefined {
   if (d.freshness.state !== "current") return undefined;
-  if (!d.scope.question && d.scope.request_id && !d.scope.intended_target &&
-    d.evidence.some((ev) => ev.plugin_outcome?.outcome === "guest_exit")) {
+  if (
+    !d.scope.question &&
+    d.scope.request_id &&
+    !d.scope.intended_target &&
+    d.evidence.some((ev) => ev.plugin_outcome?.outcome === "guest_exit")
+  ) {
     return "plugin_revision";
   }
   if (
@@ -955,7 +1109,13 @@ function SelectiveProposalForm({
       ? [h.backend]
       : [];
   });
-  function change(nextOwner: string, nextValue: string, nextRate: string, nextMember: string, nextRevision = revision) {
+  function change(
+    nextOwner: string,
+    nextValue: string,
+    nextRate: string,
+    nextMember: string,
+    nextRevision = revision,
+  ) {
     const ref = nextOwner.trim();
     if (!ref) {
       onIntent(undefined);
@@ -963,9 +1123,13 @@ function SelectiveProposalForm({
     }
     switch (recipe) {
       case "plugin_revision":
-        onIntent(nextRevision.history_id.trim() && nextRevision.filename.endsWith(".wasm") &&
-          /^(sha256:)?[0-9a-f]{64}$/.test(nextRevision.digest)
-          ? { owner_reference: ref, plugin_revision: nextRevision } : undefined);
+        onIntent(
+          nextRevision.history_id.trim() &&
+            nextRevision.filename.endsWith(".wasm") &&
+            /^(sha256:)?[0-9a-f]{64}$/.test(nextRevision.digest)
+            ? { owner_reference: ref, plugin_revision: nextRevision }
+            : undefined,
+        );
         break;
       case "route_target":
         onIntent(/^[a-zA-Z0-9_.-]{1,128}$/.test(pool) ? { owner_reference: ref, pool } : undefined);
@@ -1019,25 +1183,29 @@ function SelectiveProposalForm({
           change(next, value, rate, member);
         }}
       />
-      {recipe === "plugin_revision" ? ([
-        ["history_id", "Prior managed History snapshot ID", 64],
-        ["filename", "Staged WASM filename", 255],
-        ["digest", "Approved module SHA-256 digest", 71],
-      ] as const).map(([field, label, maxLength]) => (
-        <label key={field}>
-          {label}
-          <input
-            value={revision[field]}
-            maxLength={maxLength}
-            className="block rounded border border-jul-border bg-transparent px-2 py-1"
-            onChange={(e) => {
-              const next = { ...revision, [field]: e.target.value.trim() };
-              setRevision(next);
-              change(owner, value, rate, member, next);
-            }}
-          />
-        </label>
-      )) : null}
+      {recipe === "plugin_revision"
+        ? (
+            [
+              ["history_id", "Prior managed History snapshot ID", 64],
+              ["filename", "Staged WASM filename", 255],
+              ["digest", "Approved module SHA-256 digest", 71],
+            ] as const
+          ).map(([field, label, maxLength]) => (
+            <label key={field}>
+              {label}
+              <input
+                value={revision[field]}
+                maxLength={maxLength}
+                className="block rounded border border-jul-border bg-transparent px-2 py-1"
+                onChange={(e) => {
+                  const next = { ...revision, [field]: e.target.value.trim() };
+                  setRevision(next);
+                  change(owner, value, rate, member, next);
+                }}
+              />
+            </label>
+          ))
+        : null}
       {recipe === "http_health_path" || tls ? (
         <>
           <label htmlFor={`${id}-member`}>
@@ -1528,12 +1696,19 @@ function WAFEvaluationHandoff({
       {working ? <p role="status">Rechecking WAF evidence…</p> : null}
       {problem ? <p role="alert">{problem}</p> : null}
       {context ? (
-        <pre aria-label="WAF evaluation context" className="whitespace-pre-wrap">{JSON.stringify(context, null, 2)}</pre>
+        <pre aria-label="WAF evaluation context" className="whitespace-pre-wrap">
+          {JSON.stringify(context, null, 2)}
+        </pre>
       ) : null}
       {context?.before ? (
         <>
-          <p>Save this context and a protected copy of the original configuration, assets and native WAF manifest. Use the local evaluator to issue a signed candidate review.</p>
-          <button type="button" onClick={onVerify}>Continue to WAF verification</button>
+          <p>
+            Save this context and a protected copy of the original configuration, assets and native
+            WAF manifest. Use the local evaluator to issue a signed candidate review.
+          </p>
+          <button type="button" onClick={onVerify}>
+            Continue to WAF verification
+          </button>
         </>
       ) : null}
     </section>
@@ -1705,12 +1880,35 @@ export function DiagnosePanel() {
   const http3Question = question === "http3";
   const l4Question = question === "stream";
   const longLived = l4Question || question === "grpc_stream";
-  const selectsPool = poolQuestion || discoveryQuestion || (triageQuestion && triageScope === "pool");
-  const expectedTarget = reloadQuestion || diskQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || changeQuestion ||
-    authQuestion || admissionQuestion || pressureQuestion || discoveryQuestion || http3Question || longLived || wafVerifyQuestion;
+  const selectsPool =
+    poolQuestion || discoveryQuestion || (triageQuestion && triageScope === "pool");
+  const expectedTarget =
+    reloadQuestion ||
+    diskQuestion ||
+    tlsQuestion ||
+    backendTLSQuestion ||
+    triageQuestion ||
+    changeQuestion ||
+    authQuestion ||
+    admissionQuestion ||
+    pressureQuestion ||
+    discoveryQuestion ||
+    http3Question ||
+    longLived ||
+    wafVerifyQuestion;
   const needsRoute =
-    !reloadQuestion && !wafQuestion && !wafVerifyQuestion && !tlsQuestion && !backendTLSQuestion && !triageQuestion && !authQuestion &&
-    !admissionQuestion && !pressureQuestion && !discoveryQuestion && !http3Question && !longLived &&
+    !reloadQuestion &&
+    !wafQuestion &&
+    !wafVerifyQuestion &&
+    !tlsQuestion &&
+    !backendTLSQuestion &&
+    !triageQuestion &&
+    !authQuestion &&
+    !admissionQuestion &&
+    !pressureQuestion &&
+    !discoveryQuestion &&
+    !http3Question &&
+    !longLived &&
     (!poolQuestion || Boolean(requestId.trim()));
   const invalidPool =
     selectsPool &&
@@ -1728,14 +1926,16 @@ export function DiagnosePanel() {
     (reloadQuestion && (applyId.trim() === "" || applyId.trim().length > 64)) ||
     (changeQuestion &&
       (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(changeRoute.trim()) ||
-        [priorActivation, restoredActivation].some((v) => v.trim() &&
-          (!/^[1-9][0-9]*$/.test(v.trim()) || !Number.isSafeInteger(Number(v)))))) ||
+        [priorActivation, restoredActivation].some(
+          (v) => v.trim() && (!/^[1-9][0-9]*$/.test(v.trim()) || !Number.isSafeInteger(Number(v))),
+        ))) ||
     (diskQuestion && !has("diagnose:disk")) ||
     ((tlsQuestion || admissionQuestion) && listen.trim() === "") ||
     (triageQuestion &&
       ((triageScope === "route" && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(triageRoute.trim())) ||
         (triageScope === "listener" && triageListen.trim() === ""))) ||
-    ((question === "traffic" || question === "grpc" || question === "lifecycle") && requestId.trim() === "") ||
+    ((question === "traffic" || question === "grpc" || question === "lifecycle") &&
+      requestId.trim() === "") ||
     (needsRoute && (host.trim() === "" || path.trim() === ""));
 
   const canCheckTLS = tlsQuestion && host.trim() !== "" && has("diagnose:tls-check");
@@ -1772,29 +1972,43 @@ export function DiagnosePanel() {
       ...(wafInput ? { waf_verification: wafInput } : {}),
       ...(reloadQuestion || (changeQuestion && applyId.trim()) ? { apply_id: applyId.trim() } : {}),
       ...(expectedTarget && target ? { target } : {}),
-      ...(longLived ? {
-        ...(nativeListen.trim() ? { listen: nativeListen.trim() } : {}),
-        ...(nativeRoute.trim() ? { route_id: nativeRoute.trim() } : {}),
-        ...(nativePool.trim() ? { pool: nativePool.trim() } : {}),
-        ...(l4Question && nativeTransport ? { transport: nativeTransport } : {}),
-        ...(!l4Question && nativeScheme ? { pool_scheme: nativeScheme } : {}),
-        ...(!l4Question && nativeRef.trim() ? { stream_ref: nativeRef.trim() } : {}),
-      } : {}),
+      ...(longLived
+        ? {
+            ...(nativeListen.trim() ? { listen: nativeListen.trim() } : {}),
+            ...(nativeRoute.trim() ? { route_id: nativeRoute.trim() } : {}),
+            ...(nativePool.trim() ? { pool: nativePool.trim() } : {}),
+            ...(l4Question && nativeTransport ? { transport: nativeTransport } : {}),
+            ...(!l4Question && nativeScheme ? { pool_scheme: nativeScheme } : {}),
+            ...(!l4Question && nativeRef.trim() ? { stream_ref: nativeRef.trim() } : {}),
+          }
+        : {}),
       ...(authQuestion ? { route_id: authRoute.trim() } : {}),
-      ...(changeQuestion ? {
-        route_id: changeRoute.trim(),
-        change: {
-          ...(recoveryApply.trim() ? { recovery_apply_id: recoveryApply.trim() } : {}),
-          ...(restoredVersion.trim() ? { restored_source_version: restoredVersion.trim() } : {}),
-          ...(priorActivation.trim() ? { prior_activation: Number(priorActivation) } : {}),
-          ...(restoredActivation.trim() ? { restored_activation: Number(restoredActivation) } : {}),
-          ...(controlRoute.trim() ? { control_route_id: controlRoute.trim() } : {}),
-          ...(routeRequest.trim() ? { route_request_id: routeRequest.trim() } : {}),
-          ...(priorRequest.trim() ? { prior_request_id: priorRequest.trim() } : {}),
-          ...(controlRequest.trim() ? { control_request_id: controlRequest.trim() } : {}),
-        },
-      } : {}),
-      ...(tlsQuestion ? { listen: listen.trim(), sni: host.trim(), ...(tlsRouteId.trim() ? { route_id: tlsRouteId.trim() } : {}) } : {}),
+      ...(changeQuestion
+        ? {
+            route_id: changeRoute.trim(),
+            change: {
+              ...(recoveryApply.trim() ? { recovery_apply_id: recoveryApply.trim() } : {}),
+              ...(restoredVersion.trim()
+                ? { restored_source_version: restoredVersion.trim() }
+                : {}),
+              ...(priorActivation.trim() ? { prior_activation: Number(priorActivation) } : {}),
+              ...(restoredActivation.trim()
+                ? { restored_activation: Number(restoredActivation) }
+                : {}),
+              ...(controlRoute.trim() ? { control_route_id: controlRoute.trim() } : {}),
+              ...(routeRequest.trim() ? { route_request_id: routeRequest.trim() } : {}),
+              ...(priorRequest.trim() ? { prior_request_id: priorRequest.trim() } : {}),
+              ...(controlRequest.trim() ? { control_request_id: controlRequest.trim() } : {}),
+            },
+          }
+        : {}),
+      ...(tlsQuestion
+        ? {
+            listen: listen.trim(),
+            sni: host.trim(),
+            ...(tlsRouteId.trim() ? { route_id: tlsRouteId.trim() } : {}),
+          }
+        : {}),
       ...(admissionQuestion ? { listen: listen.trim() } : {}),
       ...(http3Question ? { listen: listen.trim(), host: host.trim() } : {}),
       ...(tlsCheck ? { tls_check: true } : {}),
@@ -1830,9 +2044,7 @@ export function DiagnosePanel() {
           ? { request_id: requestId.trim() }
           : {}),
       ...(question === "route" && intended.trim() ? { intended_target: intended.trim() } : {}),
-      ...(!expectedTarget && sentUnder
-        ? { sent_under: sentUnder }
-        : {}),
+      ...(!expectedTarget && sentUnder ? { sent_under: sentUnder } : {}),
     };
     try {
       const d = await diagnoseRequest(input, controller.signal);
@@ -1976,9 +2188,12 @@ export function DiagnosePanel() {
           next.selective.intent.readiness_path !== proposalIntent.readiness_path ||
           next.selective.intent.rate !== proposalIntent.rate ||
           next.selective.intent.rpc !== proposalIntent.rpc ||
-          next.selective.intent.plugin_revision?.history_id !== proposalIntent.plugin_revision?.history_id ||
-          next.selective.intent.plugin_revision?.filename !== proposalIntent.plugin_revision?.filename ||
-          next.selective.intent.plugin_revision?.digest !== proposalIntent.plugin_revision?.digest ||
+          next.selective.intent.plugin_revision?.history_id !==
+            proposalIntent.plugin_revision?.history_id ||
+          next.selective.intent.plugin_revision?.filename !==
+            proposalIntent.plugin_revision?.filename ||
+          next.selective.intent.plugin_revision?.digest !==
+            proposalIntent.plugin_revision?.digest ||
           (binding?.schema === "jul.selective-proposal.v1" &&
             (next.base_version !== binding.base_version ||
               next.authority.config_authority !== binding.authority.config_authority ||
@@ -1990,12 +2205,19 @@ export function DiagnosePanel() {
       ) {
         throw new Error("The proposal response did not match the requested binding.");
       }
-      if (next.schema === "jul.selective-proposal.v1" && next.patch_operation?.op === "route_set_grpc_unary_mapping") {
+      if (
+        next.schema === "jul.selective-proposal.v1" &&
+        next.patch_operation?.op === "route_set_grpc_unary_mapping"
+      ) {
         const mapping = next.patch_operation.unary_mapping;
         const observed = finding.evidence.find((ev) => ev.fact === "grpc_outcome")?.grpc_outcome;
-        if (mapping.method !== finding.scope.method || mapping.path !== finding.scope.path ||
-            observed?.mode !== "transcoded" || mapping.descriptor_sha256 !== observed.descriptor_sha256 ||
-            mapping.from_rpc !== observed.rpc) {
+        if (
+          mapping.method !== finding.scope.method ||
+          mapping.path !== finding.scope.path ||
+          observed?.mode !== "transcoded" ||
+          mapping.descriptor_sha256 !== observed.descriptor_sha256 ||
+          mapping.from_rpc !== observed.rpc
+        ) {
           throw new Error("The unary mapping does not match the diagnosed request.");
         }
       }
@@ -2080,428 +2302,551 @@ export function DiagnosePanel() {
         <h2 className="text-lg font-semibold">Diagnose</h2>
       </div>
       <div hidden={!pickerOpen}>
-        <DiagnosticPicker onSelect={selectQuestion} canCompareSource={has("diagnose:disk")} focusSearch={pickerOpen && selected} />
+        <DiagnosticPicker
+          onSelect={selectQuestion}
+          canCompareSource={has("diagnose:disk")}
+          focusSearch={pickerOpen && selected}
+        />
         {selected ? (
-          <button type="button" className="mt-3 text-sm text-jul-accent" onClick={() => {
-            focusOnClose.current = "change";
-            setPickerOpen(false);
-          }}>Close picker</button>
+          <button
+            type="button"
+            className="mt-3 text-sm text-jul-accent"
+            onClick={() => {
+              focusOnClose.current = "change";
+              setPickerOpen(false);
+            }}
+          >
+            Close picker
+          </button>
         ) : null}
       </div>
       <div hidden={pickerOpen || !selected} className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 ref={formHeading} tabIndex={-1} className="text-base font-semibold">
-          {diagnosticTools.find((tool) => tool.id === question)?.label}
-        </h3>
-        <button ref={changeButton} type="button" className="text-sm text-jul-accent" onClick={() => { setPickerOpen(true); }}>
-          Change diagnostic
-        </button>
-      </div>
-      <form
-        className="grid max-w-3xl grid-cols-2 gap-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        <p className="col-span-2 text-xs text-jul-muted">
-          Diagnose is read-only. Only the explicit TLS check opens a connection; no provider is used.
-          Required inputs are identified below. Request IDs come from X-Request-ID; route and apply IDs
-          are available in Routes and Configuration History.
-        </p>
-        {needsRoute || reloadQuestion || changeQuestion || authQuestion || admissionQuestion || tlsQuestion ||
-        backendTLSQuestion || selectsPool || wafQuestion ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 ref={formHeading} tabIndex={-1} className="text-base font-semibold">
+            {diagnosticTools.find((tool) => tool.id === question)?.label}
+          </h3>
+          <button
+            ref={changeButton}
+            type="button"
+            className="text-sm text-jul-accent"
+            onClick={() => {
+              setPickerOpen(true);
+            }}
+          >
+            Change diagnostic
+          </button>
+        </div>
+        <form
+          className="grid max-w-3xl grid-cols-2 gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
           <p className="col-span-2 text-xs text-jul-muted">
-            Required: {needsRoute ? "host and path; " : ""}
-            {reloadQuestion ? "managed apply ID; " : ""}{authQuestion ? "route ID; " : ""}
-            {changeQuestion ? "affected route ID; " : ""}{wafQuestion ? "one event ID, request ID or trace ID; " : ""}
-            {admissionQuestion || tlsQuestion ? "listener; " : ""}
-            {backendTLSQuestion ? "a route ID or probe pool; " : ""}{selectsPool ? "upstream pool; " : ""}
-            {question === "traffic" || question === "grpc" || question === "lifecycle" ? "request ID." : ""}
+            Diagnose is read-only. Only the explicit TLS check opens a connection; no provider is
+            used. Required inputs are identified below. Request IDs come from X-Request-ID; route
+            and apply IDs are available in Routes and Configuration History.
           </p>
-        ) : null}
-        {longLived ? (
-          <>
-            <p role="note" className="col-span-2 text-sm text-jul-muted">
-              Leave selectors blank to discover installed scopes, then select a scope and diagnose again.
-              {" "}Native evidence requires status:read and observability:read.
+          {needsRoute ||
+          reloadQuestion ||
+          changeQuestion ||
+          authQuestion ||
+          admissionQuestion ||
+          tlsQuestion ||
+          backendTLSQuestion ||
+          selectsPool ||
+          wafQuestion ? (
+            <p className="col-span-2 text-xs text-jul-muted">
+              Required: {needsRoute ? "host and path; " : ""}
+              {reloadQuestion ? "managed apply ID; " : ""}
+              {authQuestion ? "route ID; " : ""}
+              {changeQuestion ? "affected route ID; " : ""}
+              {wafQuestion ? "one event ID, request ID or trace ID; " : ""}
+              {admissionQuestion || tlsQuestion ? "listener; " : ""}
+              {backendTLSQuestion ? "a route ID or probe pool; " : ""}
+              {selectsPool ? "upstream pool; " : ""}
+              {question === "traffic" || question === "grpc" || question === "lifecycle"
+                ? "request ID."
+                : ""}
             </p>
-            {field("Native listener", "native-listen", nativeListen, setNativeListen)}
-            {field("Native route ID", "native-route", nativeRoute, setNativeRoute)}
-            {field("Native upstream pool", "native-pool", nativePool, setNativePool)}
-            {l4Question ? (
-              <label className="flex flex-col gap-1 text-xs text-jul-muted">
-                L4 transport
-                <select value={nativeTransport} onChange={(e) => {
-                  const value = e.target.value;
-                  setNativeTransport(value === "tcp" || value === "udp" ? value : "");
-                  resetFinding();
-                }}>
-                  <option value="">TCP and UDP</option><option value="tcp">TCP</option><option value="udp">UDP</option>
-                </select>
-              </label>
-            ) : (
-              <>
+          ) : null}
+          {longLived ? (
+            <>
+              <p role="note" className="col-span-2 text-sm text-jul-muted">
+                Leave selectors blank to discover installed scopes, then select a scope and diagnose
+                again. Native evidence requires status:read and observability:read.
+              </p>
+              {field("Native listener", "native-listen", nativeListen, setNativeListen)}
+              {field("Native route ID", "native-route", nativeRoute, setNativeRoute)}
+              {field("Native upstream pool", "native-pool", nativePool, setNativePool)}
+              {l4Question ? (
                 <label className="flex flex-col gap-1 text-xs text-jul-muted">
-                  Native pool scheme
-                  <select value={nativeScheme} onChange={(e) => {
-                    const value = e.target.value;
-                    setNativeScheme(value === "http" || value === "https" ? value : "");
-                    resetFinding();
-                  }}>
-                    <option value="">Either</option><option value="http">HTTP</option><option value="https">HTTPS</option>
+                  L4 transport
+                  <select
+                    value={nativeTransport}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setNativeTransport(value === "tcp" || value === "udp" ? value : "");
+                      resetFinding();
+                    }}
+                  >
+                    <option value="">TCP and UDP</option>
+                    <option value="tcp">TCP</option>
+                    <option value="udp">UDP</option>
                   </select>
                 </label>
-                {field("Jul-Stream-Reference", "native-ref", nativeRef, setNativeRef)}
-              </>
-            )}
-          </>
-        ) : null}
-        {diskQuestion && !has("diagnose:disk") ? (
-          <p role="note" className="col-span-2 text-xs text-jul-muted">
-            Configured-source comparison requires the opt-in diagnose:disk permission.
-          </p>
-        ) : null}
-        {question === "cache" && !has("cache:inspect") ? (
-          <p role="note" className="col-span-2 text-xs text-jul-muted">
-            Without cache:inspect the finding shows the serving cache policy only, not the cache's
-            sampled decisions.
-          </p>
-        ) : null}
-        {triageQuestion ? (
-          <>
-            <div className="flex flex-col gap-1">
-              <label htmlFor={`${id}-triage-scope`} className="text-xs text-jul-muted">Triage scope</label>
-              <select
-                id={`${id}-triage-scope`}
-                value={triageScope}
-                onChange={(e) => {
-                  const scope = e.target.value;
-                  if (scope === "node" || scope === "route" || scope === "pool" || scope === "listener") {
-                    setTriageScope(scope);
-                    resetFinding();
-                  }
-                }}
-                className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
-              >
-                <option value="node">Node</option>
-                <option value="route">Stable route</option>
-                <option value="pool">Named pool</option>
-                <option value="listener">Bound HTTP listener</option>
-              </select>
-            </div>
-            <div className="flex flex-col gap-1">
-              <label htmlFor={`${id}-triage-window`} className="text-xs text-jul-muted">Recent window</label>
-              <select
-                id={`${id}-triage-window`}
-                value={triageWindow}
-                onChange={(e) => {
-                  setTriageWindow(e.target.value);
-                  resetFinding();
-                }}
-                className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
-              >
-                {Array.from({ length: 12 }, (_, i) => 5 * (i + 1)).map((seconds) => (
-                  <option key={seconds} value={seconds}>{seconds} seconds</option>
-                ))}
-              </select>
-            </div>
-            {triageScope === "route" ? field("Stable route ID", "triage-route", triageRoute, setTriageRoute) : null}
-            {triageScope === "listener" ? field("Bound listener", "triage-listen", triageListen, setTriageListen) : null}
-            {!has("observability:read") ? (
-              <p role="note">Sampled traffic requires observability:read. Current pool gauges may still be available.</p>
-            ) : null}
-          </>
-        ) : null}
-        {selectsPool ? (
-          <>
-            {field("Upstream pool", "pool", pool, setPool)}
-            <div className="flex flex-col gap-1">
-              <label htmlFor={`${id}-pool-scheme`} className="text-xs text-jul-muted">
-                Pool scheme
-              </label>
-              <select
-                id={`${id}-pool-scheme`}
-                value={poolScheme}
-                onChange={(e) => {
-                  setPoolScheme(e.target.value === "https" ? "https" : "http");
-                  resetFinding();
-                }}
-                className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
-              >
-                <option value="http">HTTP</option>
-                <option value="https">HTTPS</option>
-              </select>
-            </div>
-          </>
-        ) : null}
-        {needsRoute ? (
-          <>
-            {field("Method", "method", method, setMethod)}
-            <div className="flex flex-col gap-1">
-              <label htmlFor={`${id}-scheme`} className="text-xs text-jul-muted">
-                Scheme
-              </label>
-              <select
-                id={`${id}-scheme`}
-                value={scheme}
-                onChange={(e) => {
-                  if (e.target.value === "http" || e.target.value === "https") {
-                    setScheme(e.target.value);
-                  }
-                  resetFinding();
-                }}
-                className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
-              >
-                <option value="http">HTTP</option>
-                <option value="https">HTTPS (TLS)</option>
-              </select>
-            </div>
-            {field("Host (with port when not 80/443)", "host", host, setHost)}
-            {field("Path (no query)", "path", path, setPath)}
-            {field("Listener (optional)", "listen", listen, setListen)}
-          </>
-        ) : null}
-        {reloadQuestion ? (
-          <>{field("Exact managed apply ID", "apply-id", applyId, setApplyId)}<p>A preflight diagnosis reference also works here.</p></>
-        ) : changeQuestion ? (
-          <>
-            {field("Stable affected route ID", "change-route", changeRoute, setChangeRoute)}
-            {field("Original managed apply ID (optional)", "apply-id", applyId, setApplyId)}
-            {field("Managed rollback apply ID (optional)", "recovery-apply", recoveryApply, setRecoveryApply)}
-            {field("Expected restored source fingerprint", "restored-version", restoredVersion, setRestoredVersion)}
-            {field("Prior file-owned activation", "prior-activation", priorActivation, setPriorActivation)}
-            {field("Expected restored file-owned activation", "restored-activation", restoredActivation, setRestoredActivation)}
-            {field("Control route ID", "control-route", controlRoute, setControlRoute)}
-            {field("Current affected route request ID", "route-request", routeRequest, setRouteRequest)}
-            {field("Prior affected route request ID", "prior-request", priorRequest, setPriorRequest)}
-            {field("Fresh control route request ID", "control-request", controlRequest, setControlRequest)}
-            <p className="col-span-2 text-xs text-jul-muted">
-              Recover separately through History or the file owner. File-owned verification also
-              requires the original boot ID. Diagnose does not issue the verification traffic.
+              ) : (
+                <>
+                  <label className="flex flex-col gap-1 text-xs text-jul-muted">
+                    Native pool scheme
+                    <select
+                      value={nativeScheme}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setNativeScheme(value === "http" || value === "https" ? value : "");
+                        resetFinding();
+                      }}
+                    >
+                      <option value="">Either</option>
+                      <option value="http">HTTP</option>
+                      <option value="https">HTTPS</option>
+                    </select>
+                  </label>
+                  {field("Jul-Stream-Reference", "native-ref", nativeRef, setNativeRef)}
+                </>
+              )}
+            </>
+          ) : null}
+          {diskQuestion && !has("diagnose:disk") ? (
+            <p role="note" className="col-span-2 text-xs text-jul-muted">
+              Configured-source comparison requires the opt-in diagnose:disk permission.
             </p>
-          </>
-        ) : authQuestion ? (
-          <>
-            {field("Stable authentication route ID", "auth-route", authRoute, setAuthRoute)}
+          ) : null}
+          {question === "cache" && !has("cache:inspect") ? (
+            <p role="note" className="col-span-2 text-xs text-jul-muted">
+              Without cache:inspect the finding shows the serving cache policy only, not the cache's
+              sampled decisions.
+            </p>
+          ) : null}
+          {triageQuestion ? (
+            <>
+              <div className="flex flex-col gap-1">
+                <label htmlFor={`${id}-triage-scope`} className="text-xs text-jul-muted">
+                  Triage scope
+                </label>
+                <select
+                  id={`${id}-triage-scope`}
+                  value={triageScope}
+                  onChange={(e) => {
+                    const scope = e.target.value;
+                    if (
+                      scope === "node" ||
+                      scope === "route" ||
+                      scope === "pool" ||
+                      scope === "listener"
+                    ) {
+                      setTriageScope(scope);
+                      resetFinding();
+                    }
+                  }}
+                  className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
+                >
+                  <option value="node">Node</option>
+                  <option value="route">Stable route</option>
+                  <option value="pool">Named pool</option>
+                  <option value="listener">Bound HTTP listener</option>
+                </select>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label htmlFor={`${id}-triage-window`} className="text-xs text-jul-muted">
+                  Recent window
+                </label>
+                <select
+                  id={`${id}-triage-window`}
+                  value={triageWindow}
+                  onChange={(e) => {
+                    setTriageWindow(e.target.value);
+                    resetFinding();
+                  }}
+                  className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
+                >
+                  {Array.from({ length: 12 }, (_, i) => 5 * (i + 1)).map((seconds) => (
+                    <option key={seconds} value={seconds}>
+                      {seconds} seconds
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {triageScope === "route"
+                ? field("Stable route ID", "triage-route", triageRoute, setTriageRoute)
+                : null}
+              {triageScope === "listener"
+                ? field("Bound listener", "triage-listen", triageListen, setTriageListen)
+                : null}
+              {!has("observability:read") ? (
+                <p role="note">
+                  Sampled traffic requires observability:read. Current pool gauges may still be
+                  available.
+                </p>
+              ) : null}
+            </>
+          ) : null}
+          {selectsPool ? (
+            <>
+              {field("Upstream pool", "pool", pool, setPool)}
+              <div className="flex flex-col gap-1">
+                <label htmlFor={`${id}-pool-scheme`} className="text-xs text-jul-muted">
+                  Pool scheme
+                </label>
+                <select
+                  id={`${id}-pool-scheme`}
+                  value={poolScheme}
+                  onChange={(e) => {
+                    setPoolScheme(e.target.value === "https" ? "https" : "http");
+                    resetFinding();
+                  }}
+                  className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
+                >
+                  <option value="http">HTTP</option>
+                  <option value="https">HTTPS</option>
+                </select>
+              </div>
+            </>
+          ) : null}
+          {needsRoute ? (
+            <>
+              {field("Method", "method", method, setMethod)}
+              <div className="flex flex-col gap-1">
+                <label htmlFor={`${id}-scheme`} className="text-xs text-jul-muted">
+                  Scheme
+                </label>
+                <select
+                  id={`${id}-scheme`}
+                  value={scheme}
+                  onChange={(e) => {
+                    if (e.target.value === "http" || e.target.value === "https") {
+                      setScheme(e.target.value);
+                    }
+                    resetFinding();
+                  }}
+                  className="rounded border border-jul-border bg-transparent px-2 py-1 text-sm"
+                >
+                  <option value="http">HTTP</option>
+                  <option value="https">HTTPS (TLS)</option>
+                </select>
+              </div>
+              {field("Host (with port when not 80/443)", "host", host, setHost)}
+              {field("Path (no query)", "path", path, setPath)}
+              {field("Listener (optional)", "listen", listen, setListen)}
+            </>
+          ) : null}
+          {reloadQuestion ? (
+            <>
+              {field("Exact managed apply ID", "apply-id", applyId, setApplyId)}
+              <p>A preflight diagnosis reference also works here.</p>
+            </>
+          ) : changeQuestion ? (
+            <>
+              {field("Stable affected route ID", "change-route", changeRoute, setChangeRoute)}
+              {field("Original managed apply ID (optional)", "apply-id", applyId, setApplyId)}
+              {field(
+                "Managed rollback apply ID (optional)",
+                "recovery-apply",
+                recoveryApply,
+                setRecoveryApply,
+              )}
+              {field(
+                "Expected restored source fingerprint",
+                "restored-version",
+                restoredVersion,
+                setRestoredVersion,
+              )}
+              {field(
+                "Prior file-owned activation",
+                "prior-activation",
+                priorActivation,
+                setPriorActivation,
+              )}
+              {field(
+                "Expected restored file-owned activation",
+                "restored-activation",
+                restoredActivation,
+                setRestoredActivation,
+              )}
+              {field("Control route ID", "control-route", controlRoute, setControlRoute)}
+              {field(
+                "Current affected route request ID",
+                "route-request",
+                routeRequest,
+                setRouteRequest,
+              )}
+              {field(
+                "Prior affected route request ID",
+                "prior-request",
+                priorRequest,
+                setPriorRequest,
+              )}
+              {field(
+                "Fresh control route request ID",
+                "control-request",
+                controlRequest,
+                setControlRequest,
+              )}
+              <p className="col-span-2 text-xs text-jul-muted">
+                Recover separately through History or the file owner. File-owned verification also
+                requires the original boot ID. Diagnose does not issue the verification traffic.
+              </p>
+            </>
+          ) : authQuestion ? (
+            <>
+              {field("Stable authentication route ID", "auth-route", authRoute, setAuthRoute)}
+              <p className="col-span-2 text-xs text-jul-muted">
+                Reads recent authentication and guarded dependency decisions without a request ID.
+                Requires status:read and observability:read.
+              </p>
+            </>
+          ) : http3Question ? (
+            <>
+              {field("Configured listener address (optional)", "http3-listen", listen, setListen)}
+              {field("Serving host (optional)", "http3-host", host, setHost)}
+              <p className="col-span-2 text-xs text-jul-muted">
+                Leave both empty to find a bound listener. Requires status:read and
+                observability:read.
+              </p>
+            </>
+          ) : pressureQuestion || admissionQuestion ? (
+            <>
+              {admissionQuestion
+                ? field("Configured listener address", "admission-listen", listen, setListen)
+                : null}
+              <p className="col-span-2 text-xs text-jul-muted">
+                No HTTP request ID is needed. Requires status:read and observability:read.
+              </p>
+            </>
+          ) : tlsQuestion ? (
+            <>
+              {field("TLS listener", "tls-listen", listen, setListen)}
+              {field("TLS server name (SNI)", "tls-sni", host, setHost)}
+              {field("TLS route ID (optional)", "tls-route", tlsRouteId, setTLSRouteId)}
+            </>
+          ) : backendTLSQuestion ? (
+            <>
+              {field(
+                "Backend TLS route ID",
+                "backend-tls-route",
+                backendRouteId,
+                setBackendRouteId,
+              )}
+              {field("HTTPS probe pool", "backend-tls-pool", backendPool, setBackendPool)}
+              <p className="col-span-2 text-xs text-jul-muted">
+                Enter a route ID for traffic evidence or a pool name for active probe evidence.
+              </p>
+            </>
+          ) : wafQuestion ? (
+            <>
+              {field("WAF event ID", "event-id", eventId, setEventId)}
+              {field("WAF request ID hint", "waf-request-id", wafRequestId, setWafRequestId)}
+              {field("WAF trace ID hint", "trace-id", traceId, setTraceId)}
+              <p className="col-span-2 text-xs text-jul-muted">
+                Enter one selector. Only a Jul-issued event ID can establish the transaction
+                outcome.
+              </p>
+            </>
+          ) : wafVerifyQuestion ? (
+            <WAFVerificationFields form={wafVerification} setForm={setWAFVerification} />
+          ) : discoveryQuestion ? (
             <p className="col-span-2 text-xs text-jul-muted">
-              Reads recent authentication and guarded dependency decisions without a request ID.
+              Reads the current discovery worker and pool health without calling the provider.
               Requires status:read and observability:read.
             </p>
-          </>
-        ) : http3Question ? (
-          <>
-            {field("Configured listener address (optional)", "http3-listen", listen, setListen)}
-            {field("Serving host (optional)", "http3-host", host, setHost)}
-            <p className="col-span-2 text-xs text-jul-muted">
-              Leave both empty to find a bound listener. Requires status:read and observability:read.
-            </p>
-          </>
-        ) : pressureQuestion || admissionQuestion ? (
-          <>
-            {admissionQuestion ? field("Configured listener address", "admission-listen", listen, setListen) : null}
-            <p className="col-span-2 text-xs text-jul-muted">
-              No HTTP request ID is needed. Requires status:read and observability:read.
-            </p>
-          </>
-        ) : tlsQuestion ? (
-          <>
-            {field("TLS listener", "tls-listen", listen, setListen)}
-            {field("TLS server name (SNI)", "tls-sni", host, setHost)}
-            {field("TLS route ID (optional)", "tls-route", tlsRouteId, setTLSRouteId)}
-          </>
-        ) : backendTLSQuestion ? (
-          <>
-            {field("Backend TLS route ID", "backend-tls-route", backendRouteId, setBackendRouteId)}
-            {field("HTTPS probe pool", "backend-tls-pool", backendPool, setBackendPool)}
-            <p className="col-span-2 text-xs text-jul-muted">
-              Enter a route ID for traffic evidence or a pool name for active probe evidence.
-            </p>
-          </>
-        ) : wafQuestion ? (
-          <>
-            {field("WAF event ID", "event-id", eventId, setEventId)}
-            {field("WAF request ID hint", "waf-request-id", wafRequestId, setWafRequestId)}
-            {field("WAF trace ID hint", "trace-id", traceId, setTraceId)}
-            <p className="col-span-2 text-xs text-jul-muted">
-              Enter one selector. Only a Jul-issued event ID can establish the transaction outcome.
-            </p>
-          </>
-        ) : wafVerifyQuestion ? (
-          <WAFVerificationFields form={wafVerification} setForm={setWAFVerification} />
-        ) : discoveryQuestion ? (
-          <p className="col-span-2 text-xs text-jul-muted">
-            Reads the current discovery worker and pool health without calling the provider.
-            Requires status:read and observability:read.
-          </p>
-        ) : !diskQuestion && !triageQuestion ? (
-          field("Request ID (X-Request-ID)", "request-id", requestId, setRequestId)
-        ) : null}
-        {expectedTarget ? (
-          <>
-            {field(
-              "Expected serving_version (optional)",
-              "target-version",
-              targetVersion,
-              setTargetVersion,
-            )}
-            {field("Expected boot_id (optional)", "target-boot", targetBoot, setTargetBoot)}
-          </>
-        ) : null}
-        {question === "route"
-          ? field("Intended target (optional)", "intended", intended, setIntended)
-          : null}
-        {!expectedTarget ? (
-          <>
-            {field(
-              "Sent under serving_version (optional)",
-              "sent-version",
-              sentVersion,
-              setSentVersion,
-            )}
-            {field("Sent under boot_id (optional)", "sent-boot", sentBoot, setSentBoot)}
-          </>
-        ) : null}
-        <div className="col-span-2 flex gap-2">
-          <button
-            type="submit"
-            disabled={loading || invalid}
-            className="rounded bg-jul-accent px-3 py-1 text-sm text-white disabled:opacity-50"
-          >
-            Diagnose
-          </button>
-          {canCheckTLS ? (
+          ) : !diskQuestion && !triageQuestion ? (
+            field("Request ID (X-Request-ID)", "request-id", requestId, setRequestId)
+          ) : null}
+          {expectedTarget ? (
+            <>
+              {field(
+                "Expected serving_version (optional)",
+                "target-version",
+                targetVersion,
+                setTargetVersion,
+              )}
+              {field("Expected boot_id (optional)", "target-boot", targetBoot, setTargetBoot)}
+            </>
+          ) : null}
+          {question === "route"
+            ? field("Intended target (optional)", "intended", intended, setIntended)
+            : null}
+          {!expectedTarget ? (
+            <>
+              {field(
+                "Sent under serving_version (optional)",
+                "sent-version",
+                sentVersion,
+                setSentVersion,
+              )}
+              {field("Sent under boot_id (optional)", "sent-boot", sentBoot, setSentBoot)}
+            </>
+          ) : null}
+          <div className="col-span-2 flex gap-2">
             <button
-              type="button"
+              type="submit"
               disabled={loading || invalid}
-              onClick={() => void submit(true)}
-              className="rounded border border-jul-border px-3 py-1 text-sm disabled:opacity-50"
+              className="rounded bg-jul-accent px-3 py-1 text-sm text-white disabled:opacity-50"
             >
-              Run local TLS check
+              Diagnose
             </button>
-          ) : null}
-          {loading ? (
-            <button
-              type="button"
-              onClick={cancel}
-              className="rounded border border-jul-border px-3 py-1 text-sm"
-            >
-              Cancel
-            </button>
-          ) : null}
-        </div>
-      </form>
-      {loading ? <p role="status">Diagnosing…</p> : null}
-      {error ? <p role="alert">{error}</p> : null}
-      {finding ? <Finding d={finding} selectListener={setListen} onStreamSelect={(scope) => {
-        setNativeListen(scope.listen);
-        setNativeRoute(scope.route_id ?? "");
-        setNativePool(scope.pool ?? "");
-        setNativeScheme(scope.pool_scheme ?? "");
-        setNativeTransport(scope.transport === "grpc" ? "" : scope.transport);
-        setNativeRef("");
-        resetFinding();
-      }} /> : null}
-      {finding?.scope.question === "lifecycle" && !finding.lifecycle && has("observability:read") ? (
-        <button type="button" onClick={() => { setQuestion("triage"); }}
-          className="rounded border border-jul-border px-3 py-1 text-sm">
-          Investigate with route triage
-        </button>
-      ) : null}
-      {finding?.cache_tool_context ? <CacheToolShortcut finding={finding} /> : null}
-      {finding?.code === "waf.event_observed" &&
-      finding.evidence[0]?.waf_event?.evaluation_scope &&
-      has("status:read") &&
-      has("observability:read") &&
-      has("config:write") ? (
-        <WAFEvaluationHandoff finding={finding} event={finding.evidence[0].waf_event} onVerify={() => { setQuestion("waf_verify"); }} />
-      ) : null}
-      {finding?.cache_purge_review && has("cache:purge") ? (
-        <details>
-          <summary>Review exact URL cache invalidation</summary>
-          <p>Confirm the exact URL before preview. Invalidation does not change cache policy.</p>
-          <Suspense fallback={null}>
-            <CacheInvalidationPanel
-              cacheEnabled
-              tagHeaders={[]}
-              initialExactURL={finding.cache_purge_review.selector}
-              diagnosisToken={finding.cache_purge_review.token}
-            />
-          </Suspense>
-        </details>
-      ) : null}
-      {finding?.disk?.relation === "route_divergent" &&
-      finding.disk.config_authority === "managed" ? (
-        <div className="space-y-2">
-          <p className="text-xs text-jul-muted">
-            Review a retained revision in Configuration History. The native preview is read-only;
-            rollback remains a separate operator action.
-          </p>
+            {canCheckTLS ? (
+              <button
+                type="button"
+                disabled={loading || invalid}
+                onClick={() => void submit(true)}
+                className="rounded border border-jul-border px-3 py-1 text-sm disabled:opacity-50"
+              >
+                Run local TLS check
+              </button>
+            ) : null}
+            {loading ? (
+              <button
+                type="button"
+                onClick={cancel}
+                className="rounded border border-jul-border px-3 py-1 text-sm"
+              >
+                Cancel
+              </button>
+            ) : null}
+          </div>
+        </form>
+        {loading ? <p role="status">Diagnosing…</p> : null}
+        {error ? <p role="alert">{error}</p> : null}
+        {finding ? (
+          <Finding
+            d={finding}
+            selectListener={setListen}
+            onStreamSelect={(scope) => {
+              setNativeListen(scope.listen);
+              setNativeRoute(scope.route_id ?? "");
+              setNativePool(scope.pool ?? "");
+              setNativeScheme(scope.pool_scheme ?? "");
+              setNativeTransport(scope.transport === "grpc" ? "" : scope.transport);
+              setNativeRef("");
+              resetFinding();
+            }}
+          />
+        ) : null}
+        {finding?.scope.question === "lifecycle" &&
+        !finding.lifecycle &&
+        has("observability:read") ? (
           <button
             type="button"
-            disabled={!has("history:rollback") || !has("config:raw")}
-            onClick={openRollbackReview}
-            className="rounded border border-jul-border px-3 py-1 text-sm disabled:opacity-50"
-            title={
-              !has("history:rollback") || !has("config:raw")
-                ? "The native rollback preview requires history:rollback and config:raw."
-                : undefined
-            }
+            onClick={() => {
+              setQuestion("triage");
+            }}
+            className="rounded border border-jul-border px-3 py-1 text-sm"
           >
-            Review retained rollback revisions
+            Investigate with route triage
           </button>
-        </div>
-      ) : null}
-      {finding &&
-      allowsDiagnosisHandoff(question) &&
-      allowsDiagnosisHandoff(finding.scope.question) ? (
-        <button
-          type="button"
-          onClick={() => {
-            saveDiagnosis(finding);
-            void navigate("/help");
-          }}
-          className="rounded border border-jul-border px-3 py-1 text-sm"
-        >
-          Open Ask Jul with this finding
-        </button>
-      ) : null}
-      {finding &&
-      (recipe ||
-        (question === "route" &&
-          (finding.scope.question === undefined || finding.scope.question === "route") &&
-          finding.code === "route.unexpected_selection")) ? (
-        <RouteProposal
-          finding={finding}
-          proposal={proposal}
-          loading={proposalLoading}
-          error={proposalError}
-          recipe={recipe}
-          intentReady={Boolean(proposalIntent)}
-          canPropose={
-            has("status:read") &&
-            has("observability:read") &&
-            has("config:write") &&
-            has("config:raw")
-          }
-          onReview={() => void runProposal("review")}
-          onExport={() => void runProposal("export")}
-          onNativeReview={() => void runProposal("native_review")}
-          onCancel={cancelProposal}
-          onReject={rejectProposal}
-        >
-          {recipe ? (
-            <SelectiveProposalForm
-              recipe={recipe}
-              finding={finding}
-              onIntent={(intent) => {
-                rejectProposal();
-                setProposalIntent(intent);
-              }}
-            />
-          ) : null}
-        </RouteProposal>
-      ) : null}
+        ) : null}
+        {finding?.cache_tool_context ? <CacheToolShortcut finding={finding} /> : null}
+        {finding?.code === "waf.event_observed" &&
+        finding.evidence[0]?.waf_event?.evaluation_scope &&
+        has("status:read") &&
+        has("observability:read") &&
+        has("config:write") ? (
+          <WAFEvaluationHandoff
+            finding={finding}
+            event={finding.evidence[0].waf_event}
+            onVerify={() => {
+              setQuestion("waf_verify");
+            }}
+          />
+        ) : null}
+        {finding?.cache_purge_review && has("cache:purge") ? (
+          <details>
+            <summary>Review exact URL cache invalidation</summary>
+            <p>Confirm the exact URL before preview. Invalidation does not change cache policy.</p>
+            <Suspense fallback={null}>
+              <CacheInvalidationPanel
+                cacheEnabled
+                tagHeaders={[]}
+                initialExactURL={finding.cache_purge_review.selector}
+                diagnosisToken={finding.cache_purge_review.token}
+              />
+            </Suspense>
+          </details>
+        ) : null}
+        {finding?.disk?.relation === "route_divergent" &&
+        finding.disk.config_authority === "managed" ? (
+          <div className="space-y-2">
+            <p className="text-xs text-jul-muted">
+              Review a retained revision in Configuration History. The native preview is read-only;
+              rollback remains a separate operator action.
+            </p>
+            <button
+              type="button"
+              disabled={!has("history:rollback") || !has("config:raw")}
+              onClick={openRollbackReview}
+              className="rounded border border-jul-border px-3 py-1 text-sm disabled:opacity-50"
+              title={
+                !has("history:rollback") || !has("config:raw")
+                  ? "The native rollback preview requires history:rollback and config:raw."
+                  : undefined
+              }
+            >
+              Review retained rollback revisions
+            </button>
+          </div>
+        ) : null}
+        {finding &&
+        allowsDiagnosisHandoff(question) &&
+        allowsDiagnosisHandoff(finding.scope.question) ? (
+          <button
+            type="button"
+            onClick={() => {
+              saveDiagnosis(finding);
+              void navigate("/help");
+            }}
+            className="rounded border border-jul-border px-3 py-1 text-sm"
+          >
+            Open Ask Jul with this finding
+          </button>
+        ) : null}
+        {finding &&
+        (recipe ||
+          (question === "route" &&
+            (finding.scope.question === undefined || finding.scope.question === "route") &&
+            finding.code === "route.unexpected_selection")) ? (
+          <RouteProposal
+            finding={finding}
+            proposal={proposal}
+            loading={proposalLoading}
+            error={proposalError}
+            recipe={recipe}
+            intentReady={Boolean(proposalIntent)}
+            canPropose={
+              has("status:read") &&
+              has("observability:read") &&
+              has("config:write") &&
+              has("config:raw")
+            }
+            onReview={() => void runProposal("review")}
+            onExport={() => void runProposal("export")}
+            onNativeReview={() => void runProposal("native_review")}
+            onCancel={cancelProposal}
+            onReject={rejectProposal}
+          >
+            {recipe ? (
+              <SelectiveProposalForm
+                recipe={recipe}
+                finding={finding}
+                onIntent={(intent) => {
+                  rejectProposal();
+                  setProposalIntent(intent);
+                }}
+              />
+            ) : null}
+          </RouteProposal>
+        ) : null}
       </div>
     </div>
   );

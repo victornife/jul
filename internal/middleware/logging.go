@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"jul/internal/clientaddr"
+	"jul/internal/redact"
 	"jul/internal/respwriter"
 )
 
@@ -51,8 +52,13 @@ type AccessRecord struct {
 	// taxonomy in internal/upstream. It is empty for a request that never
 	// reached an upstream or reached one successfully.
 	UpstreamReason string
-	// PacingReason is a bounded download-pacing refusal or termination reason.
+	// PacingReason is a bounded download- or upload-pacing refusal/termination reason.
 	PacingReason    string
+	PacingDirection string
+	PacingTier      string
+	PacingPool      string
+	TrafficControl  string
+	TrafficReason   string
 	Traffic         TrafficDecision
 	RateDecision    *RateDecision
 	ServingListener string
@@ -242,6 +248,18 @@ func (s *SlogSink) Log(rec AccessRecord) {
 	if rec.PacingReason != "" {
 		attrs = append(attrs, "pacing_reason", rec.PacingReason)
 	}
+	if rec.PacingDirection != "" {
+		attrs = append(attrs, "pacing_direction", rec.PacingDirection)
+	}
+	if rec.PacingTier != "" {
+		attrs = append(attrs, "pacing_tier", rec.PacingTier)
+	}
+	if rec.PacingPool != "" && !redact.Global().Overlaps(rec.PacingPool) {
+		attrs = append(attrs, "pacing_pool", rec.PacingPool)
+	}
+	if rec.TrafficControl != "" {
+		attrs = append(attrs, "traffic_control", rec.TrafficControl, "traffic_reason", rec.TrafficReason)
+	}
 	if rec.TraceID != "" {
 		attrs = append(attrs, "trace_id", rec.TraceID)
 	}
@@ -317,7 +335,13 @@ func AccessLogSet(set *AccessSinkSet) Middleware {
 				record.Upstream = UpstreamAttemptsFrom(r.Context())
 				emit := func() {
 					record.PacingReason = PacingReasonFrom(r.Context())
+					if attribution, ok := PacingAttributionFrom(r.Context()); ok {
+						record.PacingDirection = attribution.Direction
+						record.PacingTier = attribution.Tier
+						record.PacingPool = attribution.Pool
+					}
 					record.Traffic = trafficDecisionFrom(r.Context())
+					record.TrafficControl, record.TrafficReason = TrafficDecisionLabels(record.Traffic)
 					record.RateDecision = rateDecisionFrom(r.Context())
 					for i, s := range sinks {
 						if held == nil {

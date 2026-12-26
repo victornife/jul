@@ -181,6 +181,7 @@ it("projects only categorical Diagnose fields and rejects stale or unknown findi
       },
     ],
   });
+
   expect(findingContextForAskJul(diagnosis)).toEqual({
     schema: "jul.diagnosis.v1",
     code: "route.unexpected_selection",
@@ -213,10 +214,50 @@ it("projects only categorical Diagnose fields and rejects stale or unknown findi
   expect(findingContextForAskJul({ ...diagnosis, code: "unexpected.freeform" })).toBeUndefined();
   const many = {
     ...diagnosis,
-    evidence: [...diagnosis.evidence, ...Array.from({ length: 8 }).flatMap(() => diagnosis.evidence.slice(2))],
+    evidence: [
+      ...diagnosis.evidence,
+      ...Array.from({ length: 8 }).flatMap(() => diagnosis.evidence.slice(2)),
+    ],
   };
   expect(findingContextForAskJul(many)?.evidence).toHaveLength(8);
   expect(many.evidence).toHaveLength(11);
+});
+
+it("hands off pacing tier categories without the request, reason, or pool", () => {
+  const base = routeFinding();
+  const diagnosis = DiagnosisSchema.parse({
+    ...base,
+    scope: { ...base.scope, question: "traffic" },
+    code: "traffic.decision_observed",
+    conclusion: "observed",
+    evidence: [
+      {
+        type: "observed",
+        source: "access_log.tail",
+        traffic_decision: {
+          control: "download_pacing",
+          phase: "before_upstream_dispatch",
+          decision: "refused",
+          category: "queue_full",
+          direction: "download",
+          tier: "child",
+          reason: "download_admission_queue_full",
+          pool: "private-pool",
+          freshness: "current",
+        },
+        request_id: "private-request",
+      },
+    ],
+  });
+  expect(findingContextForAskJul(diagnosis)).toEqual({
+    schema: "jul.diagnosis.v1",
+    code: "traffic.decision_observed",
+    conclusion: "observed",
+    freshness: "current",
+    evidence: [
+      { kind: "observed", source_id: "access_log.tail", fact_code: "pacing_child_refusal" },
+    ],
+  });
 });
 
 function response(data: unknown, status = 200): Response {
@@ -559,7 +600,9 @@ describe("Ask Jul Help", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Return to Diagnose" }));
     expect(await screen.findByRole("heading", { name: "Cache decision" })).toBeVisible();
-    expect(screen.getByLabelText("Host (with port when not 80/443)")).toHaveValue("127.0.0.1:18081");
+    expect(screen.getByLabelText("Host (with port when not 80/443)")).toHaveValue(
+      "127.0.0.1:18081",
+    );
     expect(screen.getByLabelText("Path (no query)")).toHaveValue("/api/");
   });
 

@@ -1607,6 +1607,23 @@ downlink suggests an 80% ceiling, and the preview shows how long a 1 GiB body
 takes at the configured rate. Enabling waits only for in-flight bodies on
 opted-in routes; see the [upload pacing reference](upload-pacing.md).
 
+Each pacing card supports named hard-capped pools. In managed mode, add or
+tune a pool in **Traffic Controls**, then select the route in **Route
+bindings**. From a static or proxy route, **Open pacing pools in Traffic
+Controls** takes you to the same editor. Eligible unbound routes still use
+the parent directly.
+**Use idle reserved capacity** is independent for each direction. Preview the
+affected request methods and scheduling policy before applying. Turning the
+switch off keeps the caps and saves the reservations for later use. In
+file-owned mode, the card and pool definitions are read-only and show the
+TOML handoff. The route's generated TOML shows its current binding.
+
+**Observed for named pools** shows aggregate scheduler evidence, including
+settled throughput and reclaim activity. These observations cannot identify
+the cause of a single request or establish wire throughput. Use the
+**Diagnose** link and supply the host, path, method and request ID to
+look for a recorded parent or child admission refusal.
+
 Cache intentionally has no `cache_set`. The editor regenerates the complete
 seven-field `[cache]` table from the exact raw fetch and keeps the candidate and
 its `base_version` together in memory. It always stages and never offers Apply

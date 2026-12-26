@@ -183,7 +183,7 @@ const (
 // temporary deadline, as Go's HTTP/1 server does. After takeover, a connection
 // is outside the budget. As with net/http writers, the wrapped writer must not
 // be used concurrently or after ServeHTTP returns.
-func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (Middleware, error) {
+func DownloadPacing(budget downloadbudget.PacingBudget, opts DownloadPacingOptions) (Middleware, error) {
 	if budget == nil || opts.WriteTimeout <= 0 || opts.WaitTimeout <= 0 || opts.OnSelection == nil {
 		return nil, downloadbudget.ErrInvalid
 	}
@@ -245,6 +245,31 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 				refuseDownloadPacingRequest(w, r, opts)
 				return
 			}
+			var slot downloadbudget.PacingTransferSlot
+			var tracked downloadbudget.Selection
+			trackedSelection, hasTrackedSelection := downloadbudget.SelectionFromContext(r.Context())
+			if selection == DownloadPacingSelected && hasTrackedSelection && trackedSelection.Pacer != nil {
+				tracked = trackedSelection
+				if tracked.Lease != nil {
+					if err := tracked.Lease.Begin(); err != nil {
+						opts.OnSelection(DownloadPacingRejectedUnavailableBudget)
+						refuseDownloadPacingRequest(w, r, opts)
+						return
+					}
+				}
+				var err error
+				slot, err = budget.PacingReserveTransfer()
+				if err != nil {
+					opts.OnSelection(DownloadPacingRejectedUnavailableBudget)
+					recordPacingBudgetFailure(r.Context(), "download", budget, err)
+					refuseDownloadPacingRequest(w, r, opts)
+					return
+				}
+				defer slot.Release()
+				if tracked.Lease != nil {
+					tracked.Lease.Done()
+				}
+			}
 			if selection == DownloadPacingSelected && (r.ProtoMajor == 2 || r.ProtoMajor == 3) {
 				minimum := downloadbudget.MaxChunk
 				if r.ProtoMajor == 3 {
@@ -252,7 +277,7 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 				}
 				// A closed budget cannot be reconfigured; let the writer
 				// preserve its existing pre/post-commit error semantics.
-				lease, err := budget.ProtectMinimumBurst(minimum)
+				lease, err := budget.PacingProtectMinimumBurst(minimum)
 				if err != nil && !errors.Is(err, downloadbudget.ErrClosed) {
 					opts.OnSelection(DownloadPacingRejectedUnavailableBudget)
 					refuseDownloadPacingRequest(w, r, opts)
@@ -269,7 +294,7 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 			}
 			serverHeaders := w.Header().Clone()
 			pw := &downloadPacingWriter{
-				ResponseWriter: w, ctx: r.Context(), budget: budget, opts: opts,
+				ResponseWriter: w, ctx: r.Context(), budget: budget, slot: slot, opts: opts,
 				controller: http.NewResponseController(w), h3: r.ProtoMajor == 3,
 				h1: r.ProtoMajor == 1, h2: r.ProtoMajor == 2, h1Length: -1, h3Length: -1,
 			}
@@ -372,6 +397,11 @@ func BoundPacingRefusalCleanup(w http.ResponseWriter, r *http.Request) error {
 	return owner.AbortForConnectionClose()
 }
 
+// NamedPacingModeUnsupported excludes tunnels and gRPC from named budgets.
+func NamedPacingModeUnsupported(r *http.Request) bool {
+	return !pacingKnownProtocol(r) || pacingUpgradeRequest(r) || unsupportedUpload(r)
+}
+
 type pacingPostAdmissionKey struct{}
 
 // DownloadPacingPostSelected reports whether this request uses the POST
@@ -389,7 +419,7 @@ func AdmitDownloadPacing(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), pw.opts.PostAdmissionTimeout)
-	grant, err := pw.budget.Acquire(ctx, 1)
+	grant, err := pw.acquire(ctx, 1)
 	if grant != nil {
 		err = errors.Join(err, grant.Settle(0))
 	}
@@ -416,6 +446,7 @@ func AdmitDownloadPacing(w http.ResponseWriter, r *http.Request) bool {
 		reason, status = "timeout", http.StatusTooManyRequests
 	}
 	SetPacingReason(r.Context(), "download_admission_"+reason)
+	recordPacingBudgetFailure(r.Context(), "download", pw.budget, err)
 	if pw.opts.OnPostAdmissionRefusal != nil {
 		pw.opts.OnPostAdmissionRefusal(reason)
 	}
@@ -452,7 +483,8 @@ func clearPacingBodyHeaders(header http.Header) {
 type downloadPacingWriter struct {
 	http.ResponseWriter
 	ctx              context.Context
-	budget           *downloadbudget.Budget
+	budget           downloadbudget.PacingBudget
+	slot             downloadbudget.PacingTransferSlot
 	opts             DownloadPacingOptions
 	controller       *http.ResponseController
 	deadlines        *pacingDeadlines
@@ -473,6 +505,13 @@ type downloadPacingWriter struct {
 	h3Serialized     bool
 	sendTimeout      time.Duration
 	h1BodyStop       *pacingHTTP1BodyStop
+}
+
+func (w *downloadPacingWriter) acquire(ctx context.Context, want int64) (downloadbudget.PacingGrant, error) {
+	if w.slot != nil {
+		return w.slot.Acquire(ctx, want)
+	}
+	return w.budget.PacingAcquire(ctx, want)
 }
 
 func (w *downloadPacingWriter) recordFailure() {
@@ -1107,7 +1146,7 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 	total := 0
 	for total < len(p) {
 		want := int64(len(p) - total)
-		var grant *downloadbudget.Grant
+		var grant downloadbudget.PacingGrant
 		var err error
 		waitTimeout, waitCause := w.opts.WaitTimeout, error(ErrDownloadPacingWaitTimeout)
 		if w.sendTimeout > 0 && w.sendTimeout < waitTimeout {
@@ -1116,11 +1155,11 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 		waitCtx, cancel := context.WithTimeoutCause(w.deadlines.ctx, waitTimeout, waitCause)
 		if w.h3 && !w.h3Serialized {
 			minimum := min(want, pacingHTTP3BufferSize-w.h3Written)
-			grant, err = w.budget.AcquireAtLeast(waitCtx, want, minimum)
+			grant, err = w.acquireAtLeast(waitCtx, want, minimum)
 		} else if w.h2 {
-			grant, err = w.budget.AcquireAtLeast(waitCtx, want, want)
+			grant, err = w.acquireAtLeast(waitCtx, want, want)
 		} else {
-			grant, err = w.budget.Acquire(waitCtx, want)
+			grant, err = w.acquire(waitCtx, want)
 		}
 		waitCause = context.Cause(waitCtx)
 		waitErr := waitCtx.Err()
@@ -1179,7 +1218,14 @@ func (w *downloadPacingWriter) writeUnbudgeted(p []byte) (n int, err error) {
 	return n, writeErr
 }
 
-func (w *downloadPacingWriter) writeGrant(p []byte, grant *downloadbudget.Grant) (n int, err error) {
+func (w *downloadPacingWriter) acquireAtLeast(ctx context.Context, want, minimum int64) (downloadbudget.PacingGrant, error) {
+	if w.slot != nil {
+		return w.slot.AcquireAtLeast(ctx, want, minimum)
+	}
+	return w.budget.PacingAcquireAtLeast(ctx, want, minimum)
+}
+
+func (w *downloadPacingWriter) writeGrant(p []byte, grant downloadbudget.PacingGrant) (n int, err error) {
 	// If the underlying writer panics, conservatively charge the whole grant.
 	settle := grant.Size()
 	defer func() {

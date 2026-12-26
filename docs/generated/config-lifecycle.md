@@ -17,11 +17,11 @@ are deterministic renderings of it. Conceptual reload behavior is described in
 
 | Measure | Count |
 | --- | --- |
-| Schema paths (containers included) | 568 |
-| Schema leaves (configurable values) | 475 |
-| Registry entries | 475 |
+| Schema paths (containers included) | 580 |
+| Schema leaves (configurable values) | 485 |
+| Registry entries | 485 |
 | Startup-consumed entries | 49 |
-| Class `hot_reload` | 413 |
+| Class `hot_reload` | 423 |
 | Class `restart_required` | 49 |
 | Class `new_listener_only` | 7 |
 | Class `ignored_deprecated` | 4 |
@@ -209,7 +209,11 @@ value is compared as a digest so no secret material leaves the process.
 | `compression.types` | `hot_reload` | `compression` | — | the compression middleware is rebuilt with the handler tree on each successful reload |
 | `download_pacing.burst_bytes` | `hot_reload` | `download_pacing` | — | enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored |
 | `download_pacing.enabled` | `hot_reload` | `download_pacing` | — | the process-owned budget is published with the handler generation; enable waits for existing unpaced requests to finish |
+| `download_pacing.lend_unused_capacity` | `hot_reload` | `download_pacing` | — | publishes the direction's scheduler mode; existing grants settle normally while new eligible work follows the selected lending policy |
 | `download_pacing.rate_bytes_per_second` | `hot_reload` | `download_pacing` | — | enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored |
+| `download_pacing.subpools.*.burst_bytes` | `hot_reload` | `download_pacing` | — | retained child tuning preserves pool identity; route fences apply only when eligible route bindings change |
+| `download_pacing.subpools.*.rate_bytes_per_second` | `hot_reload` | `download_pacing` | — | retained child tuning preserves pool identity; route fences apply only when eligible route bindings change |
+| `download_pacing.subpools.*.reserved_rate_bytes_per_second` | `hot_reload` | `download_pacing` | — | reservations publish with the parent scheduler and are active only when lending is enabled; retained tuning preserves pool identity |
 | `egress.allow` | `hot_reload` | `egress` | — | the candidate egress policy is compiled during Prepare and published as an immutable generation; auth, plugin, Consul/Kubernetes discovery and process-lifetime PKI clients select that generation without reusing earlier H1/H2 pools, while retired transports/workers drain with their bounded owner generation (#94) |
 | `egress.enabled` | `hot_reload` | `egress` | — | the candidate egress policy is compiled during Prepare and published as an immutable generation; auth, plugin, Consul/Kubernetes discovery and process-lifetime PKI clients select that generation without reusing earlier H1/H2 pools, while retired transports/workers drain with their bounded owner generation (#94) |
 | `global.access_log` | `ignored_deprecated` | `access_log` | deprecated, ignored | superseded by observability.access_log; no runtime consumer reads it |
@@ -354,6 +358,7 @@ value is compared as a digest so no secret material leaves the process.
 | `servers.*.locations.*.deny` | `hot_reload` | `access_control` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.directory_listing` | `hot_reload` | `static_files` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.download_pacing_post` | `hot_reload` | `download_pacing` | — | POST eligibility is published with the handler generation under the download pacing selection fence |
+| `servers.*.locations.*.download_pacing_subpool` | `hot_reload` | `download_pacing` | — | the route's child selection is published with the serving generation; affected route requests are fenced while bindings change |
 | `servers.*.locations.*.expires` | `hot_reload` | `headers` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.fastcgi_params.*` | `hot_reload` | `fastcgi` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.fastcgi_pass` | `hot_reload` | `fastcgi` | — | the handler tree is rebuilt from the effective config on each successful reload |
@@ -424,6 +429,7 @@ value is compared as a digest so no secret material leaves the process.
 | `servers.*.locations.*.upload_admission_timeout` | `hot_reload` | `upload_pacing` | — | route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers |
 | `servers.*.locations.*.upload_max_duration` | `hot_reload` | `upload_pacing` | — | route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers |
 | `servers.*.locations.*.upload_pacing_methods` | `hot_reload` | `upload_pacing` | — | method eligibility is published with the handler generation under the upload pacing selection fence |
+| `servers.*.locations.*.upload_pacing_subpool` | `hot_reload` | `upload_pacing` | — | the route's child selection is published with the serving generation; affected route requests are fenced while bindings change |
 | `servers.*.locations.*.upload_read_stall_timeout` | `hot_reload` | `upload_pacing` | — | route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers |
 | `servers.*.locations.*.uwsgi_pass` | `hot_reload` | `uwsgi` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.waf.block_status` | `hot_reload` | `waf` | — | the WAF policy is rebuilt on each successful reload |
@@ -503,9 +509,13 @@ value is compared as a digest so no secret material leaves the process.
 | `upload_pacing.admission_timeout` | `hot_reload` | `upload_pacing` | — | timeouts are rebuilt with the handler generation and apply to uploads admitted afterwards; admitted uploads keep their original bounds |
 | `upload_pacing.burst_bytes` | `hot_reload` | `upload_pacing` | — | enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence upload selections and disabled values are stored |
 | `upload_pacing.enabled` | `hot_reload` | `upload_pacing` | — | the process-owned upload budget is published with the handler generation; enable waits for in-flight unpaced body-bearing requests to finish |
+| `upload_pacing.lend_unused_capacity` | `hot_reload` | `upload_pacing` | — | publishes the direction's scheduler mode; existing grants settle normally while new eligible work follows the selected lending policy |
 | `upload_pacing.max_upload_duration` | `hot_reload` | `upload_pacing` | — | timeouts are rebuilt with the handler generation and apply to uploads admitted afterwards; admitted uploads keep their original bounds |
 | `upload_pacing.rate_bytes_per_second` | `hot_reload` | `upload_pacing` | — | enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence upload selections and disabled values are stored |
 | `upload_pacing.read_stall_timeout` | `hot_reload` | `upload_pacing` | — | timeouts are rebuilt with the handler generation and apply to uploads admitted afterwards; admitted uploads keep their original bounds |
+| `upload_pacing.subpools.*.burst_bytes` | `hot_reload` | `upload_pacing` | — | retained child tuning preserves pool identity; route fences apply only when eligible route bindings change |
+| `upload_pacing.subpools.*.rate_bytes_per_second` | `hot_reload` | `upload_pacing` | — | retained child tuning preserves pool identity; route fences apply only when eligible route bindings change |
+| `upload_pacing.subpools.*.reserved_rate_bytes_per_second` | `hot_reload` | `upload_pacing` | — | reservations publish with the parent scheduler and are active only when lending is enabled; retained tuning preserves pool identity |
 | `upstreams.*.backend_tls.ca_file` | `hot_reload` | `backend_tls` | digest | the resolved policy is part of the pool's identity, so a changed policy — including a certificate rotated in place — rebuilds the pool and its probe client on the next successful reload |
 | `upstreams.*.backend_tls.ca_mode` | `hot_reload` | `backend_tls` | — | the resolved policy is part of the pool's identity, so a changed policy — including a certificate rotated in place — rebuilds the pool and its probe client on the next successful reload |
 | `upstreams.*.backend_tls.client_cert` | `hot_reload` | `backend_tls` | digest | the resolved policy is part of the pool's identity, so a changed policy — including a certificate rotated in place — rebuilds the pool and its probe client on the next successful reload |

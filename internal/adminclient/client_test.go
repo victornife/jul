@@ -629,6 +629,46 @@ func TestOperationsDefensiveCopy(t *testing.T) {
 	}
 }
 
+func TestPatchPreviewAndPreparedMutationUseVersionedSparseContract(t *testing.T) {
+	const operations = `[{"op":"download_pacing_subpool_set","subpool_name":"exports","subpool":{"rate_bytes_per_second":1200000}}]`
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/config/patch", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("preview request = %s %s content-type=%q", r.Method, r.URL.Path, r.Header.Get("Content-Type"))
+		}
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode preview body: %v", err)
+		}
+		if string(body["base_version"]) != `"base-1"` || string(body["ops"]) != operations {
+			t.Errorf("preview body = %s", body)
+		}
+		_, _ = io.WriteString(w, `{"ok":true,"base_version":"base-1","valid":true}`)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	c, err := New(Config{Endpoint: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ConfigPatchRequest{
+		BaseVersion: "base-1",
+		Ops:         []json.RawMessage{json.RawMessage(strings.TrimSuffix(strings.TrimPrefix(operations, "["), "]"))},
+	}
+	if _, err := c.PreviewPatch(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := c.PreparePatch(req, "stage_restart", "stable-key_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Operation.Path != "/api/v1/config/patch/apply" || prepared.Operation.Method != http.MethodPost ||
+		prepared.ContentType != "application/json" || prepared.IdempotencyKey != "stable-key_1" ||
+		prepared.Query.Get("mode") != "stage_restart" {
+		t.Fatalf("prepared patch = %+v", prepared)
+	}
+}
+
 func TestX509SystemPoolSanityForCoverage(t *testing.T) {
 	if _, err := x509.SystemCertPool(); err != nil {
 		t.Logf("system pool unavailable in this environment: %v", err)

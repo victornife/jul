@@ -28,25 +28,27 @@ type requestScopeKey struct{}
 // single allocation attached by RequestID's initial r.WithContext call, avoiding
 // repeated http.Request and context.valueCtx clones down the hot path.
 type requestScope struct {
-	requestID          string
-	labels             *HTTPMetricLabels
-	upstreamReason     *upstreamReasonHolder
-	pacingReason       *upstreamReasonHolder
-	traffic            *atomic.Uint32
-	rateDecision       *atomic.Pointer[RateDecision]
-	attempts           *upstreamAttemptsHolder
-	clientPath         *upstreamReasonHolder
-	policyWriter       *policyWriter
-	httpObservation    *HTTPObservation
-	labelsBuf          HTTPMetricLabels
-	reasonBuf          upstreamReasonHolder
-	pacingBuf          upstreamReasonHolder
-	trafficBuf         atomic.Uint32
-	requestIDGenerated bool
-	rateDecisionBuf    atomic.Pointer[RateDecision]
-	attemptsBuf        upstreamAttemptsHolder
-	clientPathBuf      upstreamReasonHolder
-	httpObservationBuf HTTPObservation
+	requestID            string
+	labels               *HTTPMetricLabels
+	upstreamReason       *upstreamReasonHolder
+	pacingReason         *upstreamReasonHolder
+	pacingAttribution    *pacingAttributionHolder
+	traffic              *atomic.Uint32
+	rateDecision         *atomic.Pointer[RateDecision]
+	attempts             *upstreamAttemptsHolder
+	clientPath           *upstreamReasonHolder
+	policyWriter         *policyWriter
+	httpObservation      *HTTPObservation
+	labelsBuf            HTTPMetricLabels
+	reasonBuf            upstreamReasonHolder
+	pacingBuf            upstreamReasonHolder
+	pacingAttributionBuf pacingAttributionHolder
+	trafficBuf           atomic.Uint32
+	requestIDGenerated   bool
+	rateDecisionBuf      atomic.Pointer[RateDecision]
+	attemptsBuf          upstreamAttemptsHolder
+	clientPathBuf        upstreamReasonHolder
+	httpObservationBuf   HTTPObservation
 }
 
 func requestScopeFrom(ctx context.Context) *requestScope {
@@ -61,6 +63,7 @@ func cloneRequestScope(ctx context.Context) *requestScope {
 			labels:             prev.labels,
 			upstreamReason:     prev.upstreamReason,
 			pacingReason:       prev.pacingReason,
+			pacingAttribution:  prev.pacingAttribution,
 			traffic:            prev.traffic,
 			rateDecision:       prev.rateDecision,
 			attempts:           prev.attempts,
@@ -95,6 +98,7 @@ func RequestID() Middleware {
 			w.Header().Set(HeaderRequestID, id)
 			scope := &requestScope{requestID: id, requestIDGenerated: generated}
 			scope.pacingReason = &scope.pacingBuf
+			scope.pacingAttribution = &scope.pacingAttributionBuf
 			ctx := context.WithValue(r.Context(), requestScopeKey{}, scope)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

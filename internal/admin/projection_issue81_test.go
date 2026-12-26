@@ -6,6 +6,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -133,7 +134,8 @@ func TestDownloadPacingProjectionAndDiff(t *testing.T) {
 	before := issue80BaseConfig()
 	after := issue80BaseConfig()
 	after.DownloadPacing = &config.DownloadPacingConfig{RateBytesPerSecond: 262144, BurstBytes: 65536}
-	if got := projectIssue81TrafficControls(before).DownloadPacing; got != (DownloadPacingProjection{Available: config.DownloadPacingAvailable}) {
+	if got := projectIssue81TrafficControls(before).DownloadPacing; !got.Available || got.Enabled ||
+		got.RateBytesPerSecond != 0 || got.BurstBytes != 0 || len(got.Subpools) != 0 {
 		t.Fatalf("omitted pacing projection = %#v", got)
 	}
 	diff := diffConfigs(before, after)
@@ -364,7 +366,7 @@ func TestDownloadPacingPatchPreservesValuesAndValidation(t *testing.T) {
 		if _, err := applyPatch(c, patchRequest{Op: op.Op, DownloadPacing: invalid}); err == nil {
 			t.Fatalf("accepted invalid pacing patch: %#v", invalid)
 		}
-		if *c.DownloadPacing != before {
+		if !reflect.DeepEqual(*c.DownloadPacing, before) {
 			t.Fatalf("rejected patch changed config: %#v", c.DownloadPacing)
 		}
 	}

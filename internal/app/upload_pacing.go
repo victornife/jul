@@ -4,6 +4,7 @@
 package app
 
 import (
+	"net/http"
 	"time"
 
 	"jul/internal/config"
@@ -12,13 +13,23 @@ import (
 	"jul/internal/observability"
 )
 
+func selectUploadPacingBudget(manager *downloadbudget.SubpoolManager, loc config.LocationConfig) (downloadbudget.PacingBudget, error) {
+	if manager == nil {
+		return nil, downloadbudget.ErrClosed
+	}
+	if loc.UploadPacingSubpool == "" {
+		return manager, nil
+	}
+	return manager.Select(loc.UploadPacingSubpool)
+}
+
 // uploadPacingMiddleware returns the route's request-body pacing layer. A
 // route that is not opted in only releases the boundary's unpaced lease, so
 // enabling upload pacing never waits for bodies outside its scope. It wraps
 // WAF inspection, which admits after its header phase and then reads the paced
 // body; routes without inspection admit inside the proxy, after upstream
 // admission.
-func uploadPacingMiddleware(c *config.Config, srv config.ServerConfig, loc config.LocationConfig, metrics *observability.Metrics) middleware.Middleware {
+func uploadPacingMiddleware(c *config.Config, srv config.ServerConfig, loc config.LocationConfig, subpools *downloadbudget.SubpoolManager, metrics *observability.Metrics) middleware.Middleware {
 	if len(loc.UploadPacingMethods) == 0 {
 		var opts middleware.UploadPacingOptions
 		if metrics != nil {
@@ -45,7 +56,38 @@ func uploadPacingMiddleware(c *config.Config, srv config.ServerConfig, loc confi
 		opts.OnRefusal = metrics.ObserveUploadPacingRefusal
 		opts.OnFailure = metrics.ObserveUploadPacingFailure
 	}
-	return middleware.UploadPacing(opts)
+	pacing := middleware.UploadPacing(opts)
+	return func(next http.Handler) http.Handler {
+		handler := pacing(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			selection, selected := downloadbudget.UploadSelectionFromContext(r.Context())
+			pacedBody := methods[r.Method] && r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0
+			if selected && pacedBody && c.UploadPacing != nil && c.UploadPacing.Enabled &&
+				selection.Pacer == nil && selection.Err == nil {
+				if selection.Lease != nil {
+					if err := selection.Lease.Begin(); err != nil {
+						selection.Err = err
+					}
+				}
+				if selection.Err == nil {
+					if subpools == nil {
+						if selection.Budget == nil {
+							selection.Err = downloadbudget.ErrClosed
+						}
+					} else {
+						pool, err := selectUploadPacingBudget(subpools, loc)
+						if err != nil {
+							selection.Err = err
+						} else {
+							selection.Pacer = pool
+						}
+					}
+				}
+				r = r.WithContext(downloadbudget.WithUploadSelection(r.Context(), selection))
+			}
+			handler.ServeHTTP(w, r)
+		})
+	}
 }
 
 func listenerReadTimeout(c *config.Config, listen string) time.Duration {
@@ -55,15 +97,16 @@ func listenerReadTimeout(c *config.Config, listen string) time.Duration {
 	return 0
 }
 
-func uploadPacingSnapshot(manager *downloadbudget.Manager, metrics *observability.Metrics) func() observability.DownloadPacingMetricsSnapshot {
+func uploadPacingSnapshot(manager *downloadbudget.SubpoolManager, metrics *observability.Metrics) func() observability.DownloadPacingMetricsSnapshot {
 	return func() observability.DownloadPacingMetricsSnapshot {
-		snapshot, enabled := manager.Snapshot()
+		snapshot := manager.Snapshot()
 		return observability.DownloadPacingMetricsSnapshot{
-			Enabled: enabled, RateBytesPerSecond: snapshot.Policy.Rate, BurstBytes: snapshot.Policy.Burst,
+			Enabled: manager.Enabled(), RateBytesPerSecond: snapshot.Policy.Rate, BurstBytes: snapshot.Policy.Burst,
 			Waiters: snapshot.Waiters, Outstanding: snapshot.Outstanding,
 			ReservedBytes: snapshot.ReservedBytes, ChargedBytes: snapshot.ChargedBytes,
 			Waits: snapshot.Waits, QueueRejected: snapshot.QueueRejected, AvailableBytes: snapshot.AvailableBytes,
 			UploadRefusals: metrics.UploadPacingRefusalCount(), UploadFailures: metrics.UploadPacingFailureCount(),
+			Subpools: manager.LiveSubpoolSnapshots(),
 		}
 	}
 }

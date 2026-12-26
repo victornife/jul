@@ -406,7 +406,7 @@ func applyGlobalRateLimitSet(c *config.Config, p *rateLimitPatch) (string, error
 }
 
 func applyDownloadPacingSet(c *config.Config, p *downloadPacingPatch) (string, error) {
-	if p == nil || (p.Enabled == nil && p.RateBytesPerSecond == nil && p.BurstBytes == nil) {
+	if p == nil || (p.Enabled == nil && p.RateBytesPerSecond == nil && p.BurstBytes == nil && p.LendUnusedCapacity == nil) {
 		return "", fmt.Errorf("download_pacing_set: at least one field is required")
 	}
 	var before config.DownloadPacingConfig
@@ -422,6 +422,9 @@ func applyDownloadPacingSet(c *config.Config, p *downloadPacingPatch) (string, e
 	}
 	if p.BurstBytes != nil {
 		next.BurstBytes = *p.BurstBytes
+	}
+	if p.LendUnusedCapacity != nil {
+		next.LendUnusedCapacity = *p.LendUnusedCapacity
 	}
 	if next.RateBytesPerSecond < 0 || next.RateBytesPerSecond > downloadbudget.MaxRate {
 		return "", fmt.Errorf("download_pacing_set: rate_bytes_per_second must be between 0 and %d", downloadbudget.MaxRate)
@@ -443,10 +446,104 @@ func applyDownloadPacingSet(c *config.Config, p *downloadPacingPatch) (string, e
 	if before.BurstBytes != next.BurstBytes {
 		changed = append(changed, "burst_bytes")
 	}
+	if before.LendUnusedCapacity != next.LendUnusedCapacity {
+		changed = append(changed, "lend_unused_capacity")
+	}
 	if c.DownloadPacing != nil || len(changed) != 0 {
 		c.DownloadPacing = &next
 	}
 	return summarizeChangedFields("download pacing", changed), nil
+}
+
+func applyPacingSubpoolSet(c *config.Config, download bool, rawName string, p *pacingSubpoolPatch) (string, error) {
+	direction := "upload"
+	var parentRate, parentBurst int64
+	var pools map[string]config.PacingSubpoolConfig
+	if download {
+		direction = "download"
+		if c.DownloadPacing == nil {
+			return "", fmt.Errorf("download_pacing_subpool_set: download_pacing policy is required")
+		}
+		parentRate, parentBurst = c.DownloadPacing.RateBytesPerSecond, c.DownloadPacing.BurstBytes
+		pools = c.DownloadPacing.Subpools
+	} else {
+		if c.UploadPacing == nil {
+			return "", fmt.Errorf("upload_pacing_subpool_set: upload_pacing policy is required")
+		}
+		parentRate, parentBurst = c.UploadPacing.RateBytesPerSecond, c.UploadPacing.BurstBytes
+		pools = c.UploadPacing.Subpools
+	}
+	op := direction + "_pacing_subpool_set"
+	name := strings.TrimSpace(rawName)
+	if name == "" {
+		return "", fmt.Errorf("%s: subpool_name is required", op)
+	}
+	if p == nil || (p.RateBytesPerSecond == nil && p.BurstBytes == nil && p.ReservedRateBytesPerSecond == nil) {
+		return "", fmt.Errorf("%s: at least one subpool field is required", op)
+	}
+	before, exists := pools[name]
+	next := before
+	if p.RateBytesPerSecond != nil {
+		next.RateBytesPerSecond = *p.RateBytesPerSecond
+	}
+	if p.BurstBytes != nil {
+		next.BurstBytes = *p.BurstBytes
+	}
+	if p.ReservedRateBytesPerSecond != nil {
+		next.ReservedRateBytesPerSecond = *p.ReservedRateBytesPerSecond
+	}
+	if next.RateBytesPerSecond < 0 || next.RateBytesPerSecond > parentRate {
+		return "", fmt.Errorf("%s: rate_bytes_per_second must be between 0 and the parent rate (%d)", op, parentRate)
+	}
+	if next.BurstBytes < 0 || next.BurstBytes > parentBurst {
+		return "", fmt.Errorf("%s: burst_bytes must be between 0 and the parent burst (%d)", op, parentBurst)
+	}
+	if next.ReservedRateBytesPerSecond < 0 || next.ReservedRateBytesPerSecond > next.RateBytesPerSecond {
+		return "", fmt.Errorf("%s: reserved_rate_bytes_per_second must be between 0 and the subpool rate", op)
+	}
+	if pools == nil {
+		pools = make(map[string]config.PacingSubpoolConfig)
+	}
+	pools[name] = next
+	if download {
+		c.DownloadPacing.Subpools = pools
+	} else {
+		c.UploadPacing.Subpools = pools
+	}
+	if !exists {
+		return fmt.Sprintf("%s pacing subpool %q added", direction, name), nil
+	}
+	return fmt.Sprintf("%s pacing subpool %q updated", direction, name), nil
+}
+
+func removePacingSubpool(c *config.Config, download bool, rawName string) (string, error) {
+	direction := "upload"
+	op := "upload_pacing_subpool_remove"
+	name := strings.TrimSpace(rawName)
+	if download {
+		direction, op = "download", "download_pacing_subpool_remove"
+	}
+	if name == "" {
+		return "", fmt.Errorf("%s: subpool_name is required", op)
+	}
+	if download {
+		if c.DownloadPacing == nil {
+			return "", fmt.Errorf("%s: download_pacing policy is not configured", op)
+		}
+		if _, ok := c.DownloadPacing.Subpools[name]; !ok {
+			return "", fmt.Errorf("%s: subpool %q does not exist", op, name)
+		}
+		delete(c.DownloadPacing.Subpools, name)
+	} else {
+		if c.UploadPacing == nil {
+			return "", fmt.Errorf("%s: upload_pacing policy is not configured", op)
+		}
+		if _, ok := c.UploadPacing.Subpools[name]; !ok {
+			return "", fmt.Errorf("%s: subpool %q does not exist", op, name)
+		}
+		delete(c.UploadPacing.Subpools, name)
+	}
+	return fmt.Sprintf("%s pacing subpool %q removed", direction, name), nil
 }
 
 // applyUploadPacingTimers sets a route's upload timer overrides. They apply to
@@ -496,7 +593,7 @@ func applyUploadPacingTimers(srv *config.ServerConfig, loc *config.LocationConfi
 
 func applyUploadPacingSet(c *config.Config, p *uploadPacingPatch) (string, error) {
 	if p == nil || (p.Enabled == nil && p.RateBytesPerSecond == nil && p.BurstBytes == nil &&
-		p.AdmissionTimeout == nil && p.ReadStallTimeout == nil && p.MaxUploadDuration == nil) {
+		p.LendUnusedCapacity == nil && p.AdmissionTimeout == nil && p.ReadStallTimeout == nil && p.MaxUploadDuration == nil) {
 		return "", fmt.Errorf("upload_pacing_set: at least one field is required")
 	}
 	var before config.UploadPacingConfig
@@ -512,6 +609,9 @@ func applyUploadPacingSet(c *config.Config, p *uploadPacingPatch) (string, error
 	}
 	if p.BurstBytes != nil {
 		next.BurstBytes = *p.BurstBytes
+	}
+	if p.LendUnusedCapacity != nil {
+		next.LendUnusedCapacity = *p.LendUnusedCapacity
 	}
 	durations := []struct {
 		name string
@@ -548,6 +648,9 @@ func applyUploadPacingSet(c *config.Config, p *uploadPacingPatch) (string, error
 	}
 	if before.BurstBytes != next.BurstBytes {
 		changed = append(changed, "burst_bytes")
+	}
+	if before.LendUnusedCapacity != next.LendUnusedCapacity {
+		changed = append(changed, "lend_unused_capacity")
 	}
 	if before.AdmissionTimeout != next.AdmissionTimeout {
 		changed = append(changed, "admission_timeout")

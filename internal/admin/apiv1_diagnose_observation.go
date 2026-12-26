@@ -225,7 +225,45 @@ func (s *Server) classifyTrafficRecord(live server.LiveSnapshot, d adminapi.Diag
 	for _, direction := range []string{"download", "upload"} {
 		for _, category := range []string{"queue_full", "timeout", "unavailable"} {
 			if record.PacingReason == direction+"_admission_"+category {
+				simulation, _ := s.simulateServing(live, d.Scope)
+				if simulation.Selected == nil || simulation.Location == nil {
+					d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable,
+						"The request is paced, but its selected route cannot be verified against the current serving generation."
+					return d
+				}
+				expectedPool := simulation.Location.DownloadPacingSubpool
+				if direction == "upload" {
+					expectedPool = simulation.Location.UploadPacingSubpool
+				}
+				attributionPresent := record.PacingDirection != "" || record.PacingTier != "" || record.PacingPool != ""
+				tier, pool := record.PacingTier, record.PacingPool
+				if !attributionPresent {
+					if expectedPool != "" {
+						d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable,
+							"The request record predates named-pool attribution; the pacing tier cannot be identified safely."
+						return d
+					}
+					tier = "parent"
+				} else if record.PacingDirection != direction ||
+					(tier != "parent" && tier != "child") ||
+					(tier == "child" && pool == "") ||
+					(tier == "parent" && pool != "" && pool != expectedPool) {
+					d.Code, d.Summary = adminapi.DiagnosisInconsistent,
+						"The request's pacing reason conflicts with its recorded direction or tier attribution."
+					return d
+				}
+				if (expectedPool == "" && (tier != "parent" || pool != "")) ||
+					(expectedPool != "" && pool != expectedPool) {
+					d.Code, d.Summary = adminapi.DiagnosisInconsistent,
+						"The request's recorded pacing pool does not match the selected route's current binding."
+					return d
+				}
 				add(direction+"_pacing", "before_upstream_dispatch", category)
+				d.Evidence[len(d.Evidence)-1].Traffic.Direction = direction
+				d.Evidence[len(d.Evidence)-1].Traffic.Tier = tier
+				d.Evidence[len(d.Evidence)-1].Traffic.Reason = record.PacingReason
+				d.Evidence[len(d.Evidence)-1].Traffic.Pool = pool
+				d.Evidence[len(d.Evidence)-1].Traffic.Freshness = "current"
 				if direction == "download" {
 					d.NextCheck.Docs = "docs/download-pacing.md"
 				} else {
