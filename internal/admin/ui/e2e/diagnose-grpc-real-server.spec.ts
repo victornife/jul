@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 
+import { selectDiagnostic } from "./diagnostic-picker";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -310,7 +311,7 @@ use_reflection = true
         expect(await reflected.json()).toEqual({ message: "mTLS" });
         await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
         await page.goto(`${adminURL}/operations/diagnose`);
-        await page.locator('input[type="radio"][value="backend_tls"]').press("Space");
+        await selectDiagnostic(page, "backend_tls");
         for (const [route, transport] of [["grpc-mtls-native", "grpc"], ["grpc-mtls-transcode", "grpc_transcode"]] as const) {
           const raw = await api.post("/api/v1/diagnose", { data: { question: "backend_tls", route_id: route } });
           expect(raw.ok(), await raw.text()).toBe(true);
@@ -366,9 +367,7 @@ use_reflection = true
 
         await page.setExtraHTTPHeaders({ Authorization: `Bearer ${token}` });
         await page.goto(`${adminURL}/operations/diagnose`);
-        await page
-          .getByRole("radio", { name: "What happened to this gRPC request?" })
-          .press("Space");
+        await selectDiagnostic(page, "grpc");
         await page.getByLabel("Method", { exact: true }).fill("POST");
         await page.getByLabel("Host (with port when not 80/443)").fill(listen);
         const followLifecycle = async (id: string, outcome: string, status: number) => {
@@ -393,7 +392,7 @@ use_reflection = true
             "diagnose", "--question", "lifecycle", "--method", "POST", "--host",
             listen, "--path", "/v1/echo", "--request-id", id,
           ).diagnosis))).toEqual(stable(observed));
-          await page.getByRole("radio", { name: "What happened in this exact request?" }).press("Space");
+          await selectDiagnostic(page, "lifecycle");
           await page.getByLabel("Path (no query)").fill("/v1/echo");
           await page.getByLabel("Request ID (X-Request-ID)").fill(id);
           const response = page.waitForResponse((res) => res.url().endsWith("/api/v1/diagnose"));
@@ -404,7 +403,7 @@ use_reflection = true
         };
         await followLifecycle("grpc-rejected", "mapping_rejected", 400);
         await followLifecycle("grpc-application-status", "application_status", 404);
-        await page.getByRole("radio", { name: "What happened to this gRPC request?" }).press("Space");
+        await selectDiagnostic(page, "grpc");
         const nativeStatus = await sendNativeGRPC(listen, "grpc-native");
         expect(nativeStatus).toBe("14");
         const nativeFinding = await diagnose(

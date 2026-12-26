@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 
+import { selectDiagnostic } from "./diagnostic-picker";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -20,7 +21,6 @@ const observationHeader = "X-Jul-WAF-Observation";
 const markerHeader = "X-Jul-Synthetic-Fixture";
 const fixtureHost = "fixture.local";
 const wireHeaders = { Connection: "close" };
-const verifyPrompt = "Is the reviewed WAF policy change or recovery verified?";
 const affectedRoute = "waf-affected";
 const siblingRoute = "waf-sibling";
 const benignMarker = "fixture-benign";
@@ -229,7 +229,7 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
       await page.goto(`${adminURL}/operations/diagnose`);
       if (noWAF) {
         expect((await parity({})).code).toBe("waf.capability_unavailable");
-        await page.getByRole("radio", { name: verifyPrompt }).press("Space");
+        await selectDiagnostic(page, "waf_verify");
         await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
         await expect(page.getByText("This build does not include WAF inspection.")).toBeVisible();
         return;
@@ -265,7 +265,7 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
       expect(exported.before.route_binding).toMatch(/^ev1:/);
       expect(JSON.stringify(exported)).not.toContain(benignMarker);
       expect(JSON.stringify(exported)).not.toContain(asset);
-      await page.getByRole("radio", { name: "What did WAF record for this transaction?" }).press("Space");
+      await selectDiagnostic(page, "waf");
       await page.getByLabel("WAF event ID", { exact: true }).fill(before.event!);
       await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
       await page.getByLabel(/I classify this benign/).press("Space");
@@ -528,7 +528,7 @@ proxy_pass = "http://${over && !noWAF ? "sibling-pool" : siblingBackend}"
         expect(deniedCLI.diagnosis.waf_verification).toBeUndefined();
         await page.setExtraHTTPHeaders({ Authorization: `Bearer ${env.JUL_WAF_REVIEW_STATUS}` });
         await page.reload();
-        await page.getByRole("radio", { name: verifyPrompt }).press("Space");
+        await selectDiagnostic(page, "waf_verify");
         await page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter");
         await expect(page.getByText("This evidence requires current status:read and observability:read permissions.")).toBeVisible();
         await expect(page.getByLabel("WAF verification postconditions")).toHaveCount(0);

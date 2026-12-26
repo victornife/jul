@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 
+import { selectDiagnostic } from "./diagnostic-picker";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -264,7 +265,7 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
       };
       await page.addInitScript((value) => sessionStorage.setItem("jul_admin_token", value), token);
       await page.goto(`${adminURL}/operations/diagnose`);
-      await page.getByRole("radio", { name: "Why is this upstream pool not refreshing?" }).press("Space");
+      await selectDiagnostic(page, "discovery");
       await expect(page.getByLabel("Request ID (X-Request-ID)")).toHaveCount(0);
       const parity = async (pool: string, code: string, check?: (d: Diagnosis) => void | Promise<void>) => {
         await page.getByRole("textbox", { name: "Upstream pool", exact: true }).fill(pool);
