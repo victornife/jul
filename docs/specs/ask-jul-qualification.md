@@ -104,6 +104,43 @@ browser/source tests, not by the packaged offline harness. These are still
 explicit open evidence items; nothing in this disposition authorizes provider
 access or credential use.
 
+## Qualifying an existing release candidate
+
+Run the harness from a clean checkout at the candidate's source commit. Verify
+the archive, binary and provenance using the [release verification procedure](../release.md#verifying-a-download)
+and record the verified archive SHA-256, source commit, version, signer workflow,
+platform and profile in #797. Use the native `full-askjul` archive for the
+CLI and Console checks on the same binary. For example:
+
+```bash
+python3 scripts/qualify-askjul-package.py \
+  --out /tmp/askjul-candidate --evidence /tmp/askjul-candidate.json \
+  --version "$CANDIDATE_VERSION" --candidate-archive "$CANDIDATE_ARCHIVE" \
+  --candidate-sha256 "$VERIFIED_CANDIDATE_SHA256"
+```
+
+Pass the same three candidate flags to the real-provider command below after
+authorization. The harness checks the supplied digest, embedded source identity,
+version, native platform and capabilities before starting Jul. It labels the
+evidence `existing-digest-pinned` and leaves signature verification in the
+release procedure. The existing-archive run covers one Full+Ask Jul profile.
+Run the usual four-profile matrix to compare profile availability, binary sizes
+and ordinary help. Use the [provider answer scorecard](ask-jul-provider-scorecard.md)
+for the separate answer-quality review.
+
+### Manual Console accessibility walkthrough
+
+Record the candidate digest, browser and OS versions, assistive technology and
+operator in the qualification evidence. With keyboard and screen reader, start
+in Help, then repeat from Routes. Check that the Ask Jul entry and question box
+have meaningful names, focus enters the panel predictably, and submitting the
+first question announces its result or fallback. Review and decline a prepared
+request, confirm that focus and status make the outcome clear, then navigate to
+a cited document and return. Cover a follow-up, a new topic, a disabled provider,
+and the in-flight Cancel control if authorized provider access is available.
+Capture expected versus observed focus and announcements, workarounds and any
+blocking step. Keep a separate record of keyboard-only and automated checks.
+
 ## Real-provider qualification (authorization required)
 
 **Do not run this without a recorded maintainer authorization.** It sends the

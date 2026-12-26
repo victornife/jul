@@ -162,14 +162,40 @@ def build_archive(out, version, goos, goarch, profile, source_ref):
         with tarfile.open(archive, "w:gz") as package:
             package.add(stage, arcname=name)
     RELEASE.check_staged_archive(archive, source_ref)
+    return extract_package(out, archive, name, ext, profile, sha256(archive))
+
+
+def extract_package(out, archive, name, ext, profile, digest):
     extracted = out / "extracted" / profile
-    if extracted.exists():
-        shutil.rmtree(extracted)
     extracted.mkdir(parents=True)
     RELEASE.unpack(archive, extracted)
     binary = extracted / name / f"jul{ext}"
-    return {"name": name, "archive": archive, "archive_sha256": sha256(archive), "binary": binary,
+    return {"name": name, "archive": archive, "archive_sha256": digest, "binary": binary,
             "binary_sha256": sha256(binary), "binary_bytes": binary.stat().st_size}
+
+
+def load_candidate(out, archive, digest, version, commit, goos, goarch):
+    """Use the exact supplied bytes after checking the pin, before any provider work."""
+    profile = "full-askjul"
+    name = f"jul_{version}_{goos}_{goarch}_{profile}"
+    archive_suffix, exe_suffix = (".zip", ".exe") if goos == "windows" else (".tar.gz", "")
+    if archive.name != name + archive_suffix:
+        raise SystemExit(f"candidate archive must be named {name}{archive_suffix}")
+    pinned = out / archive.name
+    shutil.copyfile(archive, pinned)
+    if sha256(pinned) != digest:
+        raise SystemExit("candidate archive SHA-256 does not match --candidate-sha256")
+    package = extract_package(out, pinned, name, exe_suffix, profile, digest)
+    binary = package["binary"]
+    metadata = json.loads(run(binary, "version", "--json").stdout)
+    identity = {"version": version, "commit": commit, "dirty": False, "os": goos, "arch": goarch}
+    if any(metadata.get(key) != value for key, value in identity.items()):
+        raise SystemExit("candidate binary identity does not match the clean checkout, version and native platform")
+    caps = json.loads(run(binary, "capabilities", "--json").stdout)
+    if caps.get("version") != version or any(caps.get("features", {}).get(key) is not True
+                                             for key in ("ask_jul", "console", "importer")):
+        raise SystemExit("candidate binary lacks the expected Full+Ask Jul capabilities")
+    return {profile: package}
 
 
 def run(binary, *arguments, env=None, stdin=subprocess.DEVNULL):
@@ -667,9 +693,8 @@ def conversation_checks(evidence, packages, work, upstream):
         "credential reference": "QUAL_PROVIDER_CREDENTIAL"})
 
 
-def cli_example_checks(evidence, packages, work):
+def cli_example_checks(evidence, packages, work, profile="lean-askjul"):
     """Runs the committed no-secret example through packaged jul ask --settings."""
-    profile = "lean-askjul"
     binary = packages[profile]["binary"]
     lab = work / "lab-cli-example"
     lab.mkdir(parents=True)
@@ -691,6 +716,12 @@ def cli_example_checks(evidence, packages, work):
                     and "docs/cli.md#jul-check" in result.stdout,
                     f"exit {result.returncode}; local help with enabled = false")
     result = run(binary, "ask", BUILD_QUESTION, env=env)
+    if profile == "full-askjul":
+        evidence.record("cli-build-question", profile,
+                        result.returncode == 0 and "docs/cli.md#jul-import-nginx" in result.stdout
+                        and "unsupported (required_capability_not_compiled)" not in result.stdout,
+                        f"exit {result.returncode}; importer docs available on Full+askjul")
+        return
     evidence.record("cli-build-question", profile,
                     result.returncode == 0 and "unsupported (required_capability_not_compiled)" in result.stdout
                     and "This build does not include: importer." in result.stdout
@@ -750,11 +781,10 @@ class Terminal:
         return code
 
 
-def cli_session_checks(evidence, packages, work):
+def cli_session_checks(evidence, packages, work, profile="lean-askjul"):
     """The #803 CLI conversation in a packaged interactive terminal, offline."""
     if os.name == "nt":
         return
-    profile = "lean-askjul"
     binary = packages[profile]["binary"]
     lab = work / "lab-cli-session"
     lab.mkdir(parents=True)
@@ -1221,6 +1251,8 @@ def main():
                         help="version stamped into every binary (default: %(default)s)")
     parser.add_argument("--evidence", type=Path, help="write the JSON evidence record here")
     parser.add_argument("--keep", action="store_true", help="keep archives and extracted packages after the run")
+    parser.add_argument("--candidate-archive", type=Path, help="test an existing native Full+Ask Jul archive without rebuilding")
+    parser.add_argument("--candidate-sha256", help="expected SHA-256 of the existing archive, from the verified release record")
     real = parser.add_argument_group("real-provider qualification (#789; never in CI)")
     real.add_argument("--real-provider", action="store_true")
     real.add_argument("--endpoint", default="https://api.openai.com/v1/chat/completions")
@@ -1232,6 +1264,10 @@ def main():
                       help="acknowledge that curated documentation excerpts are sent to the endpoint")
     real.add_argument("--pause", type=float, default=2.0, help="seconds between provider sends")
     arguments = parser.parse_args()
+    if bool(arguments.candidate_archive) != bool(arguments.candidate_sha256):
+        parser.error("--candidate-archive and --candidate-sha256 must be supplied together")
+    if arguments.candidate_sha256 and not re.fullmatch(r"[0-9a-f]{64}", arguments.candidate_sha256):
+        parser.error("--candidate-sha256 must be 64 lowercase hexadecimal characters")
     if arguments.real_provider:
         if not (arguments.authorization and arguments.authorization.startswith("https://github.com/")
                 and arguments.confirm_egress and arguments.model):
@@ -1246,6 +1282,8 @@ def main():
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
     dirty = bool(subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT,
                                 capture_output=True, text=True, check=True).stdout.strip())
+    if arguments.candidate_archive and dirty:
+        parser.error("an existing candidate must be qualified from a clean checkout of its source commit")
     goos, goarch = native_target()
     out = arguments.out.resolve()
     out.mkdir(parents=True)
@@ -1254,25 +1292,33 @@ def main():
     try:
         if os.name == "nt":
             KEY_ROOT = RELEASE.create_windows_key_root(os.environ["USERPROFILE"])
-        profiles = ["full-askjul"] if arguments.real_provider else list(PROFILES)
-        packages = {profile: build_archive(out, arguments.version, goos, goarch, profile, commit) for profile in profiles}
+        if arguments.candidate_archive:
+            packages = load_candidate(out, arguments.candidate_archive, arguments.candidate_sha256,
+                                      arguments.version, commit, goos, goarch)
+        else:
+            profiles = ["full-askjul"] if arguments.real_provider else list(PROFILES)
+            packages = {profile: build_archive(out, arguments.version, goos, goarch, profile, commit) for profile in profiles}
         work = Path(tempfile.mkdtemp(prefix="askjul-qual-", dir=out))
         with Upstream() as upstream:
             if arguments.real_provider:
                 evidence, runs = real_provider(arguments, credential, packages, work, upstream.port)
             else:
                 evidence, runs = Evidence(), None
-                identity_checks(evidence, packages, arguments.version, commit)
-                help_and_helper_checks(evidence, packages)
+                if not arguments.candidate_archive:
+                    identity_checks(evidence, packages, arguments.version, commit)
+                    help_and_helper_checks(evidence, packages)
                 console_checks(evidence, packages, work, upstream.port)
                 conversation_checks(evidence, packages, work, upstream.port)
-                cli_example_checks(evidence, packages, work)
-                cli_session_checks(evidence, packages, work)
-                route_absence_checks(evidence, packages, work, upstream.port)
+                profile = "full-askjul" if arguments.candidate_archive else "lean-askjul"
+                cli_example_checks(evidence, packages, work, profile)
+                cli_session_checks(evidence, packages, work, profile)
+                if not arguments.candidate_archive:
+                    route_absence_checks(evidence, packages, work, upstream.port)
         record = {
             "kind": "real-provider" if arguments.real_provider else "packaged-offline",
             "source_commit": commit,
             "source_dirty": dirty,
+            "archive_input": "existing-digest-pinned" if arguments.candidate_archive else "built-by-harness",
             "version": arguments.version,
             "platform": f"{goos}/{goarch}",
             "host": platform.platform(terse=True),
