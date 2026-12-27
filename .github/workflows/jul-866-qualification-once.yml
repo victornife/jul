@@ -1,0 +1,80 @@
+name: Browser-agent qualification fixture for PR 866
+
+on:
+  push:
+    branches: [codex/staging-866-once]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jul-browser-agent-qualification-866
+  cancel-in-progress: false
+
+jobs:
+  temporary-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 105
+    steps:
+      - name: Check out the fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out the reviewed Jul build
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1804d66a5b297072b0642297a820dced3f31013d
+          path: jul-reviewed
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: jul-reviewed/go.mod
+          cache: false
+      - name: Build exact-head Jul
+        working-directory: jul-reviewed
+        run: |
+          test "$(git rev-parse HEAD)" = 1804d66a5b297072b0642297a820dced3f31013d
+          go build -trimpath -o "$RUNNER_TEMP/jul-stage866" ./cmd/jul
+      - name: Start isolated staging and verify signed external HTTPS
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          stage="$RUNNER_TEMP/jul-866-stage"
+          install -d -m 700 "$stage"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64 -o "$stage/cloudflared"
+          printf '%s  %s\n' 758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2 "$stage/cloudflared" | sha256sum -c -
+          chmod 700 "$stage/cloudflared"
+          curl -fsS --proto '=https' --max-time 15 --max-filesize 32768 https://muse.ai/.well-known/http-message-signatures-directory -o "$stage/muse-jwks.json"
+          JUL_STAGE_DIR="$stage" JUL_STAGE_BINARY="$RUNNER_TEMP/jul-stage866" JUL_STAGE_CLOUDFLARED="$stage/cloudflared" \
+            node qualification/agent-traffic-866/serve.cjs >"$stage/supervisor.log" 2>&1 &
+          fixture_pid=$!
+          echo "$fixture_pid" > "$stage/supervisor.pid"
+          for attempt in $(seq 1 130); do
+            if test -s "$stage/endpoint.json"; then
+              cat "$stage/supervisor.log"
+              exit 0
+            fi
+            if ! kill -0 "$fixture_pid" 2>/dev/null; then
+              cat "$stage/supervisor.log"
+              exit 1
+            fi
+            sleep 1
+          done
+          cat "$stage/supervisor.log"
+          kill "$fixture_pid" || true
+          exit 1
+      - name: Publish the disposable test URLs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: jul-866-fixture-endpoint
+          path: ${{ runner.temp }}/jul-866-stage/endpoint.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Keep the fixture available until it expires
+        shell: bash
+        run: |
+          fixture_pid=$(cat "$RUNNER_TEMP/jul-866-stage/supervisor.pid")
+          while kill -0 "$fixture_pid" 2>/dev/null; do
+            sleep 10
+          done
