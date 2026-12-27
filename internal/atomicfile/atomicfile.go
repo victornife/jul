@@ -36,7 +36,7 @@ func Write(path string, data []byte, perm fs.FileMode) error {
 	dir := filepath.Dir(path)
 
 	mode := perm
-	if fi, err := os.Stat(path); err == nil {
+	if fi, statErr := os.Stat(path); statErr == nil {
 		mode = fi.Mode().Perm()
 	}
 
