@@ -7,7 +7,6 @@ import { Component, lazy, Suspense, type ReactNode } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import { Layout } from "@/app/Layout.tsx";
 import { OverviewPanel } from "@/features/overview/OverviewPanel.tsx";
-import { RoutesPanel } from "@/features/routes/RoutesPanel.tsx";
 import { AppsPanel } from "@/features/apps/AppsPanel.tsx";
 import { TLSPanel } from "@/features/tls/TLSPanel.tsx";
 import { SecurityPanel } from "@/features/security/SecurityPanel.tsx";
@@ -54,6 +53,11 @@ const HistoryPanel = lazy(() =>
     default: m.HistoryPanel,
   })),
 );
+const RoutesPanel = lazy(() =>
+  import("@/features/routes/RoutesPanel.tsx").then((m) => ({
+    default: m.RoutesPanel,
+  })),
+);
 const TrafficControlsPanel = lazy(() =>
   import("@/features/traffic-controls/TrafficControlsPanel.tsx").then((m) => ({
     default: m.TrafficControlsPanel,
@@ -86,7 +90,16 @@ export function App() {
         }
       >
         <Route path="/" element={<OverviewPanel />} />
-        <Route path="/routes" element={<RoutesPanel />} />
+        <Route
+          path="/routes"
+          element={
+            <RouteErrorBoundary key="routes">
+              <Suspense fallback={<Loading label="Loading routes…" />}>
+                <RoutesPanel />
+              </Suspense>
+            </RouteErrorBoundary>
+          }
+        />
         <Route
           path="/help"
           element={
