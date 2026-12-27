@@ -41,12 +41,14 @@ def package_weights(stream, suite):
         if name in packages:
             raise ValueError(f"duplicate package {name}")
         sources = package.get("TestGoFiles", []) + package.get("XTestGoFiles", [])
-        weight = 1 + len(sources)
         if suite == "fuzz":
             directory = Path(package["Dir"])
             hits = sum(len(FUZZ_DECLARATION.findall((directory / file).read_text())) for file in sources)
-            weight += 20 * hits
-        packages[name] = RACE_SECONDS.get(name, weight) if suite == "race" else weight
+            # Weight target-bearing packages primarily by the 20s test budget.
+            # File count only approximates discovery and compilation overhead.
+            packages[name] = (hits, 2 + min(10, len(sources) // 10))
+        else:
+            packages[name] = RACE_SECONDS.get(name, 1 + len(sources))
     return packages
 
 
@@ -57,6 +59,21 @@ def assign(packages, count):
         index = min(range(count), key=lambda candidate: totals[candidate])
         shards[index].append(package)
         totals[index] += weight
+    return shards
+
+
+def assign_fuzz(packages, count):
+    shards = [[] for _ in range(count)]
+    targets = [0] * count
+    discovery = [0] * count
+    for name, (hits, cost) in sorted(packages.items(), key=lambda entry: (entry[1], entry[0]), reverse=True):
+        if hits:
+            index = min(range(count), key=lambda candidate: (targets[candidate], discovery[candidate]))
+        else:
+            index = min(range(count), key=lambda candidate: 20 * targets[candidate] + discovery[candidate])
+        targets[index] += hits
+        discovery[index] += cost
+        shards[index].append(name)
     return shards
 
 
@@ -76,7 +93,8 @@ def main():
 
     if len(packages) < args.count:
         parser.error("package discovery returned fewer packages than shards")
-    print("\n".join(assign(packages, args.count)[args.index - 1]))
+    assign_packages = assign_fuzz if args.suite == "fuzz" else assign
+    print("\n".join(assign_packages(packages, args.count)[args.index - 1]))
 
 
 if __name__ == "__main__":
