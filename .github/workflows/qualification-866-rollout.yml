@@ -1,0 +1,72 @@
+name: Browser-agent rollout peak rehearsal for PR 866
+
+on:
+  push:
+    branches: [codex/qualification-866-rollout]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jul-browser-agent-rollout-866
+  cancel-in-progress: false
+
+jobs:
+  rollout-peak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out the approved Jul head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1804d66a5b297072b0642297a820dced3f31013d
+          path: jul-reviewed
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: jul-reviewed/go.mod
+          cache: false
+      - name: Build full Jul and provision a loopback-only demo login
+        working-directory: jul-reviewed
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 1804d66a5b297072b0642297a820dced3f31013d
+          umask 077
+          dir="$RUNNER_TEMP/jul-866-rollout"
+          install -d -m 700 "$dir"
+          go build -trimpath -tags 'brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf' -o "$dir/jul-full" ./cmd/jul
+          go run ../qualification/agent-traffic-866-rollout/bcrypt.go > "$dir/fixture-htpasswd"
+      - name: Compare route-scoped observation at sustained peak and verify rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/jul-866-rollout"
+          read -r client_cpu origin_cpu gateway_cpus < <(python3 - <<'PY'
+          import os
+          cpus = sorted(os.sched_getaffinity(0))
+          if len(cpus) < 4:
+              raise SystemExit("Production reference requires four available CPUs")
+          print(cpus[0], cpus[1], f"{cpus[2]},{cpus[3]}")
+          PY
+          )
+          export JUL_QUAL_CLIENT_CPU="$client_cpu" JUL_QUAL_ORIGIN_CPU="$origin_cpu" JUL_QUAL_GATEWAY_CPUS="$gateway_cpus"
+          export JUL_QUAL_RUNTIME="$dir" JUL_QUAL_BINARY="$dir/jul-full"
+          go version -m "$JUL_QUAL_BINARY" | tail -7 > "$dir/build.txt"
+          uname -sm >> "$dir/build.txt"
+          lscpu | awk -F: '/^Model name/ {print}' >> "$dir/build.txt"
+          taskset -c "$client_cpu" node qualification/agent-traffic-866-rollout/qualification.cjs | tee "$dir/rollout.jsonl"
+      - name: Upload qualification measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: jul-866-rollout-peak
+          path: |
+            ${{ runner.temp }}/jul-866-rollout/rollout.jsonl
+            ${{ runner.temp }}/jul-866-rollout/build.txt
+          retention-days: 7
+          if-no-files-found: warn
