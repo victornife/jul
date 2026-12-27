@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -194,6 +195,34 @@ func TestArgumentLimitGuardModesRemovalAndLimits(t *testing.T) {
 		t.Helper()
 		return runGuardRequest(t, cfg, http.MethodPost, "http://app.example.test/api", form, formBody(n, attack))
 	}
+
+	t.Run("xml and multipart boundaries", func(t *testing.T) {
+		var form bytes.Buffer
+		writer := multipart.NewWriter(&form)
+		for _, name := range []string{"first", "second", "third"} {
+			if err := writer.WriteField(name, "value"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name, contentType string
+			body              []byte
+		}{
+			{"xml", "text/xml", []byte("<root><a>one</a><b>two</b><c>three</c></root>")},
+			{"multipart", writer.FormDataContentType(), form.Bytes()},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := config.WAFConfig{Enabled: true, CRSEnabled: true, InlineRules: "SecArgumentsLimit 3"}
+				const target = "http://app.example.test/api"
+				assertForwardedClean(t, runGuardRequest(t, cfg, http.MethodPost, target, tc.contentType, tc.body))
+				cfg.InlineRules = "SecArgumentsLimit 2"
+				assertGuardRejected(t, runGuardRequest(t, cfg, http.MethodPost, target, tc.contentType, tc.body))
+			})
+		}
+	})
 
 	t.Run("detect mode forwards and records the finding", func(t *testing.T) {
 		r := post(t, config.WAFConfig{Enabled: true, CRSEnabled: true, Mode: "detect"}, 1201, false)

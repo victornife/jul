@@ -943,16 +943,44 @@ func TestGovernedWAFAuditsUploadedFiles(t *testing.T) {
 }
 
 func TestGovernedWAFDropsAuditRecordOverBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  config.WAFConfig
+	}{
+		{"always", config.WAFConfig{InlineRules: auditRules}},
+		{"relevant-by-rule-with-unmatched-status", config.WAFConfig{
+			InlineRules: auditRules + "\nSecAuditEngine RelevantOnly\nSecAuditLogRelevantStatus \"^5\"",
+		}},
+		{"relevant-by-detection-only-status", config.WAFConfig{
+			Mode: "detect",
+			InlineRules: `SecAuditEngine RelevantOnly
+SecAuditLogRelevantStatus "^403$"
+SecAuditLogParts ABCFHKZ
+SecRule ARGS:attack "@streq yes" "id:4100,phase:2,deny,status:403,nolog,noauditlog"`,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testGovernedWAFDropsAuditRecordOverBudget(t, tc.cfg) })
+	}
+}
+
+func testGovernedWAFDropsAuditRecordOverBudget(t *testing.T, cfg config.WAFConfig) {
+	t.Helper()
 	limits := governedLimits(inspection.Enforce)
 	limits.MaxBytes = 256 << 20
 	limits.MaxResponseHeaderBytes = 2 << 20
 	var drops []string
-	g, err := inspection.New(limits, inspection.Hooks{OnAuditDrop: func(reason string) { drops = append(drops, reason) }})
+	var auditBytesAtDrop uint64
+	var g *inspection.Governor
+	g, err := inspection.New(limits, inspection.Hooks{OnAuditDrop: func(reason string) {
+		drops = append(drops, reason)
+		auditBytesAtDrop = g.Snapshot().Usage[inspection.AuditBytes]
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(t.TempDir(), "audit.log")
-	fw := governedFirewall(t, config.WAFConfig{InlineRules: auditRules + "\nSecAuditLog " + target}, g, Hooks{})
+	cfg.InlineRules += "\nSecAuditLog " + target
+	fw := governedFirewall(t, cfg, g, Hooks{})
 	filler, _, _, err := g.AcquireLease(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -979,6 +1007,9 @@ func TestGovernedWAFDropsAuditRecordOverBudget(t *testing.T) {
 	}
 	if len(drops) != 1 || drops[0] != inspection.AuditDropBudget {
 		t.Fatalf("drops = %v, want [%s]", drops, inspection.AuditDropBudget)
+	}
+	if auditBytesAtDrop != inspection.WAFR5FixedBytes {
+		t.Errorf("audit drop left %d bytes charged, want only the fixed phase-5 reservation (%d)", auditBytesAtDrop, inspection.WAFR5FixedBytes)
 	}
 	if out, _ := os.ReadFile(target); len(out) != 0 {
 		t.Fatalf("dropped record was written: %q", out)

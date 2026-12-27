@@ -105,9 +105,11 @@ limits are a separate external safeguard and may terminate the process.
 
 ### Revised WAF body-failure contract
 
-With stock Coraza, Jul checks its public transaction state for `REQBODY_ERROR`
-after body processing and before dispatch, independently of SecLang control
-flow. An existing interruption keeps its original outcome; otherwise a detected
+With stock Coraza, Jul checks its public transaction state after body processing
+and before dispatch, independently of SecLang control flow. Since Coraza 3.9,
+Jul checks `REQBODY_PROCESSOR_ERROR`: `REQBODY_ERROR` also includes argument
+overflow, which Jul handles separately with its argument-limit rule.
+An existing interruption keeps its original outcome; otherwise a detected
 failure returns a generic `400` irrespective of CRS presence, WAF block/detect
 mode or governor enforce/observe mode. Clean multipart and supported partial
 processing remain supported. The generic public flag cannot distinguish disk

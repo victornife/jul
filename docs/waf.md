@@ -224,6 +224,16 @@ External files read by the rule parser (including files reached through
 `Include` or file-backed operators) are limited to 16 MiB each. A larger file
 fails startup or reload; on reload, the previous compiled policy keeps serving.
 
+When upgrading to [Coraza 3.9](https://github.com/corazawaf/coraza/releases/tag/v3.9.0),
+re-run fixtures for custom rules and upload routes. `REQUEST_URI` now decodes
+percent escapes once; use `REQUEST_URI_RAW` to match the wire spelling and review
+existing `t:urlDecode` transforms. `@rx` anchors match the whole value by default;
+use `(?m)` for line anchors. Multipart parsing is stricter, and Coraza defaults
+to 100 uploaded file parts per request (`SecUploadFileLimit`). This is not an
+aggregate temporary-file or disk quota. With `SecAuditEngine RelevantOnly`,
+a rule that marks the transaction for audit logging can produce a record even
+when the status does not match `SecAuditLogRelevantStatus`.
+
 > **Tip:** add the `log` action to inline rules you want surfaced in
 > `jul_waf_events_total` and the logs — only rules that log fire the event hook
 > (CRS rules log by default).
@@ -365,7 +375,8 @@ over static directives, not per-transaction `ctl:ruleEngine` actions.
 - **Arguments beyond `SecArgumentsLimit` fail closed with CRS.** The engine
   stops collecting arguments at `SecArgumentsLimit` (1000 by default, counted
   separately for query, body and path arguments), and CRS would not see an
-  argument after that point. With `crs_enabled = true` Jul adds rule `900001`
+  argument after that point. Coraza 3.9 also counts multipart form fields and
+  XML values. With `crs_enabled = true` Jul adds rule `900001`
   after the CRS: a request whose argument collection reached the limit
   (1,001 or more body arguments with the default) is **rejected with `413`**
   in block mode before it reaches the upstream or the cache, and recorded

@@ -384,15 +384,21 @@ func hasPart(parts types.AuditLogParts, p types.AuditLogPart) bool {
 	return false
 }
 
-// auditRelevant mirrors ProcessLogging's RelevantOnly decision for the
-// status known before phase 5. With no pattern, the decision depends on the
-// transaction's private audit flag, so it is assumed relevant.
-func auditRelevant(st txAuditState, re *regexp.Regexp, status string) bool {
+// auditRelevant mirrors ProcessLogging before phase-5 rules can change relevance.
+func auditRelevant(st txAuditState, re *regexp.Regexp, status string, matched []types.MatchedRule) bool {
 	switch st.engine {
 	case types.AuditEngineOff:
 		return false
 	case types.AuditEngineRelevantOnly:
-		return re == nil || re.MatchString(status)
+		if re != nil && re.MatchString(status) {
+			return true
+		}
+		for _, rule := range matched {
+			if r, ok := rule.(auditedRule); ok && r.Audit() {
+				return true
+			}
+		}
+		return false
 	default:
 		return true
 	}
@@ -721,7 +727,7 @@ func formatEstimate(s auditShape, kind formatterKind) uint64 {
 // (ADR 0032 R5): with no writer output the record is never built; otherwise
 // its construction estimate is reserved, and a refused reservation drops the
 // record (reason budget) while phase-5 rules still run.
-func (f *Firewall) prepareAudit(tx types.Transaction, a *wafAdmission, respHeader http.Header, ic *wafResponseInterceptor, status int) {
+func (f *Firewall) prepareAudit(tx types.Transaction, a *wafAdmission, respHeader http.Header, ic *wafResponseInterceptor) {
 	if !a.governed() {
 		return
 	}
@@ -743,8 +749,15 @@ func (f *Firewall) prepareAudit(tx types.Transaction, a *wafAdmission, respHeade
 	}
 	vars := state.Variables()
 	a.audit.args = countAuditArgs(vars)
-	if !auditRelevant(st, f.audit.relevantStatus, statusString(status)) {
-		// Coraza writes nothing; a phase-5 change is reconciled in Write.
+	status := vars.ResponseStatus().Get()
+	if it := tx.Interruption(); it != nil {
+		status = strconv.Itoa(it.Status)
+	} else if it := detectionOnlyInterruption(tx); it != nil {
+		status = strconv.Itoa(it.Status)
+	}
+	matched := tx.MatchedRules()
+	if !auditRelevant(st, f.audit.relevantStatus, status, matched) {
+		// No record is expected; a phase-5 change is reconciled in Write.
 		return
 	}
 	p := auditPrecheck{
@@ -757,7 +770,7 @@ func (f *Firewall) prepareAudit(tx types.Transaction, a *wafAdmission, respHeade
 		host:           a.host,
 		client:         a.client,
 		txID:           len(tx.ID()),
-		matched:        tx.MatchedRules(),
+		matched:        matched,
 	}
 	for k, vs := range respHeader {
 		for _, v := range vs {
@@ -778,11 +791,4 @@ func (f *Firewall) prepareAudit(tx types.Transaction, a *wafAdmission, respHeade
 		return
 	}
 	a.audit.precharged = est
-}
-
-func statusString(code int) string {
-	if code <= 0 {
-		return ""
-	}
-	return strconv.Itoa(code)
 }

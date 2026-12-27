@@ -533,11 +533,7 @@ func (f *Firewall) serveHTTP(w http.ResponseWriter, r *http.Request, next http.H
 				captureMode()
 			}
 			addPhase("logging")
-			status := clientStatus
-			if it := tx.Interruption(); it != nil {
-				status = it.Status
-			}
-			f.prepareAudit(tx, a, w.Header(), ic, status)
+			f.prepareAudit(tx, a, w.Header(), ic)
 			endLogging := a.logging()
 			tx.ProcessLogging()
 			endLogging()
