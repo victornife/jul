@@ -197,13 +197,17 @@ func TestHTTP3SocketLossClearsAdvertisementAndRecoversAfterRestart(t *testing.T)
 		bound := initial.LiveSnapshot().Listeners[addr]
 		state := bound.HTTP3State()
 		if state.Failure != "" {
-			if !bound.H3Degraded || state.Failure != HTTP3AcceptLoopFailed || state.Active || state.AltSvcMode != "clear" {
+			if state.Failure != HTTP3AcceptLoopFailed || state.Active || state.AltSvcMode != "clear" {
 				t.Fatalf("wanted loss of the installed accept loop, got %+v", state)
 			}
-			break
+			// HTTP3State reads the live Alt-Svc state. If it changed after
+			// LiveSnapshot copied H3Degraded, the next snapshot must catch up.
+			if bound.H3Degraded {
+				break
+			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("closing the real socket did not end the QUIC accept loop")
+			t.Fatalf("closing the real socket did not show a degraded QUIC listener: degraded=%t state=%+v", bound.H3Degraded, state)
 		}
 	}
 	checkHTTP3FixtureExchange(t, tcp, addr, "initial", "clear", 2)
