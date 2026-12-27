@@ -1070,6 +1070,46 @@ func TestRouteTestAndDiagnoseExplainNamedDownloadHEADRefusal(t *testing.T) {
 	}
 }
 
+func TestRouteTestAndDiagnoseExplainNamedUploadMethodRefusal(t *testing.T) {
+	f := newDiagnoseFixture()
+	f.cfg.UploadPacing = &config.UploadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 1000, BurstBytes: 65536,
+		Subpools: map[string]config.PacingSubpoolConfig{"media": {RateBytesPerSecond: 500, BurstBytes: 65536}},
+	}
+	f.cfg.Servers[0].Locations = []config.LocationConfig{{
+		Match: config.MatchConfig{Type: "exact", Path: "/upload"}, ProxyPass: diagAPI,
+		UploadPacingSubpool: "media", UploadPacingMethods: []string{http.MethodPut},
+		CORS: &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"*"}, AllowedMethods: []string{http.MethodPut}},
+	}}
+	deps := f.deps()
+	deps.LoadConfig = func() (*config.Config, error) { return f.cfg, nil }
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	const get = `{"method":"GET","path":"/upload","host":"127.0.0.1"}`
+	out := postRouteTest(t, s, get)
+	if !out.Matched || out.Action != adminapi.DiagnosisActionPacingMethodRefusal || out.Target != "" ||
+		!strings.Contains(out.Explanation, "GET receives 405 with Allow: PUT") {
+		t.Fatalf("Route Test portrayed named upload refusal as proxy dispatch: %+v", out)
+	}
+	if out := postRouteTest(t, s, `{"method":"PUT","path":"/upload","host":"127.0.0.1"}`); out.Action != "proxy" {
+		t.Fatalf("the allowed method lost its proxy action: %+v", out)
+	}
+	status, d, body := diagnoseRequest(t, s, get, t.Context())
+	if status != http.StatusOK || len(d.Evidence) == 0 || d.Evidence[0].Selected == nil ||
+		d.Evidence[0].Selected.Action != adminapi.DiagnosisActionPacingMethodRefusal ||
+		!strings.Contains(d.Summary, "GET receives 405 with Allow: PUT") {
+		t.Fatalf("Diagnose lost the named upload refusal: %d %s", status, body)
+	}
+	out = postRouteTest(t, s, `{"method":"OPTIONS","path":"/upload","host":"127.0.0.1","headers":{"Origin":"https://example.test","Access-Control-Request-Method":"PUT"}}`)
+	if out.Target != "" || !strings.Contains(out.Explanation, "Approved, bodyless CORS preflight") {
+		t.Fatalf("Route Test hid the preflight exception: %+v", out)
+	}
+	status, d, body = diagnoseRequest(t, s, `{"method":"OPTIONS","path":"/upload","host":"127.0.0.1"}`, t.Context())
+	if status != http.StatusOK || d.Code != adminapi.DiagnosisRouteIndeterminate ||
+		!strings.Contains(d.Summary, "CORS preflight") {
+		t.Fatalf("Diagnose assumed an outcome without preflight headers: %d %s", status, body)
+	}
+}
+
 func TestDiagnoseOPTIONSWithPotentialCORSPreflight(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		name := "CORS disabled"

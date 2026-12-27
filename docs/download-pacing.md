@@ -59,7 +59,8 @@ to the same target would select a named download route whose only eligible
 application method is POST, Jul returns `405` with `Allow: POST` after
 the route's applicable pre-body checks, without dispatching its action.
 A normal HEAD match takes precedence. Route Test and Diagnose identify
-the policy-only selection without predicting the outcome of those checks.
+when a named method policy prevents application dispatch, even if the
+request matches the route. They do not predict earlier policy decisions.
 Over HTTP/2, end the stream with HEADERS
 or declare a valid `Content-Length: 0`. Jul presents these preflights to
 inspection with an empty body while retaining header checks. It cannot safely probe an open,
@@ -67,7 +68,8 @@ unknown-length HTTP/2 stream: Go hides `Expect: 100-continue` from handlers
 but may send `100` on a zero-length read. HTTP/3 checks for end of stream
 within 50 ms without consuming payload bytes. WebSocket Extended CONNECT is refused as
 `CONNECT`, even though Jul uses GET matching to locate the route. Unsupported
-modes of allowed methods receive `503`. A HEAD request does not hold up a
+modes of allowed methods receive `503`, including a HEAD request with an
+explicitly framed request body. A bodyless HEAD does not hold up a
 pool-name-only rebind.
 
 Each direction has its own `lend_unused_capacity` switch, defaulting to

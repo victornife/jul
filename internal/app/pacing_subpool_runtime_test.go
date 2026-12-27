@@ -1378,6 +1378,9 @@ func TestNamedPacingRoutesRejectMethodsWithoutDispatch(t *testing.T) {
 			Match: config.MatchConfig{Type: "exact", Path: "/upload"}, ProxyPass: origin.URL,
 			UploadPacingSubpool: "bulk", UploadPacingMethods: []string{http.MethodPut},
 		}, {
+			Match: config.MatchConfig{Type: "exact", Path: "/upload-auth"}, ProxyPass: origin.URL,
+			UploadPacingSubpool: "bulk", UploadPacingMethods: []string{http.MethodPut}, Auth: pacingTestBasicAuth(t),
+		}, {
 			Match: config.MatchConfig{Type: "exact", Path: "/dual"}, ProxyPass: origin.URL,
 			DownloadPacingSubpool: "bulk", DownloadPacingPost: true,
 			UploadPacingSubpool: "bulk", UploadPacingMethods: []string{http.MethodPost, http.MethodPut},
@@ -1464,6 +1467,40 @@ func TestNamedPacingRoutesRejectMethodsWithoutDispatch(t *testing.T) {
 			}
 		})
 	}
+	t.Run("framed HEAD cannot dispatch over HTTP1", func(t *testing.T) {
+		frontend := httptest.NewServer(handlers[":0"])
+		defer frontend.Close()
+		before := calls.Load()
+		req, err := http.NewRequest(http.MethodHead, frontend.URL+"/download", strings.NewReader("framed body"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := frontend.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable || calls.Load() != before {
+			t.Fatalf("framed HEAD status=%d, origin calls=%d", resp.StatusCode, calls.Load()-before)
+		}
+	})
+	t.Run("only the committed upload refusal increments metrics", func(t *testing.T) {
+		observed, before := f.Metrics.UploadPacingRefusalCount(), calls.Load()
+		for _, authenticated := range []bool{false, true} {
+			req := httptest.NewRequest(http.MethodPut, "/upload-auth", strings.NewReader("framed body"))
+			req.Header.Set("Content-Type", "application/grpc")
+			wantStatus, wantCount := http.StatusUnauthorized, observed
+			if authenticated {
+				req.SetBasicAuth("alice", "pw")
+				wantStatus, wantCount = http.StatusServiceUnavailable, observed+1
+			}
+			w := pacingDeadlineWriter{httptest.NewRecorder()}
+			handlers[":0"].ServeHTTP(w, req)
+			if w.Code != wantStatus || f.Metrics.UploadPacingRefusalCount() != wantCount || calls.Load() != before {
+				t.Fatalf("authenticated=%t: status=%d, refusals=%d, origin calls=%d", authenticated, w.Code, f.Metrics.UploadPacingRefusalCount()-observed, calls.Load()-before)
+			}
+		}
+	})
 	t.Run("HEAD pinned before pool rename", func(t *testing.T) {
 		pinned := downloadbudget.GenerationPoolBindings{Download: f.DownloadSubpools.SnapshotBindings()}
 		parent := f.DownloadSubpools.Snapshot().Policy

@@ -187,7 +187,7 @@ func (m *Metrics) ObserveUploadPacingSelection(outcome string) {
 func (m *Metrics) ObserveUploadPacingRefusal(reason string) {
 	switch reason {
 	case "admission_timeout", "admission_queue_full", "admission_unavailable",
-		"transition", "unavailable", "unsupported_request", "unsupported_deadline":
+		"transition", "unavailable", "unsupported_request", "unsupported_deadline", "unsupported_method":
 	default:
 		reason = "unknown"
 	}

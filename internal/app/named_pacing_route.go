@@ -47,13 +47,14 @@ func bodylessNamedPreflight(w http.ResponseWriter, r *http.Request) bool {
 }
 
 type namedPacingPolicy struct {
-	uploadPool    string
-	uploadMethods []string
-	downloadPool  string
-	download      bool
-	downloadPost  bool
-	methods       []string
-	allow         string
+	uploadPool      string
+	uploadMethods   []string
+	downloadPool    string
+	download        bool
+	downloadPost    bool
+	methods         []string
+	allow           string
+	onUploadRefusal func(string)
 }
 
 func namedPacingRoute(c *config.Config, loc config.LocationConfig) *namedPacingPolicy {
@@ -95,7 +96,8 @@ func (p *namedPacingPolicy) refusal(r *http.Request) int {
 }
 
 func (p *namedPacingPolicy) downloadFramingUnsupported(r *http.Request) bool {
-	return p.download && (r.Method == http.MethodGet || (r.Method == http.MethodPost && p.downloadPost)) &&
+	return p.download && (r.Method == http.MethodGet || (r.Method == http.MethodPost && p.downloadPost) ||
+		(r.Method == http.MethodHead && p.downloadPool != "")) &&
 		middleware.NamedDownloadFramingUnsupported(r)
 }
 
@@ -134,9 +136,11 @@ func (p *namedPacingPolicy) beforeBody(inspection, paced http.Handler, log *slog
 
 func (p *namedPacingPolicy) refuse(w http.ResponseWriter, r *http.Request, status int, log *slog.Logger) {
 	direction, pool := "download", p.downloadPool
+	var observe func(string)
 	if p.uploadPool != "" && ((status == http.StatusMethodNotAllowed && !slices.Contains(p.uploadMethods, namedPacingWireMethod(r))) ||
 		(status != http.StatusMethodNotAllowed && !p.downloadFramingUnsupported(r))) {
 		direction, pool = "upload", p.uploadPool
+		observe = p.onUploadRefusal
 	}
-	middleware.RefuseNamedPacingRequest(w, r, log, status, direction, pool, p.allow)
+	middleware.RefuseNamedPacingRequest(w, r, log, status, direction, pool, p.allow, observe)
 }

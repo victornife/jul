@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
+	"strings"
 
 	"jul/internal/config"
 	"jul/internal/websocketx"
@@ -57,9 +59,11 @@ type Explanation struct {
 	Candidates []RouteCandidate
 	// Selected indexes Candidates, or is -1 when no application route matched.
 	Selected int
-	// PacingRefusal is a policy-only location consulted after a HEAD miss.
+	// PacingRefusal identifies a policy-only location for a method excluded by
+	// named pacing, either on a normal match or after a HEAD miss.
 	// RefusalCandidates records the POST lookup separately from normal routing.
 	PacingRefusal     *RouteCandidate
+	PacingAllow       string
 	RefusalCandidates []RouteCandidate
 	// RewriteRedirect reports a redirecting rewrite before the location action,
 	// unless a listener redirect or withdrawal gate takes precedence.
@@ -160,6 +164,11 @@ func explainServer(srv *serverRoute, req *http.Request) Explanation {
 			out.Candidates = append(out.Candidates, candidate)
 			out.Selected = len(out.Candidates) - 1
 			recordRewrite(loc)
+			if loc.namedPacingMethods != nil && !slices.Contains(loc.namedPacingMethods, req.Method) &&
+				(srv.redirectHTTPS == 0 || req.TLS != nil) {
+				out.PacingRefusal = &out.Candidates[out.Selected]
+				out.PacingAllow = strings.Join(loc.namedPacingMethods, ", ")
+			}
 			return true
 		}
 		candidate.Rejection = failure.field()
@@ -174,6 +183,7 @@ func explainServer(srv *serverRoute, req *http.Request) Explanation {
 		})
 		if refused != nil {
 			out.PacingRefusal = &out.RefusalCandidates[len(out.RefusalCandidates)-1]
+			out.PacingAllow = http.MethodPost
 			recordRewrite(refused)
 		}
 	}

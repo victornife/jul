@@ -222,7 +222,7 @@ or actual-memory measurement. See the
 | `jul_upload_pacing_failures_total` | Counter | `reason` | Candidate | Paced uploads terminated with `408` by fixed reason `read_stall_timeout`, `max_duration`, `read_timeout` (HTTP/3 listener read timeout), or `unknown`. |
 | `jul_upload_pacing_grants` | Gauge | — | Candidate | Outstanding upload budget grants. |
 | `jul_upload_pacing_queue_rejections_total` | Counter | — | Candidate | Upload grant requests rejected because the bounded queue was full. |
-| `jul_upload_pacing_refusals_total` | Counter | `reason` | Candidate | Upload refusals before any body byte is read or forwarded: `admission_timeout` and `admission_queue_full` (429), `admission_unavailable`, `transition`, `unavailable`, `unsupported_deadline` (503), `unsupported_request` (400), or `unknown`. |
+| `jul_upload_pacing_refusals_total` | Counter | `reason` | Candidate | Upload refusals before any body byte is read or forwarded: `admission_timeout` and `admission_queue_full` (429), `admission_unavailable`, `transition`, `unavailable`, `unsupported_deadline` (503), `unsupported_request` (400 or 503), `unsupported_method` (405), or `unknown`. |
 | `jul_upload_pacing_reserved_bytes` | Gauge | — | Candidate | Request-body bytes reserved in upload grants and waiting requests. |
 | `jul_upload_pacing_selections_total` | Counter | `outcome` | Candidate | Fixed outcomes `selected`, `disabled`, `rejected_request`, `rejected_deadline`, `rejected_unavailable`, `rejected_transition`, `unknown` for opted-in body-bearing requests. No route or client labels. |
 | `jul_upload_pacing_waiters` | Gauge | — | Candidate | Requests waiting at the upload parent arbiter or parent byte budget. |

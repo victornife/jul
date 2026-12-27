@@ -44,6 +44,8 @@ const (
 type Simulation struct {
 	Selected   *adminapi.DiagnosisSelection
 	Candidates int
+	// PacingAllow is the effective Allow header for a simulated named-method refusal.
+	PacingAllow string
 	// Determinate means the router established either a selected route or a
 	// conclusive no-route result; missing inputs and unstable configs are false.
 	Determinate bool
@@ -339,6 +341,10 @@ func Diagnose(in Input) adminapi.Diagnosis {
 		return d
 	}
 	sel := in.Simulation.Selected
+	description := describeSelection(sel)
+	if sel.Action == adminapi.DiagnosisActionPacingMethodRefusal && in.Simulation.PacingAllow != "" {
+		description += fmt.Sprintf("; if those checks pass, %s receives 405 with Allow: %s", in.Scope.Method, in.Simulation.PacingAllow)
+	}
 	if in.Scope.Question == adminapi.DiagnosisQuestionGRPC {
 		grpcFinding(&d, in, sel, rec)
 		return d
@@ -360,16 +366,16 @@ func Diagnose(in Input) adminapi.Diagnosis {
 		switch obs.State {
 		case ObservationDisabled:
 			d.Evidence = append(d.Evidence, unavailable("access records are disabled by "+AccessLogEnabledField))
-			d.Summary = fmt.Sprintf("The serving configuration selects %s, but access records are disabled (%s = false), so no request can be observed.", describeSelection(sel), AccessLogEnabledField)
+			d.Summary = fmt.Sprintf("The serving configuration selects %s, but access records are disabled (%s = false), so no request can be observed.", description, AccessLogEnabledField)
 			d.NextCheck = next("Enable "+AccessLogEnabledField+" in the serving configuration, then send the request again.", statusCheck())
 			d.NextCheck.Docs = DocsAccessLog
 			return d
 		case ObservationNotRequested:
-			d.Summary = fmt.Sprintf("The serving configuration selects %s. No request reference was supplied, so nothing was observed.", describeSelection(sel))
+			d.Summary = fmt.Sprintf("The serving configuration selects %s. No request reference was supplied, so nothing was observed.", description)
 			d.NextCheck = next("Send a request with a unique X-Request-ID (Jul sends nothing itself), then diagnose that ID.", logsCheck(), statusCheck())
 		default:
 			d.Evidence = append(d.Evidence, unavailable("no record carries request ID "+in.Scope.RequestID))
-			d.Summary = fmt.Sprintf("The serving configuration selects %s, but no access record carries request ID %s.", describeSelection(sel), in.Scope.RequestID)
+			d.Summary = fmt.Sprintf("The serving configuration selects %s, but no access record carries request ID %s.", description, in.Scope.RequestID)
 			if obs.Full {
 				d.Limitations = append(d.Limitations, fmt.Sprintf("The tail holds only the newest %d records; an older record may have been evicted.", MaxRecords))
 			}
@@ -391,7 +397,7 @@ func Diagnose(in Input) adminapi.Diagnosis {
 	if r.UpstreamReason != "" {
 		fmt.Fprintf(&b, " with upstream error %s", r.UpstreamReason)
 	}
-	fmt.Fprintf(&b, ". The serving configuration selects %s", describeSelection(sel))
+	fmt.Fprintf(&b, ". The serving configuration selects %s", description)
 	switch d.Simulation.Intent {
 	case "differs":
 		fmt.Fprintf(&b, ", not the intended target %s", in.Scope.IntendedTarget)
@@ -423,8 +429,8 @@ func terminalActionCheck(action string) (adminapi.DiagnosisNextCheck, bool) {
 	case adminapi.DiagnosisActionWithdrawn:
 		confirm = "Check whether this location is intentionally withdrawn in the serving configuration."
 	case adminapi.DiagnosisActionPacingMethodRefusal:
-		check := next("Check the named download pacing method policy and any earlier route policy refusal.", statusCheck(), logsCheck())
-		check.Docs = "docs/download-pacing.md"
+		check := next("Check the named pacing method policy and any earlier route policy refusal.", statusCheck(), logsCheck())
+		check.Docs = DocsLocations
 		return check, true
 	default:
 		return adminapi.DiagnosisNextCheck{}, false
@@ -597,7 +603,7 @@ func describeSelection(sel *adminapi.DiagnosisSelection) string {
 	case sel.Action == adminapi.DiagnosisActionWithdrawn:
 		return s + ", which is withdrawn and returns 403 before running its configured action"
 	case sel.Action == adminapi.DiagnosisActionPacingMethodRefusal:
-		return s + " for policy checks only; if those checks pass, HEAD receives 405 with Allow: POST without application dispatch"
+		return s + " for policy checks only, without application dispatch"
 	case dest == "":
 		return s + " (" + sel.Action + ")"
 	case sel.Action == "redirect":

@@ -1138,6 +1138,9 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			up = uploadPacingMiddleware(c, srv, loc, f.UploadSubpools, f.Metrics, f.wrapPacingBudget)
 		}
 		namedPacing := namedPacingRoute(c, loc)
+		if namedPacing != nil && f.Metrics != nil {
+			namedPacing.onUploadRefusal = f.Metrics.ObserveUploadPacingRefusal
+		}
 		action, _ := router.ActionOf(loc)
 		beginDownloadAtAction := f.DownloadSubpools != nil && (action != router.ActionProxy || loc.GRPC)
 		if au == nil && rl == nil && qm == nil && cc == nil && wf == nil && sibling == nil && pf == nil && len(pluginMW) == 0 && ab == nil && up == nil && namedPacing == nil && f.DownloadSubpools == nil {

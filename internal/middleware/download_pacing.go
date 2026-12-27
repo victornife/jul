@@ -27,19 +27,22 @@ import (
 
 // RefuseNamedPacingRequest writes a bodyless named-policy refusal without
 // dispatching the action or triggering a read of the request body.
-func RefuseNamedPacingRequest(w http.ResponseWriter, r *http.Request, log *slog.Logger, status int, direction, pool, allow string) {
-	reason := "_unsupported_request"
+func RefuseNamedPacingRequest(w http.ResponseWriter, r *http.Request, log *slog.Logger, status int, direction, pool, allow string, observe func(string)) {
+	reason := "unsupported_request"
 	if status == http.StatusMethodNotAllowed {
 		w.Header().Set("Allow", allow)
-		reason = "_unsupported_method"
+		reason = "unsupported_method"
 	}
-	SetPacingReason(r.Context(), direction+reason)
+	SetPacingReason(r.Context(), direction+"_"+reason)
 	SetPacingRouteBinding(r.Context(), direction, pool)
 	if err := BoundPacingRefusalCleanup(w, r); err != nil {
 		if log != nil {
 			log.Error("named pacing could not bound request cleanup", "error", err)
 		}
 		panic(http.ErrAbortHandler)
+	}
+	if observe != nil {
+		observe(reason)
 	}
 	w.Header().Set("Content-Length", "0")
 	w.WriteHeader(status)
@@ -464,6 +467,15 @@ func NamedPacingModeUnsupported(r *http.Request) bool {
 // NamedDownloadFramingUnsupported identifies framing refusals that a named
 // route must send after its own header-phase policies.
 func NamedDownloadFramingUnsupported(r *http.Request) bool {
+	if r.Method == http.MethodHead {
+		if r.ContentLength > 0 || len(r.TransferEncoding) != 0 || (r.ProtoMajor == 2 && r.ContentLength < 0) {
+			return true
+		}
+		// HEAD bypasses response pacing, not the request-framing checks.
+		head := *r
+		head.Method = http.MethodGet
+		r = &head
+	}
 	allowPost := r.Method == http.MethodPost && pacingHTTP1PostBodySupported(r)
 	switch downloadPacingSelectionWithWebSocket(r, func(*http.Request) bool { return true }, false, false, allowPost) {
 	case DownloadPacingBypassedExpect, DownloadPacingBypassedRequestBody, DownloadPacingBypassedUnverifiedFraming:

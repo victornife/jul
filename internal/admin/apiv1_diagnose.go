@@ -1044,10 +1044,10 @@ func (s *Server) simulateServingWithCache(cache *diagnoseRouterCache, live serve
 	backendsKnown := true
 	if effectiveLoc.Withdrawn {
 		selection.Action = adminapi.DiagnosisActionWithdrawn
-	} else if ex.PacingRefusal != nil {
-		selection.Action = adminapi.DiagnosisActionPacingMethodRefusal
 	} else if ex.RewriteRedirect {
 		selection.Action = adminapi.DiagnosisActionRewriteRedirect
+	} else if ex.PacingRefusal != nil {
+		selection.Action = adminapi.DiagnosisActionPacingMethodRefusal
 	} else {
 		selection.Action = lp.Action
 		selection.Target, selection.Upstream, targetRedacted = diagnoseTarget(raw, lp.Action, lp.Target)
@@ -1055,6 +1055,7 @@ func (s *Server) simulateServingWithCache(cache *diagnoseRouterCache, live serve
 	}
 	sim := diagnose.Simulation{
 		Selected:       selection,
+		PacingAllow:    ex.PacingAllow,
 		Candidates:     len(ex.Candidates),
 		Determinate:    true,
 		TargetRedacted: targetRedacted,
@@ -1097,8 +1098,10 @@ func unevaluatedPredicates(raw, effective *config.Config, ex router.Explanation,
 	var out []string
 	record := func(c router.RouteCandidate, method string) {
 		m := raw.Servers[c.ServerIndex].Locations[c.LocationIndex].Match
-		preflight := method == http.MethodOptions && c.Rejection == "match.methods" &&
-			config.LocationPreflightWidening(effective.Servers[c.ServerIndex].Locations[c.LocationIndex])
+		loc := effective.Servers[c.ServerIndex].Locations[c.LocationIndex]
+		preflight := method == http.MethodOptions &&
+			((c.Rejection == "match.methods" && config.LocationPreflightWidening(loc)) ||
+				(c.Selected && ex.PacingRefusal != nil && !ex.RewriteRedirect && loc.CORS != nil && loc.CORS.Enabled))
 		if !preflight && !c.Selected && !strings.HasPrefix(c.Rejection, "match.headers") && !strings.HasPrefix(c.Rejection, "match.query") {
 			return
 		}

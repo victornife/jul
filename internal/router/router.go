@@ -44,6 +44,7 @@ type locationRoute struct {
 	sendTimeout         time.Duration
 	overrideSendTimeout bool
 	hasPlugins          bool
+	namedPacingMethods  []string
 	namedDownloadPost   string
 	// index is the location's position in its server block's declaration order,
 	// which is the only tie-breaker in selection and the coordinate the typed
@@ -192,9 +193,10 @@ func buildServerRoute(serverIndex int, srv config.ServerConfig, reg map[string]B
 			matchType: loc.Match.Type, path: loc.Match.Path, index: i,
 			hasPlugins: len(loc.Plugins) > 0 || loc.Plugin != "",
 		}
-		if downloadGETAdmission && loc.DownloadPacingSubpool != "" && !loc.Withdrawn {
+		if !loc.Withdrawn {
 			methods := config.NamedPacingMethods(cfg, loc)
-			if len(methods) == 1 && methods[0] == http.MethodPost {
+			lr.namedPacingMethods = methods
+			if downloadGETAdmission && loc.DownloadPacingSubpool != "" && len(methods) == 1 && methods[0] == http.MethodPost {
 				lr.namedDownloadPost = loc.DownloadPacingSubpool
 				sr.hasNamedDownloadPost = true
 			}
@@ -482,7 +484,7 @@ func (r *Router) forListener(addr string, requirePreselection bool) http.Handler
 		}
 		if refuseHead {
 			ctx := middleware.WithPacingPreBodyRefusal(req.Context(), func(w http.ResponseWriter, req *http.Request) int {
-				middleware.RefuseNamedPacingRequest(w, req, r.log, http.StatusMethodNotAllowed, "download", loc.namedDownloadPost, http.MethodPost)
+				middleware.RefuseNamedPacingRequest(w, req, r.log, http.StatusMethodNotAllowed, "download", loc.namedDownloadPost, http.MethodPost, nil)
 				return http.StatusMethodNotAllowed
 			})
 			req = req.WithContext(ctx)
