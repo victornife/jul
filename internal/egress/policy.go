@@ -229,9 +229,9 @@ func publicAgentSourceIP(ip net.IP) bool {
 		return false
 	}
 	if v4 := ip.To4(); v4 != nil {
-		return v4[0] != 0 && v4[0] < 240 &&
-			!(v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127) &&
-			!(v4[0] == 198 && (v4[1] == 18 || v4[1] == 19))
+		carrierNAT := v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127
+		benchmarking := v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)
+		return v4[0] != 0 && v4[0] < 240 && !carrierNAT && !benchmarking
 	}
 	return true
 }
