@@ -31,7 +31,8 @@ With `lend_unused_capacity = true`, `reserved_rate_bytes_per_second` sets the
 child's share under contention. Direct-global traffic has no reservation and
 can lose borrowed capacity when reserved owners become ready. A readiness event
 means reserved demand became schedulable while another source held a parent
-permit; it does not prove reclaim. Diagnose a refusal with its exact ID and scope.
+permit; it does not prove reclaim or provide request evidence. Diagnose a
+refusal with its exact ID and scope.
 
 ### Download pool policy and rollout
 
