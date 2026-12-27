@@ -256,6 +256,15 @@ func TestArgumentLimitGuardModesRemovalAndLimits(t *testing.T) {
 		}
 	})
 
+	t.Run("malformed JSON still fails when over the argument limit", func(t *testing.T) {
+		cfg := config.WAFConfig{Enabled: true, CRSEnabled: true, InlineRules: "SecArgumentsLimit 2"}
+		body := append(flatJSONBody(3, false), []byte(" trailing")...)
+		r := runGuardRequest(t, cfg, http.MethodPost, "http://app.example.test/api", "application/json", body)
+		if r.status != http.StatusBadRequest || r.hits != 0 || r.ruleID != 200002 {
+			t.Fatalf("malformed over-limit JSON: status=%d hits=%d rule=%d, want 400 from rule 200002", r.status, r.hits, r.ruleID)
+		}
+	})
+
 	t.Run("non-CRS policy still has the request-body failure guard", func(t *testing.T) {
 		cfg := config.WAFConfig{Enabled: true, InlineRules: `SecRule ARGS "@contains <script>" "id:1697002,phase:2,deny,status:403"`}
 		info := assessmentFirewall(t, cfg).Info()
@@ -506,14 +515,14 @@ func TestGeneratedPolicyChangeMakesEvaluationStale(t *testing.T) {
 	}
 
 	currentPolicy := canonicalPolicyBytes(config.WAFConfig{Enabled: true, CRSEnabled: true}, base.Info(), [32]byte{})
-	oldPolicy := bytes.Replace(currentPolicy, []byte("generated_directives=1:4\n"), []byte("generated_directives=1:3\n"), 1)
+	oldPolicy := bytes.Replace(currentPolicy, []byte("generated_directives=1:5\n"), []byte("generated_directives=1:4\n"), 1)
 	if bytes.Equal(oldPolicy, currentPolicy) {
-		t.Fatal("canonical policy does not include generated-directives epoch 4")
+		t.Fatal("canonical policy does not include generated-directives epoch 5")
 	}
 	oldSummary := *summary
 	oldSummary.PolicyDigest = vctx.Digest("waf-compiled-policy-v1", oldPolicy)
 	if got := VerifyEvaluationBinding(&oldSummary, "", "", base.Info(), "", ""); got.State != "stale_policy_changed" {
-		t.Fatalf("pre-guard evaluation = %q, want stale_policy_changed", got.State)
+		t.Fatalf("previous generated policy evaluation = %q, want stale_policy_changed", got.State)
 	}
 
 	// The pre-fix canonical policy (no generated-directives version, guard or

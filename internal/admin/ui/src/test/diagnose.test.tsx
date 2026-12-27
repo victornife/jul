@@ -359,7 +359,7 @@ function selectDiagnostic(question: string) {
 }
 
 describe("diagnose panel", () => {
-  it("opens all 21 existing forms directly from expanded autocomplete without submitting", () => {
+  it.each(diagnosticTools)("opens $label directly from expanded autocomplete without submitting", (tool) => {
     const send = vi.fn();
     globalThis.fetch = send;
     renderDiagnosePanel();
@@ -386,16 +386,14 @@ describe("diagnose panel", () => {
       change: "Stable affected route ID",
       disk: "Expected serving_version (optional)",
     };
-    for (const tool of diagnosticTools) {
-      fireEvent.click(screen.getByRole("button", { name: "Change diagnostic" }));
-      const search = screen.getByRole("combobox", { name: "Find a diagnostic" });
-      fireEvent.change(search, { target: { value: "" } });
-      fireEvent.change(search, { target: { value: "e" } });
-      fireEvent.click(screen.getByRole("button", { name: "Show all matching tools" }));
-      fireEvent.click(screen.getByRole("option", { name: new RegExp(`^${tool.label}`) }));
-      expect(screen.getByRole("heading", { name: tool.label })).toBeVisible();
-      expect(screen.getByLabelText(formFields[tool.id], { exact: true })).toBeVisible();
-    }
+    fireEvent.click(screen.getByRole("button", { name: "Change diagnostic" }));
+    const search = screen.getByRole("combobox", { name: "Find a diagnostic" });
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.change(search, { target: { value: "e" } });
+    fireEvent.click(screen.getByRole("button", { name: "Show all matching tools" }));
+    fireEvent.click(screen.getByRole("option", { name: new RegExp(`^${tool.label}`) }));
+    expect(screen.getByRole("heading", { name: tool.label })).toBeVisible();
+    expect(screen.getByLabelText(formFields[tool.id], { exact: true })).toBeVisible();
     expect(send).not.toHaveBeenCalled();
   });
 

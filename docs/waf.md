@@ -74,11 +74,13 @@ to run it. The check is performed once at startup by `waf.Check`.
    `response_body_check` is set — the response). Coraza buffers the request body
    up to `request_body_limit` for inspection.
 3. Before dispatching to the origin, Jul checks Coraza's transaction state
-   directly for `REQBODY_ERROR`, independently of rule removal, skips or
+   directly for `REQBODY_PROCESSOR_ERROR`, independently of rule removal, skips or
    `allow`. A detected error fails closed with `400`, regardless of CRS
    presence, WAF block/detect mode, or inspection governor enforce/observe
    mode; an existing interruption retains its original outcome. Clean
    multipart uploads and supported partial-body policies remain available.
+   Argument-count overflow alone is handled separately by the argument-limit
+   guard; Coraza's broader `REQBODY_ERROR` flag covers both conditions.
    The signal is intentionally conservative: it does not distinguish storage
    failures from malformed syntax, and cannot detect failures Coraza does not
    expose. Body-size limits, argument limits and partial processing are not
@@ -171,6 +173,7 @@ paranoia override, and then the rules:
 
 ```
 Include @coraza.conf-recommended
+SecRuleUpdateTargetById 200002 "!REQBODY_ERROR|REQBODY_PROCESSOR_ERROR"
 Include @crs-setup.conf.example
 SecAction "id:900000,phase:1,nolog,pass,t:none,setvar:tx.blocking_paranoia_level=N,setvar:tx.detection_paranoia_level=N"
 Include @owasp_crs/*.conf

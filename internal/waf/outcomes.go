@@ -53,10 +53,10 @@ func (f *Firewall) newTransaction() types.Transaction {
 
 func requestBodyProcessingFailed(tx types.Transaction) (bool, error) {
 	state, ok := txState(tx)
-	if !ok || state.Variables() == nil || state.Variables().RequestBodyError() == nil {
+	if !ok || state.Variables() == nil || state.Variables().RequestBodyProcessorError() == nil {
 		return false, fmt.Errorf("waf: Coraza request body error state unavailable (%T)", tx)
 	}
-	return state.Variables().RequestBodyError().Get() == "1", nil
+	return state.Variables().RequestBodyProcessorError().Get() == "1", nil
 }
 
 func detectionOnlyInterruption(tx types.Transaction) *types.Interruption {
