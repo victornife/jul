@@ -16,7 +16,7 @@ import (
 	"jul/internal/websocketx"
 )
 
-func bodylessNamedPreflight(w http.ResponseWriter, r *http.Request) bool {
+func bodylessNamedRequest(w http.ResponseWriter, r *http.Request) bool {
 	if r.ContentLength > 0 || len(r.TransferEncoding) != 0 {
 		return false
 	}
@@ -122,6 +122,10 @@ func (p *namedPacingPolicy) beforeBody(inspection, paced http.Handler, log *slog
 			return
 		}
 		status := p.refusal(r)
+		if status == 0 && p.downloadPool != "" && r.Method == http.MethodHead && r.ProtoMajor == 3 &&
+			!bodylessNamedRequest(w, r) {
+			status = http.StatusServiceUnavailable
+		}
 		if status == 0 {
 			paced.ServeHTTP(w, r)
 			return

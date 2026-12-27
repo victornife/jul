@@ -150,6 +150,67 @@ SecRule REQUEST_HEADERS:X-Fixture "@streq denied" "id:111423,phase:1,deny,status
 	}
 }
 
+func TestNamedDownloadHEADVerifiesHTTP3EndOfStream(t *testing.T) {
+	f, cleanup := minimalFactory(t)
+	t.Cleanup(cleanup)
+	f.DownloadSubpools = pacingTestSubpoolManager(t)
+	f.DownloadBudget = enabledPacingManager(t, 1_000_000, downloadbudget.MaxChunk)
+	var calls atomic.Int64
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Length", "123")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(origin.Close)
+	cfg := config.ProxyTarget(origin.URL, ":0")
+	cfg.DownloadPacing = &config.DownloadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 1_000_000, BurstBytes: downloadbudget.MaxChunk,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"bulk": {RateBytesPerSecond: 500_000, BurstBytes: downloadbudget.MaxChunk},
+		},
+	}
+	cfg.Servers[0].Locations[0].DownloadPacingSubpool = "bulk"
+	handlers, _, err := f.Build(t.Context(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontend := startUploadFrontend(t, 3, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != -1 {
+			t.Errorf("fixture declared a length: %d", r.ContentLength)
+		}
+		if r.Header.Get("X-Fixture-Data") != "" {
+			r.Body = preflightNoPayloadReader{ReadCloser: r.Body, t: t}
+		}
+		handlers[":0"].ServeHTTP(w, r)
+	}))
+	defer frontend.close()
+	for _, hasData := range []bool{false, true} {
+		var body io.Reader
+		wantStatus, wantLength, wantCalls := http.StatusOK, "123", int64(1)
+		if hasData {
+			body = io.NopCloser(strings.NewReader("HEAD payload without Content-Length"))
+			wantStatus, wantLength, wantCalls = http.StatusServiceUnavailable, "0", 0
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodHead, frontend.base, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasData {
+			req.Header.Set("X-Fixture-Data", "yes")
+		}
+		before := calls.Load()
+		res, err := frontend.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.ProtoMajor != 3 || res.StatusCode != wantStatus || res.Header.Get("Content-Length") != wantLength || calls.Load()-before != wantCalls {
+			t.Fatalf("HEAD with DATA=%t: %s status=%d, Content-Length=%q, origin calls=%d",
+				hasData, res.Proto, res.StatusCode, res.Header.Get("Content-Length"), calls.Load()-before)
+		}
+	}
+}
+
 type preflightNoPayloadReader struct {
 	io.ReadCloser
 	t       *testing.T
@@ -459,6 +520,47 @@ type reclaimMeasurements struct {
 type grantTiming struct {
 	start, issue time.Time
 	bytes        int64
+}
+
+func reclaimGlobalGrantPause(events []grantTiming, started, end time.Time, minimum time.Duration) (lastGrant, pause time.Time) {
+	for _, event := range events {
+		if !event.issue.After(end) && event.issue.After(lastGrant) {
+			lastGrant = event.issue
+		}
+	}
+	for _, event := range events {
+		if event.start.After(end) || event.issue.Before(end) {
+			continue
+		}
+		// One request proves continuing demand, but every stream must
+		// have stopped receiving grants for the whole observed pause.
+		begin := event.start
+		for _, bound := range []time.Time{started, lastGrant} {
+			if bound.After(begin) {
+				begin = bound
+			}
+		}
+		if end.Sub(begin) >= minimum && (pause.IsZero() || begin.Before(pause)) {
+			pause = begin
+		}
+	}
+	return lastGrant, pause
+}
+
+func TestReclaimGlobalGrantPauseCombinesSiblingStreams(t *testing.T) {
+	start := time.Unix(0, 0)
+	end := start.Add(3 * time.Second)
+	parked := grantTiming{start: start, issue: end.Add(time.Second)}
+	continuing := grantTiming{start: end.Add(-200 * time.Millisecond), issue: end.Add(-100 * time.Millisecond)}
+	last, pause := reclaimGlobalGrantPause([]grantTiming{parked, continuing}, start, end, 500*time.Millisecond)
+	if !last.Equal(continuing.issue) || !pause.IsZero() {
+		t.Fatalf("one parked stream concealed a continuing peer: last=%s pause=%s", last, pause)
+	}
+	continuing = grantTiming{start: start.Add(900 * time.Millisecond), issue: start.Add(time.Second)}
+	last, pause = reclaimGlobalGrantPause([]grantTiming{parked, continuing}, start, end, 500*time.Millisecond)
+	if !last.Equal(continuing.issue) || !pause.Equal(last) {
+		t.Fatalf("paused aggregate stream: last=%s pause=%s", last, pause)
+	}
 }
 
 func reclaimGrantWindows(events []grantTiming, start, overlapEnd time.Time, rate, locality int64, interval time.Duration) (fullWindows []int64, lastBoundary, lastExcess time.Time) {
@@ -1236,8 +1338,7 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 	}
 	if traceGrants && !keepBlocked {
 		overlapEnd := time.Time{}
-		lastGlobalGrant := time.Time{}
-		var exportIssues []grantTiming
+		var exportIssues, globalIssues []grantTiming
 		for _, path := range []string{"/media", "/exports", "/direct"} {
 			events := grantEvents[path]
 			var waiting, between, maxBetween time.Duration
@@ -1252,6 +1353,9 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 				issues = append(issues, <-events)
 			}
 			slices.SortFunc(issues, func(a, b grantTiming) int { return a.issue.Compare(b.issue) })
+			if path == "/direct" {
+				globalIssues = issues
+			}
 			if competitors > 1 && path == "/direct" {
 				end := started.Add(measurement.firstGrant).Add(3 * time.Second)
 				if overlapEnd.Before(end) {
@@ -1268,27 +1372,11 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 				if path == "/exports" {
 					exportIssues = append(exportIssues, event)
 				}
-				if path == "/direct" && event.issue.Before(overlapEnd) {
-					lastGlobalGrant = event.issue
-				}
 				waiting += event.issue.Sub(event.start)
 				if !last.IsZero() {
 					gap := event.start.Sub(last)
 					between += gap
 					maxBetween = max(maxBetween, gap)
-					pauseStart := event.start
-					if pauseStart.Before(started) {
-						pauseStart = started
-					}
-					pauseEnd := event.issue
-					if pauseEnd.After(overlapEnd) {
-						pauseEnd = overlapEnd
-					}
-					if lend && path == "/direct" && !event.issue.Before(overlapEnd) &&
-						pauseEnd.Sub(pauseStart) >= 500*time.Millisecond {
-						measurement.globalPause = pauseStart.Sub(started)
-						measurement.confirmed = measurement.globalPause + 500*time.Millisecond
-					}
 				} else if path == "/media" {
 					measurement.firstGrant = event.issue.Sub(started)
 				}
@@ -1307,6 +1395,11 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 		// Ignore the already-issued grant before Media arrived. During full
 		// overlap, allow burst locality of two quanta but not sustained excess.
 		const interval = 500 * time.Millisecond
+		lastGlobalGrant, pause := reclaimGlobalGrantPause(globalIssues, started, overlapEnd, interval)
+		if lend && !pause.IsZero() {
+			measurement.globalPause = pause.Sub(started)
+			measurement.confirmed = measurement.globalPause + interval
+		}
 		start := started.Add(measurement.firstGrant)
 		exportRate := parent.Rate * 4 / 10
 		locality := int64(2 * downloadbudget.MaxChunk)

@@ -1220,7 +1220,7 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 				} else {
 					next, preflight := h, pf(h)
 					h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						if !middleware.IsPreflight(r) || !bodylessNamedPreflight(w, r) {
+						if !middleware.IsPreflight(r) || !bodylessNamedRequest(w, r) {
 							next.ServeHTTP(w, r)
 							return
 						}

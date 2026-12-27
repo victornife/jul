@@ -303,7 +303,8 @@ func (a *parentArbiter) pumpLocked() {
 				continue
 			}
 			reserved := a.lendUnused && queue.reservedRate > 0
-			if (!reserved || queue.active > 0) && !a.sharedPermitAvailableLocked() {
+			if !a.sharedPermitAvailableLocked() && (queue.active != 0 ||
+				(!reserved && !a.firstPhysicalGrantAvailableLocked(a.order[index]))) {
 				continue
 			}
 			element := queue.waiters.Front()
@@ -345,6 +346,14 @@ func (a *parentArbiter) pumpLocked() {
 			return
 		}
 	}
+}
+
+func (a *parentArbiter) firstPhysicalGrantAvailableLocked(source string) bool {
+	_, live := a.grantOwners[source]
+	_, pending := a.pendingGrants[source]
+	// Waiting requests can exhaust the shared permit limit without holding
+	// any physical grants. Let an idle source use its protected grant lane.
+	return (live || pending) && a.sourceGrantCountLocked(source) == 0 && a.grantRoomLocked(source)
 }
 
 func (a *parentArbiter) sharedPermitAvailableLocked() bool {

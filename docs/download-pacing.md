@@ -68,8 +68,9 @@ unknown-length HTTP/2 stream: Go hides `Expect: 100-continue` from handlers
 but may send `100` on a zero-length read. HTTP/3 checks for end of stream
 within 50 ms without consuming payload bytes. WebSocket Extended CONNECT is refused as
 `CONNECT`, even though Jul uses GET matching to locate the route. Unsupported
-modes of allowed methods receive `503`, including a HEAD request with an
-explicitly framed request body. A bodyless HEAD does not hold up a
+modes of allowed methods receive `503`, including a HEAD request with a
+framed request body. HTTP/3 HEAD verifies end of stream without consuming
+request payload. A bodyless HEAD does not hold up a
 pool-name-only rebind.
 
 Each direction has its own `lend_unused_capacity` switch, defaulting to

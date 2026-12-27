@@ -161,13 +161,17 @@ fixtures when changing the scheduler, settlement boundary, or transports.
 
 The Console integration check exercises each directional off-switch over
 HTTP/1.1, HTTP/2, and HTTP/3. It holds a 16 MiB borrower at an unsettled grant
-through Apply, off and rollback, and checks integrity, settled byte caps, and
-progress for Media, Exports, and Global. It checks a 250 ms deadline for
-each concurrent interactive probe. In this check the
-8,000,000 B/s parent reserves 4,320,000 and 2,880,000 B/s, leaving 800,000 B/s
-for Global under full owner demand. The zero-headroom scheduler test above
+through Apply, off and rollback. It samples parent and child caps throughout
+publication, compares them with bytes counted at the receiving endpoints,
+and verifies exact borrower settlement and no outstanding grants at the end.
+It checks integrity, progress for Media, Exports, and Global, and a 250 ms
+deadline for every concurrent interactive probe. The 8,000,000 B/s parent
+caps Media and Exports at 5,600,000 and 4,400,000 B/s, and reserves 4,320,000
+and 2,880,000 B/s, leaving 800,000 B/s for Global under full owner demand.
+The zero-headroom scheduler test above
 does not promise Global progress through full reservation demand. The
-reference-rate HTTP/1.1 Console cases use 60/40 MB/s reservations and verify
+reference-rate HTTP/1.1 Console cases use 60/40 MB/s reservations at 70/55 MB/s
+child caps with half the parent's burst, and verify
 the zero-headroom Preview warning, Global's reduced progress under competing
 owner demand, continued interactive probes, and live Diagnose evidence
 through Apply, off and rollback. Run those cases on a host capable of

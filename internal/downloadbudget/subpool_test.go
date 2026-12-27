@@ -1767,7 +1767,13 @@ func TestHardCapDirectTrafficGetsAdmissionWhenNamedSourcesFillParent(t *testing.
 	}
 }
 
-func TestHardCapProtectsPhysicalGrantRoomUnderSaturation(t *testing.T) {
+func TestPacingProtectsPhysicalGrantRoomUnderSaturation(t *testing.T) {
+	t.Run("hard cap", func(t *testing.T) { testProtectedPhysicalGrantRoom(t, false) })
+	t.Run("lending", func(t *testing.T) { testProtectedPhysicalGrantRoom(t, true) })
+}
+
+func testProtectedPhysicalGrantRoom(t *testing.T, lend bool) {
+	t.Helper()
 	parent := Policy{Rate: 100_000, Burst: MaxChunk}
 	m, c := makeSubpoolManager(t, parent, MaxWaiters, MaxOutstanding)
 	const busyPools = MaxOutstanding / MaxClassOutstanding
@@ -1775,7 +1781,11 @@ func TestHardCapProtectsPhysicalGrantRoomUnderSaturation(t *testing.T) {
 	for i := range policies {
 		policies[i] = SubpoolPolicy{Name: fmt.Sprintf("pool-%02d", i), Policy: parent}
 	}
-	if err := m.Configure(parent, policies); err != nil {
+	const owner = "returning-owner"
+	if lend {
+		policies = append(policies, SubpoolPolicy{Name: owner, Policy: parent, ReservedRateBytesPerSecond: 20_000})
+	}
+	if err := m.ConfigureWithLending(parent, policies, lend); err != nil {
 		t.Fatal(err)
 	}
 	c.advance(time.Second)
@@ -1803,6 +1813,9 @@ func TestHardCapProtectsPhysicalGrantRoomUnderSaturation(t *testing.T) {
 		n := MaxClassOutstanding
 		if i == busyPools-1 {
 			n -= 2
+			if lend {
+				n--
+			}
 		}
 		for range n {
 			grant, err := pool.Acquire(ctx, 1)
@@ -1811,6 +1824,13 @@ func TestHardCapProtectsPhysicalGrantRoomUnderSaturation(t *testing.T) {
 			}
 			defer settle(grant)
 		}
+	}
+	if lend {
+		grant, err := m.Acquire(ctx, 1)
+		if err != nil {
+			t.Fatalf("holding the direct-Global grant: %v", err)
+		}
+		defer settle(grant)
 	}
 	if got := m.Snapshot().Outstanding; got != MaxOutstanding-2 {
 		t.Fatalf("parent has %d grants, want %d", got, MaxOutstanding-2)
@@ -1838,7 +1858,15 @@ func TestHardCapProtectsPhysicalGrantRoomUnderSaturation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, reserve := range []func() (PacingTransferSlot, error){idle.PacingReserveTransfer, m.PacingReserveTransfer} {
+	reservePeer := m.PacingReserveTransfer
+	if lend {
+		returning, err := m.Select(owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reservePeer = returning.PacingReserveTransfer
+	}
+	for _, reserve := range []func() (PacingTransferSlot, error){idle.PacingReserveTransfer, reservePeer} {
 		slot, err := reserve()
 		if err != nil {
 			t.Fatal(err)

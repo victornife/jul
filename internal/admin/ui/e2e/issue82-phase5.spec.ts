@@ -440,6 +440,11 @@ async function runPacingOffSwitch(
   const burst = fullyReserved ? 1024 * 1024 : 65536;
   const mediaReserve = fullyReserved ? 60_000_000 : 4_320_000;
   const exportsReserve = fullyReserved ? 40_000_000 : 2_880_000;
+  const poolPolicies = [
+    { name: "media-lab", path: "pacing-lab-media", reserve: mediaReserve, rate: Math.floor(parentRate * 0.7), burst: fullyReserved ? burst / 2 : burst },
+    { name: "exports-lab", path: "pacing-lab-exports", reserve: exportsReserve, rate: Math.floor(parentRate * 0.55), burst: fullyReserved ? burst / 2 : burst },
+    { name: "borrower-lab", path: "pacing-lab-borrower", reserve: 0, rate: parentRate, burst },
+  ] as const;
   const current = async () => {
     const response = await request.get("/api/traffic-controls");
     expect(response.ok()).toBe(true);
@@ -487,11 +492,11 @@ async function runPacingOffSwitch(
             ...(upload ? { admission_timeout: "5s", read_stall_timeout: "60s" } : {}),
           },
         },
-        ...Object.entries({ "media-lab": mediaReserve, "exports-lab": exportsReserve, "borrower-lab": 0 }).map(
-          ([subpool_name, reserved_rate_bytes_per_second]) => ({
+        ...poolPolicies.map(
+          ({ name, reserve, rate, burst }) => ({
             op: `${policyKey}_subpool_set`,
-            subpool_name,
-            subpool: { rate_bytes_per_second: parentRate, burst_bytes: burst, reserved_rate_bytes_per_second },
+            subpool_name: name,
+            subpool: { rate_bytes_per_second: rate, burst_bytes: burst, reserved_rate_bytes_per_second: reserve },
           }),
         ),
         ...["media", "exports", "direct", "interactive", "borrower"].map((name) => ({
@@ -521,11 +526,6 @@ async function runPacingOffSwitch(
   });
   expect(install.status(), await install.text()).toBe(200);
   await waitForConfigQuiescence();
-  const poolRoutes = [
-    ["media-lab", "pacing-lab-media"],
-    ["exports-lab", "pacing-lab-exports"],
-    ["borrower-lab", "pacing-lab-borrower"],
-  ] as const;
   const captureAccounting = async () => {
     const started = performance.now() / 1000;
     const delivered = new Map(receivedBytes);
@@ -536,21 +536,29 @@ async function runPacingOffSwitch(
       settled: runtime.charged_bytes,
       inflight: runtime.reserved_bytes,
       delivered: [...delivered.values()].reduce((sum, bytes) => sum + bytes, 0),
+      rate: parentRate,
+      burst,
     }]]);
-    for (const [name, path] of poolRoutes) {
+    expect(runtime.rate_bytes_per_second).toBe(parentRate);
+    expect(runtime.burst_bytes).toBe(burst);
+    for (const { name, path, rate, burst } of poolPolicies) {
       const pool = runtime.subpools?.find((candidate) => candidate.name === name);
       if (pool === undefined) throw new Error(`Accounting sample is missing ${name}`);
+      expect(pool.rate_bytes_per_second, name).toBe(rate);
+      expect(pool.burst_bytes, name).toBe(burst);
       counters.set(name, {
         settled: pool.charged_bytes,
         inflight: pool.outstanding * 65536,
         delivered: delivered.get(path) ?? 0,
+        rate,
+        burst,
       });
     }
     return { started, finished, counters };
   };
   const baseline = await captureAccounting();
   const caps = new Map([...baseline.counters].map(([name, sample]) => [name, {
-    ceiling: sample.settled + sample.inflight + burst - parentRate * baseline.started,
+    ceiling: sample.settled + sample.inflight + sample.burst - sample.rate * baseline.started,
     initial: sample.settled,
     last: sample.settled,
   }]));
@@ -563,12 +571,12 @@ async function runPacingOffSwitch(
       // Use the tightest earlier baseline, allowing the configured burst,
       // previously outstanding grants and the full measurement round trip.
       expect(counter.settled, `${name} exceeded its cap across publication`).toBeLessThanOrEqual(
-        Math.ceil(cap.ceiling + parentRate * frame.finished),
+        Math.ceil(cap.ceiling + counter.rate * frame.finished),
       );
       expect(counter.delivered, `${name} payload escaped accounting`).toBeLessThanOrEqual(
         counter.settled - cap.initial + counter.inflight,
       );
-      cap.ceiling = Math.min(cap.ceiling, counter.settled + counter.inflight + burst - parentRate * frame.started);
+      cap.ceiling = Math.min(cap.ceiling, counter.settled + counter.inflight + counter.burst - counter.rate * frame.started);
       cap.last = counter.settled;
     }
   };
@@ -664,8 +672,9 @@ async function runPacingOffSwitch(
     })().catch(trackFailure),
   ]);
   const accountingFailures: unknown[] = [];
+  const stopAccounting = new AbortController();
   const accounting = (async () => {
-    while (!traffic.signal.aborted) {
+    while (!stopAccounting.signal.aborted) {
       await observeAccounting();
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
@@ -858,14 +867,31 @@ async function runPacingOffSwitch(
     expect(await borrowerPool()).toMatchObject({ outstanding: 1, charged_bytes: stalledBytes });
     traffic.abort();
     await activeTraffic;
-    await accounting;
-    expect(accountingFailures).toEqual([]);
-    await observeAccounting();
     if (upload) borrower.end(stalledPayload.subarray(uploadPrefix));
     const [stalled] = await borrowerResponse;
     const hash = createHash("sha256");
-    for await (const chunk of stalled) hash.update(chunk);
+    for await (const chunk of stalled) {
+      hash.update(chunk);
+      if (!upload) recordReceived("pacing-lab-borrower", chunk.length);
+    }
     expect(upload ? stalled.headers["x-body-sha256"] : hash.digest("hex")).toBe(digest(stalledPayload));
+    const borrowerInitial = caps.get("borrower-lab")?.initial;
+    if (borrowerInitial === undefined) throw new Error("Borrower accounting baseline is unavailable");
+    await expect.poll(async () => {
+      const runtime = (await current())[runtimeKey];
+      const borrower = runtime.subpools.find((pool: { name: string }) => pool.name === "borrower-lab");
+      return {
+        borrower: { charged: borrower.charged_bytes, outstanding: borrower.outstanding, waiters: borrower.waiters },
+        parent: { outstanding: runtime.outstanding, reserved: runtime.reserved_bytes },
+      };
+    }).toEqual({
+      borrower: { charged: borrowerInitial + stalledPayload.length, outstanding: 0, waiters: 0 },
+      parent: { outstanding: 0, reserved: 0 },
+    });
+    stopAccounting.abort();
+    await accounting;
+    expect(accountingFailures).toEqual([]);
+    await observeAccounting();
 
     await page.goto("/traffic");
     const poolEditor = page.getByRole("heading", { name: "Hard-capped pacing subpools" }).locator("../..");
@@ -887,6 +913,7 @@ async function runPacingOffSwitch(
     );
   } finally {
     traffic.abort();
+    stopAccounting.abort();
     probeAgent.destroy();
     borrowerTraffic.abort();
     await activeTraffic;
