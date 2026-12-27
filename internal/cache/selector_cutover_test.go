@@ -152,6 +152,48 @@ func TestDeriveRouteCutoverSelectorsAndPolicyFiltering(t *testing.T) {
 	}
 }
 
+func TestAgentEnforcementPolicyParticipatesInCacheCutover(t *testing.T) {
+	cfg := config.ProxyTarget("127.0.0.1:9001", "127.0.0.1:8080")
+	cfg.Cache = config.CacheConfig{Enabled: true, ReloadPolicy: "invalidate"}
+	loc := &cfg.Servers[0].Locations[0]
+	loc.Cache = true
+	loc.AgentTraffic = "browser"
+	loc.RouteID = strPtrCutover("browser-route")
+	cfg.AgentTraffic = map[string]config.AgentTrafficPolicy{"browser": {
+		Mode: "enforce", ForwardClass: true,
+	}}
+
+	for _, test := range []struct {
+		name        string
+		posture     string
+		currentMode string
+		nextMode    string
+		want        int
+	}{
+		{name: "change enforced policy", posture: "invalidate", currentMode: "enforce", nextMode: "enforce", want: 1},
+		{name: "turn on enforcement", posture: "invalidate", currentMode: "observe", nextMode: "enforce", want: 1},
+		{name: "observer only", posture: "invalidate", currentMode: "observe", nextMode: "observe"},
+		{name: "retain remains explicit", posture: "retain", currentMode: "enforce", nextMode: "enforce"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			before, after := *cfg, *cfg
+			before.Cache.ReloadPolicy, after.Cache.ReloadPolicy = test.posture, test.posture
+			before.AgentTraffic = map[string]config.AgentTrafficPolicy{"browser": {Mode: test.currentMode}}
+			after.AgentTraffic = map[string]config.AgentTrafficPolicy{"browser": {Mode: test.nextMode, ForwardClass: true}}
+			if selectors := DeriveRouteCutoverSelectorsForPolicy(&before, &after, ""); len(selectors) != test.want {
+				t.Fatalf("cutover selectors = %+v, want %d", selectors, test.want)
+			}
+			previous := CompileRouteCacheConfig("browser", true, loc.CachePolicy).
+				WithBackendCutover(&before, before.Servers[0], *loc, versionid.Process())
+			candidate := CompileRouteCacheConfig("browser", true, loc.CachePolicy).
+				WithBackendCutover(&after, after.Servers[0], *loc, versionid.Process())
+			if same := sameRouteCutoverBackend(previous, candidate); same != (test.want == 0) {
+				t.Fatalf("same live cache backend = %v, want %v", same, test.want == 0)
+			}
+		})
+	}
+}
+
 func TestWithBackendCutoverAndExecuteRouteCutover(t *testing.T) {
 	tmpDir := t.TempDir()
 	c, err := New(config.CacheConfig{

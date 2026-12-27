@@ -1160,7 +1160,9 @@ func deriveRouteCutoverSelectorsInternal(before, after *config.Config, mode stri
 				if !useInvalidate {
 					continue
 				}
-				changed := oloc == nil || !sameLocationCutoverTarget(srv, loc, osrv, oloc) || routeUsesChangedPlugin(*srv, *loc, changedPlugins)
+				changed := oloc == nil || !sameLocationCutoverTarget(srv, loc, osrv, oloc) ||
+					!reflect.DeepEqual(agentEnforcementPolicy(primary, loc.AgentTraffic), agentEnforcementPolicy(secondary, oloc.AgentTraffic)) ||
+					routeUsesChangedPlugin(*srv, *loc, changedPlugins)
 				if !changed {
 					if up := config.ResolveLocationUpstreamName(primary, *loc); up != "" && changedUpstreams[up] {
 						changed = true

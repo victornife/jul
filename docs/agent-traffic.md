@@ -134,6 +134,12 @@ strips client values from unattached routes. Only trust it over an
 authenticated, operator-controlled ingress. The Wasm v2
 [request API](abi.md) exposes the read-only request class in enforce mode.
 
+If an upstream changes its representation based on the class header, return
+`Vary: X-Jul-Client-Class` so Jul skips shared caching for that response.
+Use `Cache-Control: private` or `no-store` for personalized output. With
+`reload_policy = "invalidate"`, changes to the attached enforcement policy
+also advance the cache route epoch.
+
 Set limits and alternate routing with an explicit class action. A limit is
 per canonical client within the named policy and class. It tightens any
 existing application and operation budgets.

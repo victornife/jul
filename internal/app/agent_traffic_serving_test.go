@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"jul/internal/cache"
 	"jul/internal/config"
 	"jul/internal/egress"
 )
@@ -139,6 +140,82 @@ func TestAgentTrafficServingSignatureAuthenticationAndAlternate(t *testing.T) {
 	}
 	if normalCalls.Load() != 3 || alternateCalls.Load() != 1 {
 		t.Fatalf("dispatch count mismatch: main %d, alternate %d", normalCalls.Load(), alternateCalls.Load())
+	}
+}
+
+func TestAgentTrafficClassVaryCannotCrossSharedCache(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := base64.RawURLEncoding.EncodeToString(public)
+	digest := sha256.Sum256([]byte(`{"crv":"Ed25519","kty":"OKP","x":"` + x + `"}`))
+	keyID := base64.RawURLEncoding.EncodeToString(digest[:])
+	const directory = "https://agent.example/keys"
+	var calls atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		if r.URL.Path == "/class" {
+			w.Header().Set("Vary", config.AgentClassHeader)
+			_, _ = io.WriteString(w, r.Header.Get(config.AgentClassHeader))
+			return
+		}
+		_, _ = io.WriteString(w, "shared")
+	}))
+	defer origin.Close()
+
+	const listen = "127.0.0.1:8080"
+	cfg := config.ProxyTarget("127.0.0.1:9001", listen)
+	cfg.Cache = config.CacheConfig{Enabled: true, MemoryMaxSize: 1 << 20}
+	cfg.AgentTraffic = map[string]config.AgentTrafficPolicy{"browser": {
+		Mode: "enforce", ForwardClass: true,
+		Signers: []config.AgentTrafficSigner{{Directory: directory, PublicKeys: []string{x}}},
+	}}
+	loc := &cfg.Servers[0].Locations[0]
+	loc.AgentTraffic, loc.ProxyPass, loc.Cache = "browser", origin.URL, true
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	factory.Cache, err = cache.New(cfg.Cache, factory.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handlers, _, err := factory.Build(t.Context(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(path string, signed bool) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "app.example"
+		if signed {
+			now := time.Now().Unix()
+			proof := fmt.Sprintf(`("@authority" "@request-target" "signature-agent";key="j");created=%d;expires=%d;keyid="%s";tag="web-bot-auth"`,
+				now, now+60, keyID)
+			message := fmt.Sprintf("\"@authority\": %s\n\"@request-target\": %s\n\"signature-agent\";key=\"j\": \"%s\"\n\"@signature-params\": %s",
+				req.Host, req.URL.RequestURI(), directory, proof)
+			req.Header.Set("Signature-Agent", `j="`+directory+`"`)
+			req.Header.Set("Signature-Input", "j="+proof)
+			req.Header.Set("Signature", "j=:"+base64.StdEncoding.EncodeToString(ed25519.Sign(private, []byte(message)))+":")
+		}
+		response := httptest.NewRecorder()
+		handlers[listen].ServeHTTP(response, req)
+		return response
+	}
+	for _, step := range []struct {
+		signed bool
+		class  string
+	}{{true, "verified_agent"}, {false, "unknown"}, {true, "verified_agent"}, {false, "unknown"}} {
+		response := request("/class", step.signed)
+		if response.Code != http.StatusOK || response.Body.String() != step.class || response.Header().Get("X-Cache") == "HIT" {
+			t.Fatalf("signed=%v response=%d %q X-Cache=%q, want %s from origin",
+				step.signed, response.Code, response.Body.String(), response.Header().Get("X-Cache"), step.class)
+		}
+	}
+	first, second := request("/shared", true), request("/shared", false)
+	if first.Body.String() != "shared" || second.Body.String() != "shared" ||
+		second.Header().Get("X-Cache") != "HIT" || calls.Load() != 5 {
+		t.Fatalf("class-independent response failed to reuse cache: X-Cache=%q origin calls=%d", second.Header().Get("X-Cache"), calls.Load())
 	}
 }
 

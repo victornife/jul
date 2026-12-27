@@ -627,6 +627,9 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		switch action {
 		case router.ActionProxy:
 			names, complete := handler.ProxyTransformedRequestHeaders(loc, cache.MaxProxyVaryNames)
+			if loc.AgentTraffic != "" {
+				names = append(names, config.AgentClassHeader)
+			}
 			rc = rc.WithProxyVaryGuard(names, complete)
 		case router.ActionFastCGI:
 			names, prefixes, complete := handler.CGITransformedRequestHeaders(loc, cache.MaxProxyVaryNames)
