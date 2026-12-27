@@ -501,8 +501,8 @@ Labels fall into three classes by what bounds them:
 | `jul_download_pacing_subpool_charged_bytes_total`, `jul_upload_pacing_subpool_charged_bytes_total` | `pool` | settled child body bytes |
 | `jul_download_pacing_subpool_waits_total`, `jul_upload_pacing_subpool_waits_total` | `pool` | acquisitions queued at the child |
 | `jul_download_pacing_subpool_queue_rejections_total`, `jul_upload_pacing_subpool_queue_rejections_total` | `pool` | acquisitions refused by the full child queue |
-| `jul_download_pacing_subpool_reclaim_events_total`, `jul_upload_pacing_subpool_reclaim_events_total` | `pool` | reserved demand becoming schedulable while another source held a parent permit |
-| `jul_download_pacing_subpool_last_reclaim_timestamp_seconds`, `jul_upload_pacing_subpool_last_reclaim_timestamp_seconds` | `pool` | latest reclaim timestamp, or zero with no observation |
+| `jul_download_pacing_subpool_reserved_demand_ready_events_total`, `jul_upload_pacing_subpool_reserved_demand_ready_events_total` | `pool` | reserved demand becoming schedulable while another source held a parent permit |
+| `jul_download_pacing_subpool_last_reserved_demand_ready_timestamp_seconds`, `jul_upload_pacing_subpool_last_reserved_demand_ready_timestamp_seconds` | `pool` | latest reserved-demand readiness timestamp, or zero with no observation |
 
 [Named pacing pool metrics](observability.md#named-pacing-pool-metrics) use
 at most 32 live, configuration-owned pool names per metric and direction.

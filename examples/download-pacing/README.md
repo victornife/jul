@@ -73,11 +73,14 @@ with and without an outstanding Exports authorization. The p99 threshold
 is 100 ms for this scheduler-only fixture. It does not measure sustained
 reserved-rate recovery, transport-blocked I/O, or interactive latency.
 The fake-clock recovery test feeds one 20,000-byte quantum every 200 us for
-100 ms. Both owners and a direct-global contender stay ready; it compares
-runs with and without an outstanding Exports grant. It requires zero new
-direct-global grants, a first Media grant within two quanta, and 6,000,000
-Media bytes within one initial grant plus two quanta. Parent and child
-settlement must conserve bytes exactly. The separate HTTP/1-3 fixture holds
+100 ms. Both owners and a direct-global contender stay ready. It compares
+no prior borrowing, a settled Exports grant, and an outstanding Exports grant.
+It checks three results separately: Media's first usable grant within two
+quanta, sustained reserved-rate recovery within two 10 ms windows (allowing
+two quanta of skew per window), and no new direct-global grant after full
+reservation demand begins. Parent and child settlement must conserve bytes
+exactly. These are scheduler-clock measurements, not sustained wire rates.
+The separate HTTP/1-3 fixture holds
 Exports at a body I/O barrier while Media and direct-global finish and a
 separate unpaced API continues serving. Each route uses its own origin and
 single-slot upstream with no pending queue. It checks a 250 ms ceiling for

@@ -34,7 +34,7 @@ type parentPermit struct {
 	released bool
 }
 
-type reclaimEvidence struct {
+type reservedDemandEvidence struct {
 	events uint64
 	last   time.Time
 }
@@ -50,17 +50,17 @@ type parentArbiter struct {
 	next           int
 	bestEffortRate int64
 
-	queued       int
-	totalActive  int
-	totalWaiting int
-	maxActive    int
-	maxWaiting   int
-	perActive    int
-	perWaiting   int
-	lendUnused   bool
-	reservations map[string]int64
-	reclaims     map[string]reclaimEvidence
-	closed       bool
+	queued         int
+	totalActive    int
+	totalWaiting   int
+	maxActive      int
+	maxWaiting     int
+	perActive      int
+	perWaiting     int
+	lendUnused     bool
+	reservations   map[string]int64
+	reservedDemand map[string]reservedDemandEvidence
+	closed         bool
 }
 
 func newParentArbiter(parent *Budget) *parentArbiter {
@@ -154,12 +154,12 @@ func (a *parentArbiter) pumpLocked() {
 			req.elem = nil
 			a.queued--
 			if reserved && queue.waiting == 0 && a.totalActive > queue.active {
-				evidence := a.reclaims[req.source]
+				evidence := a.reservedDemand[req.source]
 				if evidence.events < ^uint64(0) {
 					evidence.events++
 				}
 				evidence.last = a.parent.now()
-				a.reclaims[req.source] = evidence
+				a.reservedDemand[req.source] = evidence
 			}
 			queue.active++
 			queue.waiting++
@@ -222,12 +222,12 @@ func (a *parentArbiter) priorityLocked(source string) (string, int64) {
 }
 
 func (a *parentArbiter) configureLocked(reservations map[string]int64, lendUnused bool) {
-	if a.reclaims == nil {
-		a.reclaims = make(map[string]reclaimEvidence)
+	if a.reservedDemand == nil {
+		a.reservedDemand = make(map[string]reservedDemandEvidence)
 	}
-	for name := range a.reclaims {
+	for name := range a.reservedDemand {
 		if _, retained := reservations[name]; !retained {
-			delete(a.reclaims, name)
+			delete(a.reservedDemand, name)
 		}
 	}
 	a.reservations = reservations

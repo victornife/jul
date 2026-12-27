@@ -378,7 +378,8 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		snapshot := downloadSubpools.Snapshot()
 		return observability.DownloadPacingMetricsSnapshot{
 			Enabled: downloadSubpools.Enabled(), RateBytesPerSecond: snapshot.Policy.Rate, BurstBytes: snapshot.Policy.Burst,
-			Waiters: snapshot.Waiters, Outstanding: snapshot.Outstanding,
+			LendUnusedCapacity: downloadSubpools.Enabled() && downloadSubpools.LendingEnabled(),
+			Waiters:            snapshot.Waiters, Outstanding: snapshot.Outstanding,
 			ReservedBytes: snapshot.ReservedBytes, ChargedBytes: snapshot.ChargedBytes,
 			Waits: snapshot.Waits, QueueRejected: snapshot.QueueRejected,
 			AvailableBytes: snapshot.AvailableBytes, PostAdmissionRefusals: metrics.DownloadPostAdmissionRefusalCount(),

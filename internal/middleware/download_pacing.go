@@ -246,28 +246,29 @@ func DownloadPacing(budget downloadbudget.PacingBudget, opts DownloadPacingOptio
 				return
 			}
 			var slot downloadbudget.PacingTransferSlot
-			var tracked downloadbudget.Selection
 			trackedSelection, hasTrackedSelection := downloadbudget.SelectionFromContext(r.Context())
-			if selection == DownloadPacingSelected && hasTrackedSelection && trackedSelection.Pacer != nil {
-				tracked = trackedSelection
-				if tracked.Lease != nil {
-					if err := tracked.Lease.Begin(); err != nil {
+			reserve := selection == DownloadPacingSelected && hasTrackedSelection && trackedSelection.Pacer != nil
+			if reserve {
+				if trackedSelection.Lease != nil {
+					if err := trackedSelection.Lease.Begin(); err != nil {
 						opts.OnSelection(DownloadPacingRejectedUnavailableBudget)
 						refuseDownloadPacingRequest(w, r, opts)
 						return
 					}
+					defer trackedSelection.Lease.Done()
 				}
-				var err error
-				slot, err = budget.PacingReserveTransfer()
-				if err != nil {
-					opts.OnSelection(DownloadPacingRejectedUnavailableBudget)
-					recordPacingBudgetFailure(r.Context(), "download", budget, err)
-					refuseDownloadPacingRequest(w, r, opts)
-					return
-				}
-				defer slot.Release()
-				if tracked.Lease != nil {
-					tracked.Lease.Done()
+				if r.Method != http.MethodPost || opts.PostAdmissionTimeout <= 0 {
+					var err error
+					slot, err = budget.PacingReserveTransfer()
+					if err != nil {
+						opts.OnSelection(DownloadPacingRejectedUnavailableBudget)
+						writeDownloadAdmissionRefusal(w, r, budget, opts, err)
+						return
+					}
+					defer slot.Release()
+					if trackedSelection.Lease != nil {
+						trackedSelection.Lease.Done()
+					}
 				}
 			}
 			if selection == DownloadPacingSelected && (r.ProtoMajor == 2 || r.ProtoMajor == 3) {
@@ -295,9 +296,15 @@ func DownloadPacing(budget downloadbudget.PacingBudget, opts DownloadPacingOptio
 			serverHeaders := w.Header().Clone()
 			pw := &downloadPacingWriter{
 				ResponseWriter: w, ctx: r.Context(), budget: budget, slot: slot, opts: opts,
-				controller: http.NewResponseController(w), h3: r.ProtoMajor == 3,
+				reserveTransfer: reserve,
+				controller:      http.NewResponseController(w), h3: r.ProtoMajor == 3,
 				h1: r.ProtoMajor == 1, h2: r.ProtoMajor == 2, h1Length: -1, h3Length: -1,
 			}
+			defer func() {
+				if pw.slot != nil && slot == nil {
+					pw.slot.Release()
+				}
+			}()
 			if h1BodyOwner != nil {
 				pw.h1BodyStop = &pacingHTTP1BodyStop{owner: h1BodyOwner}
 				pw.opts.WriteTimeout = min(pw.opts.WriteTimeout, pacingHTTP1DuplexWriteTimeout)
@@ -427,6 +434,10 @@ func AdmitDownloadPacing(w http.ResponseWriter, r *http.Request) bool {
 		err = ctx.Err()
 	}
 	cancel()
+	if pw.slot != nil {
+		pw.slot.Release()
+		pw.slot = nil
+	}
 	if err == nil {
 		return true
 	}
@@ -438,6 +449,11 @@ func AdmitDownloadPacing(w http.ResponseWriter, r *http.Request) bool {
 		pw.err = err
 		return false
 	}
+	writeDownloadAdmissionRefusal(w, r, pw.budget, pw.opts, err)
+	return false
+}
+
+func writeDownloadAdmissionRefusal(w http.ResponseWriter, r *http.Request, budget downloadbudget.PacingBudget, opts DownloadPacingOptions, err error) {
 	reason, status := "unavailable", http.StatusServiceUnavailable
 	switch {
 	case errors.Is(err, downloadbudget.ErrQueueFull):
@@ -446,9 +462,9 @@ func AdmitDownloadPacing(w http.ResponseWriter, r *http.Request) bool {
 		reason, status = "timeout", http.StatusTooManyRequests
 	}
 	SetPacingReason(r.Context(), "download_admission_"+reason)
-	recordPacingBudgetFailure(r.Context(), "download", pw.budget, err)
-	if pw.opts.OnPostAdmissionRefusal != nil {
-		pw.opts.OnPostAdmissionRefusal(reason)
+	recordPacingBudgetFailure(r.Context(), "download", budget, err)
+	if r.Method == http.MethodPost && opts.OnPostAdmissionRefusal != nil {
+		opts.OnPostAdmissionRefusal(reason)
 	}
 	if status == http.StatusTooManyRequests {
 		w.Header().Set("Retry-After", "1")
@@ -456,7 +472,6 @@ func AdmitDownloadPacing(w http.ResponseWriter, r *http.Request) bool {
 	clearPacingBodyHeaders(w.Header())
 	w.Header().Set("Content-Length", "0")
 	w.WriteHeader(status)
-	return false
 }
 
 func writePacingRefusal(w http.ResponseWriter) {
@@ -485,6 +500,7 @@ type downloadPacingWriter struct {
 	ctx              context.Context
 	budget           downloadbudget.PacingBudget
 	slot             downloadbudget.PacingTransferSlot
+	reserveTransfer  bool
 	opts             DownloadPacingOptions
 	controller       *http.ResponseController
 	deadlines        *pacingDeadlines
@@ -508,10 +524,24 @@ type downloadPacingWriter struct {
 }
 
 func (w *downloadPacingWriter) acquire(ctx context.Context, want int64) (downloadbudget.PacingGrant, error) {
+	if err := w.ensureTransferSlot(); err != nil {
+		return nil, err
+	}
 	if w.slot != nil {
 		return w.slot.Acquire(ctx, want)
 	}
 	return w.budget.PacingAcquire(ctx, want)
+}
+
+func (w *downloadPacingWriter) ensureTransferSlot() error {
+	if w.slot == nil && w.reserveTransfer {
+		slot, err := w.budget.PacingReserveTransfer()
+		if err != nil {
+			return err
+		}
+		w.slot = slot
+	}
+	return nil
 }
 
 func (w *downloadPacingWriter) recordFailure() {
@@ -1219,6 +1249,9 @@ func (w *downloadPacingWriter) writeUnbudgeted(p []byte) (n int, err error) {
 }
 
 func (w *downloadPacingWriter) acquireAtLeast(ctx context.Context, want, minimum int64) (downloadbudget.PacingGrant, error) {
+	if err := w.ensureTransferSlot(); err != nil {
+		return nil, err
+	}
 	if w.slot != nil {
 		return w.slot.AcquireAtLeast(ctx, want, minimum)
 	}

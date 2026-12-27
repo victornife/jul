@@ -14,6 +14,7 @@ import (
 
 type DownloadPacingMetricsSnapshot struct {
 	Enabled               bool
+	LendUnusedCapacity    bool
 	RateBytesPerSecond    int64
 	BurstBytes            int64
 	Waiters               int
@@ -56,12 +57,12 @@ var pacingPoolMetrics = []pacingPoolMetric{
 	{"charged_bytes_total", "Body bytes charged to the child budget at settlement.", prometheus.CounterValue, func(p downloadbudget.SubpoolSnapshot) float64 { return float64(p.ChargedBytes) }},
 	{"waits_total", "Acquisitions that entered the child-budget wait queue.", prometheus.CounterValue, func(p downloadbudget.SubpoolSnapshot) float64 { return float64(p.Waits) }},
 	{"queue_rejections_total", "Acquisitions refused by the full child wait queue.", prometheus.CounterValue, func(p downloadbudget.SubpoolSnapshot) float64 { return float64(p.QueueRejected) }},
-	{"reclaim_events_total", "Transitions to schedulable reserved demand while another source held a parent permit.", prometheus.CounterValue, func(p downloadbudget.SubpoolSnapshot) float64 { return float64(p.ReclaimEvents) }},
-	{"last_reclaim_timestamp_seconds", "Unix timestamp of the latest reclaim scheduling event, or zero if none was observed.", prometheus.GaugeValue, func(p downloadbudget.SubpoolSnapshot) float64 {
-		if p.LastReclaim.IsZero() {
+	{"reserved_demand_ready_events_total", "Transitions to schedulable reserved demand while another source held a parent permit.", prometheus.CounterValue, func(p downloadbudget.SubpoolSnapshot) float64 { return float64(p.ReservedDemandReadyEvents) }},
+	{"last_reserved_demand_ready_timestamp_seconds", "Unix timestamp of the latest reserved-demand readiness event, or zero if none was observed.", prometheus.GaugeValue, func(p downloadbudget.SubpoolSnapshot) float64 {
+		if p.LastReservedDemandReady.IsZero() {
 			return 0
 		}
-		return float64(p.LastReclaim.UnixNano()) / 1e9
+		return float64(p.LastReservedDemandReady.UnixNano()) / 1e9
 	}},
 }
 

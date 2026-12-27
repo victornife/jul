@@ -1239,7 +1239,7 @@ func TestTrafficControlsSeparatesRuntimePacingAndChecksStatusPermission(t *testi
 			Name: "media", Snapshot: downloadbudget.Snapshot{
 				Policy: downloadbudget.Policy{Rate: 200000, Burst: 65536}, ChargedBytes: 300, Waiters: 1,
 			},
-			ReservedRateBytesPerSecond: 100000, ReclaimEvents: 2, LastReclaim: time.Unix(0, 0),
+			ReservedRateBytesPerSecond: 100000, ReservedDemandReadyEvents: 2, LastReservedDemandReady: time.Unix(0, 0),
 			SettledBytesPerSecond: ptr(uint64(0)),
 		}},
 	}
@@ -1288,7 +1288,7 @@ func TestTrafficControlsSeparatesRuntimePacingAndChecksStatusPermission(t *testi
 						Name: "media", PacingSubpoolProjection: PacingSubpoolProjection{
 							RateBytesPerSecond: 200000, BurstBytes: 65536, ReservedRateBytesPerSecond: 100000,
 						},
-						ChargedBytes: 300, Waiters: 1, ReclaimEvents: 2, LastReclaimAt: "1970-01-01T00:00:00Z",
+						ChargedBytes: 300, Waiters: 1, ReservedDemandReadyEvents: 2, LastReservedDemandReadyAt: "1970-01-01T00:00:00Z",
 						SettledBytesPerSecond: ptr(uint64(0)), ThroughputWindowSeconds: 30,
 					}},
 				}

@@ -48,14 +48,20 @@ type ConfigDiff struct {
 // validation or lifecycle decisions. Evidence is limited to the candidate
 // configuration and existing server-owned assessments.
 type ConfigExplanation struct {
-	Code           string `json:"code"`
-	Kind           string `json:"kind"`
-	Scope          string `json:"scope"`
-	EvidenceSource string `json:"evidence_source"`
-	EvidenceState  string `json:"evidence_state"`
-	Message        string `json:"message"`
-	NextAction     string `json:"next_action,omitempty"`
-	Documentation  string `json:"documentation,omitempty"`
+	Code           string                        `json:"code"`
+	Kind           string                        `json:"kind"`
+	Scope          string                        `json:"scope"`
+	EvidenceSource string                        `json:"evidence_source"`
+	EvidenceState  string                        `json:"evidence_state"`
+	Message        string                        `json:"message"`
+	NextAction     string                        `json:"next_action,omitempty"`
+	Documentation  string                        `json:"documentation,omitempty"`
+	RouteGroups    []ConfigExplanationRouteGroup `json:"route_groups,omitempty"`
+}
+
+type ConfigExplanationRouteGroup struct {
+	Label  string   `json:"label"`
+	Routes []string `json:"routes"`
 }
 
 const maxConfigExplanations = 64

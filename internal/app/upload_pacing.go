@@ -18,7 +18,7 @@ func selectUploadPacingBudget(manager *downloadbudget.SubpoolManager, loc config
 		return nil, downloadbudget.ErrClosed
 	}
 	if loc.UploadPacingSubpool == "" {
-		return manager, nil
+		return manager.SelectGlobal()
 	}
 	return manager.Select(loc.UploadPacingSubpool)
 }
@@ -102,7 +102,8 @@ func uploadPacingSnapshot(manager *downloadbudget.SubpoolManager, metrics *obser
 		snapshot := manager.Snapshot()
 		return observability.DownloadPacingMetricsSnapshot{
 			Enabled: manager.Enabled(), RateBytesPerSecond: snapshot.Policy.Rate, BurstBytes: snapshot.Policy.Burst,
-			Waiters: snapshot.Waiters, Outstanding: snapshot.Outstanding,
+			LendUnusedCapacity: manager.Enabled() && manager.LendingEnabled(),
+			Waiters:            snapshot.Waiters, Outstanding: snapshot.Outstanding,
 			ReservedBytes: snapshot.ReservedBytes, ChargedBytes: snapshot.ChargedBytes,
 			Waits: snapshot.Waits, QueueRejected: snapshot.QueueRejected, AvailableBytes: snapshot.AvailableBytes,
 			UploadRefusals: metrics.UploadPacingRefusalCount(), UploadFailures: metrics.UploadPacingFailureCount(),

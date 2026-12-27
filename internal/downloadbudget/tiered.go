@@ -53,13 +53,14 @@ const (
 // exist. Child limits apply independently; the parent remains the hard cap
 // across children and direct-global traffic.
 type TieredBudget struct {
-	mu      sync.Mutex
-	parent  *Budget
-	arbiter *parentArbiter
-	classes map[string]*ClassBudget
-	active  int
-	slots   int
-	closed  bool
+	mu          sync.Mutex
+	parent      *Budget
+	arbiter     *parentArbiter
+	classes     map[string]*ClassBudget
+	sourceSlots map[string]int
+	active      int
+	slots       int
+	closed      bool
 }
 
 // ClassBudget identifies one child class whose usage must also fit the shared
@@ -86,6 +87,7 @@ func newTieredBudget(policy Policy, maxWaiters, maxOutstanding int, now func() t
 	}
 	return &TieredBudget{
 		parent: parent, arbiter: newParentArbiter(parent), classes: make(map[string]*ClassBudget),
+		sourceSlots: make(map[string]int),
 	}, nil
 }
 
@@ -178,7 +180,7 @@ func (h *TieredBudget) acquire(ctx context.Context, child *Budget, childSlot, pa
 		h.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if !reservedSlot && h.active+h.slots >= min(MaxTieredWaiters, MaxTieredGrants) {
+	if !reservedSlot && !h.hasSharedTransferCapacity() {
 		h.mu.Unlock()
 		return nil, &tierError{"parent", ErrQueueFull}
 	}
@@ -319,36 +321,61 @@ func (c *ClassBudget) ReserveTransfer() (*TieredTransferSlot, error) {
 }
 
 func (h *TieredBudget) reserveTransfer(child *Budget, source string) (*TieredTransferSlot, error) {
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return nil, ErrClosed
-	}
-	if h.slots >= MaxTieredTransferSlots || h.active+h.slots >= min(MaxTieredWaiters, MaxTieredGrants) {
-		h.mu.Unlock()
-		return nil, &tierError{"parent", ErrQueueFull}
-	}
-	h.slots++
-	h.mu.Unlock()
-
 	var childSlot *TransferSlot
 	var err error
 	if child != nil {
 		childSlot, err = child.ReserveTransfer()
 		if err != nil {
-			h.releaseSlot()
 			return nil, &tierError{"child", err}
 		}
 	}
-	parentSlot, err := h.parent.ReserveTransfer()
+	h.mu.Lock()
+	parentSlot, err := h.reserveParentTransfer(source)
+	h.mu.Unlock()
 	if err != nil {
 		if childSlot != nil {
 			childSlot.Release()
 		}
-		h.releaseSlot()
 		return nil, &tierError{"parent", err}
 	}
 	return &TieredTransferSlot{hierarchy: h, child: childSlot, parent: parentSlot, source: source}, nil
+}
+
+func (h *TieredBudget) reserveParentTransfer(source string) (*TransferSlot, error) {
+	if h.closed {
+		return nil, ErrClosed
+	}
+	h.parent.mu.Lock()
+	defer h.parent.mu.Unlock()
+	headroom := h.transferHeadroomLocked(source)
+	if h.slots >= MaxTieredTransferSlots || h.active+h.slots >= min(MaxTieredWaiters, MaxTieredGrants)-headroom {
+		return nil, ErrQueueFull
+	}
+	slot, err := h.parent.reserveTransferLocked(max(1, h.parent.maxWaiters) - headroom)
+	if err != nil {
+		return nil, err
+	}
+	h.slots++
+	h.sourceSlots[source]++
+	return slot, nil
+}
+
+func (h *TieredBudget) hasSharedTransferCapacity() bool {
+	h.parent.mu.Lock()
+	defer h.parent.mu.Unlock()
+	return h.active+h.slots < min(MaxTieredWaiters, MaxTieredGrants)-h.transferHeadroomLocked("")
+}
+
+// Reserve one place for each owner without a transfer while leaving a shared
+// lane even for hierarchies configured with very small parent limits.
+func (h *TieredBudget) transferHeadroomLocked(source string) int {
+	count := 0
+	for name, rate := range h.arbiter.reservations {
+		if rate > 0 && name != source && h.sourceSlots[name] == 0 {
+			count++
+		}
+	}
+	return min(count, h.parent.maxWaiters-1)
 }
 
 func (s *TieredTransferSlot) Acquire(ctx context.Context, want int64) (*TieredGrant, error) {
@@ -401,9 +428,14 @@ func (s *TieredTransferSlot) finish() {
 	}
 }
 
-func (h *TieredBudget) releaseSlot() {
+func (h *TieredBudget) releaseSlot(source string, parent *TransferSlot) {
 	h.mu.Lock()
+	parent.Release()
 	h.slots--
+	h.sourceSlots[source]--
+	if h.sourceSlots[source] == 0 {
+		delete(h.sourceSlots, source)
+	}
 	h.mu.Unlock()
 }
 
@@ -428,8 +460,7 @@ func (s *TieredTransferSlot) free() {
 	if s.child != nil {
 		s.child.Release()
 	}
-	s.parent.Release()
-	s.hierarchy.releaseSlot()
+	s.hierarchy.releaseSlot(s.source, s.parent)
 }
 
 // TieredBurstLease protects the minimum burst at both tiers. Release is

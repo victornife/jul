@@ -5,6 +5,8 @@
 
 import { randomUUID } from "node:crypto";
 import { unlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { z } from "zod";
@@ -311,6 +313,13 @@ test("Pacing pool Preview explains full reservations and the keyboard off-switch
   expect(rawResponse.ok()).toBe(true);
   const originalRaw = RawConfigSchema.parse(await rawResponse.json()).raw;
   if (!originalRaw) throw new Error("Unable to capture the fixture's baseline configuration");
+  const payload = Buffer.alloc(64 * 1024, 7);
+  const origin = createServer((_request, response) => response.end(payload));
+  origin.listen(0, "127.0.0.1");
+  await once(origin, "listening");
+  const address = origin.address();
+  if (!address || typeof address === "string") throw new Error("Missing fixture origin address");
+  page.on("close", () => origin.close());
   const install = await request.post("/api/config/patch/apply", {
     data: {
       base_version: prior.base_version,
@@ -327,6 +336,14 @@ test("Pacing pool Preview explains full reservations and the keyboard off-switch
           }),
         ),
         {
+          op: "route_set_target",
+          listen: "127.0.0.1:9292",
+          server_names: ["localhost"],
+          match_type: "prefix",
+          path: "/e2e-upstream",
+          target: `http://127.0.0.1:${String(address.port)}`,
+        },
+        {
           op: "location_set_download_pacing_subpool",
           listen: "127.0.0.1:9292",
           server_names: ["localhost"],
@@ -338,8 +355,39 @@ test("Pacing pool Preview explains full reservations and the keyboard off-switch
     },
   });
   expect(install.status(), await install.text()).toBe(200);
+  const traffic = new AbortController();
+  let interactiveProbes = 0;
+  let bulkProbes = 0;
+  const trafficFailure: unknown[] = [];
+  const activeTraffic = (async () => {
+    while (!traffic.signal.aborted) {
+      const [interactive, bulk] = await Promise.all([
+        fetch(new URL("e2e-mutate/", trafficURL), { signal: traffic.signal }),
+        fetch(new URL("e2e-upstream", trafficURL), { signal: traffic.signal }),
+      ]);
+      if (!interactive.ok || !bulk.ok) {
+        throw new Error(`Live pacing traffic failed: interactive=${interactive.status} bulk=${bulk.status}`);
+      }
+      const [, body] = await Promise.all([interactive.arrayBuffer(), bulk.arrayBuffer()]);
+      if (!Buffer.from(body).equals(payload)) throw new Error("Live pacing response was corrupted");
+      interactiveProbes++;
+      bulkProbes++;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  })().catch((error: unknown) => {
+    if (!traffic.signal.aborted) trafficFailure.push(error);
+  });
   try {
     await waitForConfigQuiescence();
+    const expectPacedProgress = async () => {
+      const precedingProbes = interactiveProbes;
+      const poolBytes = async () => (await current()).download_pacing_runtime.subpools
+        .find((pool: { name: string }) => pool.name === "media-lab").charged_bytes;
+      const precedingBytes = await poolBytes();
+      await expect.poll(poolBytes).toBeGreaterThan(precedingBytes);
+      expect(interactiveProbes).toBeGreaterThan(precedingProbes);
+      expect(trafficFailure).toEqual([]);
+    };
     const historyIDs = async () => {
       const response = await request.get("/api/config/history");
       expect(response.ok()).toBe(true);
@@ -384,8 +432,11 @@ test("Pacing pool Preview explains full reservations and the keyboard off-switch
 
       const projection = await current();
       expect(projection.download_pacing.lend_unused_capacity).toBe(enabled);
+      expect(projection.download_pacing_runtime.lend_unused_capacity).toBe(enabled);
       expect(projection.download_pacing.subpools["media-lab"].reserved_rate_bytes_per_second).toBe(60000000);
       expect(projection.upload_pacing.lend_unused_capacity).toBe(prior.upload_pacing.lend_unused_capacity);
+      expect(projection.upload_pacing_runtime.lend_unused_capacity).toBe(prior.upload_pacing_runtime.lend_unused_capacity);
+      await expectPacedProgress();
     }
 
     let enabledSnapshot = "";
@@ -409,8 +460,10 @@ test("Pacing pool Preview explains full reservations and the keyboard off-switch
     await expect.poll(async () => (await current()).download_pacing.lend_unused_capacity).toBe(true);
     await waitForConfigQuiescence();
     const reenabled = await current();
+    expect(reenabled.download_pacing_runtime.lend_unused_capacity).toBe(true);
     expect(reenabled.download_pacing.subpools["media-lab"].reserved_rate_bytes_per_second).toBe(60000000);
     expect(reenabled.upload_pacing.lend_unused_capacity).toBe(prior.upload_pacing.lend_unused_capacity);
+    await expectPacedProgress();
 
     await page.goto("/traffic");
     const poolEditor = page.getByRole("heading", { name: "Hard-capped pacing subpools" }).locator("../..");
@@ -423,12 +476,15 @@ test("Pacing pool Preview explains full reservations and the keyboard off-switch
     await activity.focus();
     await activity.press("Enter");
     await expect(activity.locator("..").getByText("media-lab", { exact: true })).toBeVisible();
-    await expect(page.getByText(/not evidence about a specific request/)).toBeVisible();
+    await expect(page.getByText(/not proof of capacity reclaimed/)).toBeVisible();
     await expect(activity.locator("..").getByRole("link", { name: "Diagnose" })).toHaveAttribute(
       "href",
       "/operations/diagnose",
     );
   } finally {
+    traffic.abort();
+    await activeTraffic;
+    origin.close();
     const baseline = await current();
     const restored = await request.post(`/api/config/apply?base_version=${encodeURIComponent(baseline.base_version)}`, {
       headers: { "Content-Type": "application/toml" },
@@ -437,6 +493,9 @@ test("Pacing pool Preview explains full reservations and the keyboard off-switch
     expect(restored.status(), await restored.text()).toBe(200);
     await waitForConfigQuiescence();
   }
+  expect(trafficFailure).toEqual([]);
+  expect(interactiveProbes).toBeGreaterThan(3);
+  expect(bulkProbes).toBe(interactiveProbes);
 });
 
 test(

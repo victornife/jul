@@ -29,9 +29,9 @@ Define a named child under `[download_pacing.subpools.NAME]` with a maximum
 `download_pacing_subpool`. An eligible unbound route uses the parent directly.
 With `lend_unused_capacity = true`, `reserved_rate_bytes_per_second` sets the
 child's share under contention. Direct-global traffic has no reservation and
-can lose borrowed capacity when reserved owners become ready. A reclaim event
-means reserved demand became schedulable while a borrower held a parent permit;
-it is not request evidence. Diagnose a refusal with its exact ID and scope.
+can lose borrowed capacity when reserved owners become ready. A readiness event
+means reserved demand became schedulable while another source held a parent
+permit; it does not prove reclaim. Diagnose a refusal with its exact ID and scope.
 
 ### Download pool policy and rollout
 
@@ -64,10 +64,10 @@ while an older transfer still holds that pool.
 
 In **Traffic Controls → Download pacing → Observed for named pools**, child
 grants include work waiting for the parent. Settled throughput uses the last
-30 complete seconds; it is unavailable until a full window exists. A reclaim event records a
+30 complete seconds; it is unavailable until a full window exists. A readiness event records a
 transition to schedulable reserved demand while another source held a parent
 permit. The count and UTC timestamp are aggregate scheduler evidence: they
-do not establish how many bytes were recovered, a wire rate, or why a
+do not establish that any bytes were reclaimed, a wire rate, or why a
 particular request was slow or refused. Use request Diagnose separately for
 an attributable parent or child refusal.
 
@@ -132,7 +132,7 @@ WebSocket frames remain unpaced, but handshake refusals can be paced.
 Eligible plugin-bearing routes are rejected when pacing is enabled.
 
 Turning off `lend_unused_capacity` makes `reserved_rate_bytes_per_second`
-dormant; hard caps and issued grants stay in effect. Reclaim counters are
+dormant; hard caps and issued grants stay in effect. Readiness counters are
 pool evidence, not request attribution.
 Request bodies can use the separate process-wide
 [upload pacing](upload-pacing.md) budget.
@@ -141,7 +141,7 @@ An opted-in proxy POST probes credit for up to 100 ms before dispatch.
 A full queue or timeout returns a bodyless `429` with `Retry-After: 1`;
 unavailable credit infrastructure returns `503`. The probe refunds its
 grant immediately and reserves neither a response byte nor a concurrency
-slot. Bound origin work independently with `max_active_requests`,
+slot beyond the probe. Bound origin work independently with `max_active_requests`,
 `max_pending_requests` and `pending_timeout`; a zero active limit is unlimited.
 After response commitment, a pacing failure ends the stream without changing
 its status. Jul does not retry the POST, and a failed response does not prove
@@ -162,6 +162,10 @@ refusal. Fence and listener-certificate refusal bodies are outside the
 selected response budget.
 
 ## Protocol-specific deadlines
+
+A named-policy POST releases the download probe's transfer slot before waiting
+for upload credit and acquires a response slot when body pacing begins. Passing
+the probe does not guarantee a later response slot.
 
 To avoid bypassing the budget, eligible requests with unsupported framing or
 without a supported per-stream write deadline are rejected. In particular,

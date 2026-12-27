@@ -319,8 +319,8 @@ to an individual request.
 | `jul_download_pacing_subpool_charged_bytes_total` | `jul_upload_pacing_subpool_charged_bytes_total` | Counter | Body bytes settled at the child; not wire throughput. |
 | `jul_download_pacing_subpool_waits_total` | `jul_upload_pacing_subpool_waits_total` | Counter | Acquisitions that entered the child queue. |
 | `jul_download_pacing_subpool_queue_rejections_total` | `jul_upload_pacing_subpool_queue_rejections_total` | Counter | Acquisitions refused by the full child queue. |
-| `jul_download_pacing_subpool_reclaim_events_total` | `jul_upload_pacing_subpool_reclaim_events_total` | Counter | Reserved demand became schedulable while another source held a parent permit. |
-| `jul_download_pacing_subpool_last_reclaim_timestamp_seconds` | `jul_upload_pacing_subpool_last_reclaim_timestamp_seconds` | Gauge | Latest reclaim observation as a Unix timestamp, or zero when none was observed. |
+| `jul_download_pacing_subpool_reserved_demand_ready_events_total` | `jul_upload_pacing_subpool_reserved_demand_ready_events_total` | Counter | Reserved demand became schedulable while another source held a parent permit. |
+| `jul_download_pacing_subpool_last_reserved_demand_ready_timestamp_seconds` | `jul_upload_pacing_subpool_last_reserved_demand_ready_timestamp_seconds` | Gauge | Latest reserved-demand readiness as a Unix timestamp, or zero when none was observed. |
 
 ### Inspection governor (#700)
 

@@ -508,6 +508,23 @@ func (m *SubpoolManager) Select(name string) (*Subpool, error) {
 	return pool, nil
 }
 
+// SelectGlobal uses the original flat scheduler when no named pools are live.
+// Both paths debit the same parent, including across configuration changes.
+func (m *SubpoolManager) SelectGlobal() (PacingBudget, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, ErrClosed
+	}
+	if m.parentPending {
+		return nil, ErrTransition
+	}
+	if len(m.live) == 0 && !m.lendUnused {
+		return m.budget.parent, nil
+	}
+	return m, nil
+}
+
 func validSubpoolName(name string) bool {
 	if len(name) == 0 || len(name) > maxClassNameBytes || name[0] < 'a' || name[0] > 'z' {
 		return false
@@ -760,8 +777,8 @@ type SubpoolSnapshot struct {
 	Name string
 	Snapshot
 	ReservedRateBytesPerSecond int64
-	ReclaimEvents              uint64
-	LastReclaim                time.Time
+	ReservedDemandReadyEvents  uint64
+	LastReservedDemandReady    time.Time
 	SettledBytesPerSecond      *uint64
 }
 
@@ -817,10 +834,10 @@ func (m *SubpoolManager) LiveSubpoolSnapshots() []SubpoolSnapshot {
 	arbiter := m.budget.arbiter
 	arbiter.parent.mu.Lock()
 	for _, name := range names {
-		evidence := arbiter.reclaims[name]
+		evidence := arbiter.reservedDemand[name]
 		out = append(out, SubpoolSnapshot{
 			Name: name, ReservedRateBytesPerSecond: arbiter.reservations[name],
-			ReclaimEvents: evidence.events, LastReclaim: evidence.last,
+			ReservedDemandReadyEvents: evidence.events, LastReservedDemandReady: evidence.last,
 		})
 	}
 	arbiter.parent.mu.Unlock()

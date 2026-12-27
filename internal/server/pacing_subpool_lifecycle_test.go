@@ -8,12 +8,98 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"jul/internal/config"
 	"jul/internal/downloadbudget"
+	"jul/internal/redact"
+	"jul/internal/upstream"
 )
+
+func TestPacingStartupAbortsPreparedHandlersOnPublicationFailure(t *testing.T) {
+	for _, fail := range []string{"manager unavailable", "pacing subpools", "pacing: download"} {
+		t.Run(fail, func(t *testing.T) {
+			cfg := config.ProxyTarget("http://127.0.0.1:9001", "127.0.0.1:8080")
+			policy := downloadbudget.Policy{Rate: 1_000_000, Burst: downloadbudget.MaxChunk}
+			cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst}
+			pools, err := downloadbudget.NewSubpoolManager(policy, downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pools.Close()
+			aborted := false
+			s := &Server{
+				cfg: cfg, DownloadSubpools: pools,
+				factory: func(context.Context, *config.Config) (map[string]http.Handler, uint64, func() (upstream.SnapshotMap, func()), func(), error) {
+					return nil, 0, nil, func() { aborted = true }, nil
+				},
+			}
+			if fail != "manager unavailable" {
+				tracker, err := downloadbudget.NewManager(downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tracker.Close()
+				s.DownloadBudget = tracker
+				if fail == "pacing subpools" {
+					pools.Close()
+				} else {
+					tracker.Close()
+				}
+			}
+			err = s.Run(context.Background(), nil, redact.State{})
+			if err == nil || !aborted || !strings.Contains(err.Error(), fail) {
+				t.Fatalf("startup error=%v aborted=%t, want %q and abort", err, aborted, fail)
+			}
+		})
+	}
+}
+
+func TestPacingReloadRejectsUnavailablePublicationWithoutLeakingFence(t *testing.T) {
+	for _, fail := range []string{"prepare download pacing publication", "prepare download subpool publication"} {
+		t.Run(fail, func(t *testing.T) {
+			initial := config.ProxyTarget("http://127.0.0.1:9001", "127.0.0.1:8080")
+			candidate := *initial
+			parent := downloadbudget.Policy{Rate: 1_000_000, Burst: downloadbudget.MaxChunk}
+			candidate.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: parent.Rate, BurstBytes: parent.Burst}
+			pools, err := downloadbudget.NewSubpoolManager(parent, downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pools.Close()
+			tracker, err := downloadbudget.NewManager(downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tracker.Close()
+			var blocked *downloadbudget.SubpoolConfiguration
+			if fail == "prepare download pacing publication" {
+				tracker.Close()
+			} else {
+				blocked, err = pools.PrepareConfiguration(parent, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer blocked.Release()
+			}
+			s := &Server{cfg: initial, DownloadSubpools: pools, DownloadBudget: tracker}
+			plan := &ReloadPlan{s: s, Candidate: &config.Candidate{Effective: &candidate}, ctx: context.Background()}
+			if err := plan.PreparePacingPublication(); err == nil || !strings.Contains(err.Error(), fail) {
+				t.Fatalf("reload error=%v, want %s", err, fail)
+			}
+			if blocked != nil {
+				blocked.Release()
+				if err := plan.PreparePacingPublication(); err != nil {
+					t.Fatalf("retry still fenced: %v", err)
+				}
+				releasePacingPublications(plan.pacingPublications)
+				releaseSubpoolConfigurations(plan.pacingSubpoolPublications)
+			}
+		})
+	}
+}
 
 func TestDownloadSubpoolBindingPublicationIsRouteLocalAndAtomic(t *testing.T) {
 	initial := config.ProxyTarget("127.0.0.1:9001", "127.0.0.1:8080")

@@ -518,10 +518,14 @@ type TransferSlot struct {
 func (b *Budget) ReserveTransfer() (*TransferSlot, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.reserveTransferLocked(max(1, b.maxWaiters))
+}
+
+func (b *Budget) reserveTransferLocked(limit int) (*TransferSlot, error) {
 	if b.closed {
 		return nil, ErrClosed
 	}
-	if b.transfers >= max(1, b.maxWaiters) {
+	if b.transfers >= limit {
 		if b.queueRejected < ^uint64(0) {
 			b.queueRejected++
 		}

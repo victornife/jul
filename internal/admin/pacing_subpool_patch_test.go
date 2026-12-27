@@ -5,6 +5,7 @@ package admin
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -12,6 +13,29 @@ import (
 	"jul/internal/lifecycle"
 	"jul/internal/rbac"
 )
+
+func TestPacingPreviewIncludesAllRoutesInExpandableGroups(t *testing.T) {
+	c := pacingSubpoolAdminConfig()
+	for i := range 24 {
+		c.Servers[0].Locations = append(c.Servers[0].Locations, config.LocationConfig{
+			Match:     config.MatchConfig{Type: "exact", Path: fmt.Sprintf("/route-%02d", i)},
+			ProxyPass: "http://127.0.0.1:9001",
+		})
+	}
+	diff := &ConfigDiff{}
+	explainPacingSchedulingScope(diff, c, c, "download", false, true)
+	entry := diff.Explanations[0]
+	if strings.Contains(entry.Message, "/route-23") || !strings.Contains(entry.Message, "more") {
+		t.Fatalf("unexpected compact preview: %s", entry.Message)
+	}
+	for _, group := range entry.RouteGroups {
+		if group.Label == "After: Eligible direct-global routes" && len(group.Routes) >= 24 &&
+			strings.Contains(group.Routes[len(group.Routes)-1], "/route-23") {
+			return
+		}
+	}
+	t.Fatalf("preview omitted routes outside its summary: %+v", entry.RouteGroups)
+}
 
 func pacingSubpoolAdminConfig() *config.Config {
 	c := issue80BaseConfig()

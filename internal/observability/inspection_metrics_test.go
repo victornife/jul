@@ -92,7 +92,7 @@ func TestPacingPoolMetricsDropRetiredLabelsOnRename(t *testing.T) {
 		}
 		found := false
 		for _, family := range families {
-			if family.GetName() == "jul_upload_pacing_subpool_reclaim_events_total" {
+			if family.GetName() == "jul_upload_pacing_subpool_reserved_demand_ready_events_total" {
 				found = true
 			}
 			if !strings.HasPrefix(family.GetName(), "jul_upload_pacing_subpool_") {

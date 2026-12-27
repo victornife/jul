@@ -5292,6 +5292,28 @@
                     "next_action": {
                       "type": "string"
                     },
+                    "route_groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string"
+                          },
+                          "routes": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "label",
+                          "routes"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "scope": {
                       "type": "string"
                     }
@@ -7456,6 +7478,28 @@
                     },
                     "next_action": {
                       "type": "string"
+                    },
+                    "route_groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string"
+                          },
+                          "routes": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "label",
+                          "routes"
+                        ],
+                        "additionalProperties": false
+                      }
                     },
                     "scope": {
                       "type": "string"
@@ -14833,6 +14877,28 @@
                     "next_action": {
                       "type": "string"
                     },
+                    "route_groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string"
+                          },
+                          "routes": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "label",
+                          "routes"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "scope": {
                       "type": "string"
                     }
@@ -16329,6 +16395,28 @@
                         },
                         "next_action": {
                           "type": "string"
+                        },
+                        "route_groups": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "label": {
+                                "type": "string"
+                              },
+                              "routes": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "required": [
+                              "label",
+                              "routes"
+                            ],
+                            "additionalProperties": false
+                          }
                         },
                         "scope": {
                           "type": "string"

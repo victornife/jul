@@ -183,6 +183,43 @@ func TestNamedDownloadSelectionFailsClosedWhenBindingIsMissing(t *testing.T) {
 	}
 }
 
+func TestUnboundFlatPacingKeepsFullGrantConcurrency(t *testing.T) {
+	for name, selectBudget := range map[string]func(*downloadbudget.SubpoolManager, config.LocationConfig) (downloadbudget.PacingBudget, error){
+		"upload": selectUploadPacingBudget, "download": selectDownloadPacingBudget,
+	} {
+		t.Run(name, func(t *testing.T) {
+			manager, err := downloadbudget.NewSubpoolManager(
+				downloadbudget.Policy{Rate: 1_000_000, Burst: downloadbudget.MaxChunk},
+				downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			pacer, err := selectBudget(manager, config.LocationConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			for i := range downloadbudget.MaxOutstanding {
+				grant, err := pacer.PacingAcquire(ctx, 1)
+				if err != nil {
+					t.Fatalf("flat grant %d: %v", i+1, err)
+				}
+				defer func() {
+					if err := grant.Settle(1); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			if got := manager.Snapshot().Outstanding; got != downloadbudget.MaxOutstanding {
+				t.Fatalf("shared parent recorded %d grants", got)
+			}
+		})
+	}
+}
+
 func TestDisabledNamedDownloadHoldsLeaseUntilUnpacedReplyEnds(t *testing.T) {
 	f, cleanup := minimalFactory(t)
 	t.Cleanup(cleanup)
@@ -239,6 +276,80 @@ func TestDisabledNamedDownloadHoldsLeaseUntilUnpacedReplyEnds(t *testing.T) {
 			pub.Release()
 		}
 		t.Fatalf("activation did not drain the in-flight unpaced download: %v", err)
+	}
+}
+
+func TestNamedDownloadPostRetainsPublicationLeaseWithoutHoldingTransfer(t *testing.T) {
+	f, cleanup := minimalFactory(t)
+	t.Cleanup(cleanup)
+	f.DownloadSubpools = pacingTestSubpoolManager(t)
+	f.DownloadBudget = enabledPacingManager(t, 1_000_000, downloadbudget.MaxChunk)
+	entered, release := make(chan struct{}), make(chan struct{})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer origin.Close()
+	cfg := config.ProxyTarget(origin.URL, ":0")
+	cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1_000_000, BurstBytes: downloadbudget.MaxChunk,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"bulk": {RateBytesPerSecond: 100_000, BurstBytes: downloadbudget.MaxChunk},
+		}}
+	cfg.Servers[0].Locations[0].DownloadPacingPost = true
+	cfg.Servers[0].Locations[0].DownloadPacingSubpool = "bulk"
+	handlers, _, err := f.Build(context.Background(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget, lease, err := f.DownloadBudget.SelectScopedWith(nil, "affected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Done()
+	frontend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(downloadbudget.WithSelection(r.Context(), downloadbudget.Selection{Budget: budget, Lease: lease}))
+		handlers[":0"].ServeHTTP(w, r)
+	}))
+	frontend.EnableHTTP2 = true
+	frontend.StartTLS()
+	defer frontend.Close()
+	client := frontend.Client()
+	client.Timeout = 2 * time.Second
+	done := make(chan error, 1)
+	defer func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	go func() {
+		response, err := client.Post(frontend.URL, "text/plain", strings.NewReader("probe"))
+		if err == nil {
+			err = response.Body.Close()
+			if response.StatusCode != http.StatusNoContent {
+				err = fmt.Errorf("POST status=%d, want 204", response.StatusCode)
+			}
+		}
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("POST did not pass the download probe")
+	}
+	if got := f.DownloadSubpools.Snapshot().Transfers; got != 0 {
+		t.Fatalf("download probe retained %d transfer slots", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	affected := func(scope any) bool { return scope == "affected" }
+	pub, err := f.DownloadBudget.PrepareScopedPublication(ctx, nil, affected, affected)
+	if pub != nil {
+		pub.Release()
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("affected publication did not wait for the admitted POST: %v", err)
 	}
 }
 
@@ -314,6 +425,85 @@ func TestNamedPacingRoutesRejectMethodsWithoutDispatch(t *testing.T) {
 				calls.Load()-before != wantCalls {
 				t.Fatalf("status=%d headers=%v body=%q origin calls=%d", w.Code, w.Header(), w.Body.String(), calls.Load()-before)
 			}
+		})
+	}
+}
+
+func TestNamedDownloadSaturationKeepsRequestAttribution(t *testing.T) {
+	f, cleanup := minimalFactory(t)
+	t.Cleanup(cleanup)
+	f.DownloadSubpools = pacingTestSubpoolManager(t)
+	f.DownloadBudget = enabledPacingManager(t, 1_000_000, downloadbudget.MaxChunk)
+	var calls atomic.Int64
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(origin.Close)
+	cfg := config.ProxyTarget(origin.URL, ":0")
+	cfg.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1_000_000, BurstBytes: downloadbudget.MaxChunk,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"bulk": {RateBytesPerSecond: 100_000, BurstBytes: downloadbudget.MaxChunk},
+		}}
+	cfg.Servers[0].Locations[0].DownloadPacingPost = true
+	cfg.Servers[0].Locations[0].DownloadPacingSubpool = "bulk"
+	routeID := "saturated-download"
+	cfg.Servers[0].Locations[0].RouteID = &routeID
+	handlers, _, err := f.Build(context.Background(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontend := httptest.NewUnstartedServer(handlers[":0"])
+	frontend.EnableHTTP2 = true
+	frontend.StartTLS()
+	defer frontend.Close()
+	client := frontend.Client()
+	client.Timeout = 2 * time.Second
+	bulk, err := f.DownloadSubpools.Select("bulk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		tier  string
+		pacer downloadbudget.PacingBudget
+		slots int
+	}{
+		{"parent", f.DownloadSubpools, downloadbudget.MaxTieredWaiters},
+		{"child", bulk, downloadbudget.MaxClassWaiters},
+	} {
+		t.Run(test.tier, func(t *testing.T) {
+			for range test.slots {
+				slot, err := test.pacer.PacingReserveTransfer()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer slot.Release()
+			}
+			resp, err := client.Post(frontend.URL, "text/plain", strings.NewReader("probe"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "1" || len(body) != 0 || calls.Load() != 0 {
+				t.Fatalf("status=%d headers=%v body=%q err=%v origin calls=%d", resp.StatusCode, resp.Header, body, err, calls.Load())
+			}
+			id := resp.Header.Get("X-Request-ID")
+			deadline := time.Now().Add(time.Second)
+			for id != "" && time.Now().Before(deadline) {
+				for _, entry := range f.AccessLogTail.Snapshot(0) {
+					if entry.RequestID != id {
+						continue
+					}
+					if entry.PacingReason != "download_admission_queue_full" || entry.PacingDirection != "download" ||
+						entry.PacingPool != "bulk" || entry.PacingTier != test.tier || entry.RouteID != routeID {
+						t.Fatalf("incorrect Diagnose evidence for exact request: %+v", entry)
+					}
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+			t.Fatalf("no access record for request ID %q", id)
 		})
 	}
 }

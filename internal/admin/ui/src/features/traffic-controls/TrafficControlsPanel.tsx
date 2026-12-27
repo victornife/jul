@@ -80,6 +80,10 @@ function KV({ k, v }: { readonly k: string; readonly v: string | number | undefi
   );
 }
 
+function lendingState(enabled: boolean | undefined): string {
+  return enabled === undefined ? "Unavailable" : enabled ? "on" : "off";
+}
+
 function PacingPoolActivity({
   pools,
 }: {
@@ -90,8 +94,8 @@ function PacingPoolActivity({
     <details className="pt-2">
       <summary className="cursor-pointer text-sm text-jul-text">Observed for named pools</summary>
       <p className="py-1 text-xs text-jul-muted">
-        Reclaim events are scheduler observations, not evidence about a specific request or delivery
-        rate. For a specific refusal, open{" "}
+        Reserved-demand readiness is a scheduler observation, not proof of capacity reclaimed, a
+        specific request outcome, or delivery rate. For a specific refusal, open{" "}
         <Link to="/operations/diagnose" className="text-jul-accent underline">
           Diagnose
         </Link>{" "}
@@ -118,8 +122,11 @@ function PacingPoolActivity({
               }
             />
             <KV k="child queue refusals" v={pool.queue_rejected} />
-            <KV k="reclaim events" v={pool.reclaim_events} />
-            <KV k="last reclaim (UTC)" v={pool.last_reclaim_at ?? "None observed"} />
+            <KV k="reserved demand ready events" v={pool.reserved_demand_ready_events} />
+            <KV
+              k="last reserved demand ready (UTC)"
+              v={pool.last_reserved_demand_ready_at ?? "None observed"}
+            />
           </li>
         ))}
       </ul>
@@ -267,6 +274,10 @@ export function TrafficControlsPanel() {
                   Runtime budget (sampled; editable settings above may be staged for restart)
                 </p>
                 <KV k="runtime" v={data.download_pacing_runtime.enabled ? "enabled" : "disabled"} />
+                <KV
+                  k="effective lending"
+                  v={lendingState(data.download_pacing_runtime.lend_unused_capacity)}
+                />
                 <KV k="effective scope" v="GET and opted-in POST responses" />
                 <KV k="POST routes" v={data.download_pacing_runtime.post_routes} />
                 <KV k="runtime bytes/s" v={data.download_pacing_runtime.rate_bytes_per_second} />
@@ -316,6 +327,10 @@ export function TrafficControlsPanel() {
                   Runtime budget (sampled; editable settings above may be staged for restart)
                 </p>
                 <KV k="runtime" v={data.upload_pacing_runtime.enabled ? "enabled" : "disabled"} />
+                <KV
+                  k="effective lending"
+                  v={lendingState(data.upload_pacing_runtime.lend_unused_capacity)}
+                />
                 <KV k="opted-in routes" v={data.upload_pacing_runtime.routes} />
                 <KV k="runtime bytes/s" v={data.upload_pacing_runtime.rate_bytes_per_second} />
                 <KV k="runtime burst" v={data.upload_pacing_runtime.burst_bytes} />

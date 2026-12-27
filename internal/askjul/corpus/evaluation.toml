@@ -2671,11 +2671,11 @@ required_facts = ["dormant", "hard caps", "issued grants stay", "not request att
 
 [[open_cases]]
 id = "named-download-pool-reclaim-evidence"
-query = "How do I bind a route with download_pacing_subpool, which direct-global routes can lose borrowed capacity, and does a reclaim event prove the cause of one request?"
+query = "How do I bind a route with download_pacing_subpool, which direct-global routes can lose borrowed capacity, and does reserved-demand readiness prove reclaim?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["download-named-pool-setup"]
-required_facts = ["[download_pacing.subpools.NAME]", "no reservation", "held a parent permit", "exact ID"]
+expected_sources = ["download-named-pool-setup", "upload-named-pool-setup"]
+required_facts = ["[download_pacing.subpools.NAME]", "no reservation", "does not prove reclaim"]
 
 [[open_cases]]
 id = "named-upload-pool-binding"

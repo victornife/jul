@@ -354,8 +354,8 @@ describe("issue #82 optional traffic-control projections", () => {
             charged_bytes: 310,
             waits: 2,
             queue_rejected: 0,
-            reclaim_events: 9,
-            last_reclaim_at: "2026-01-01T14:10:00Z",
+            reserved_demand_ready_events: 9,
+            last_reserved_demand_ready_at: "2026-01-01T14:10:00Z",
           },
         ],
       },
@@ -381,7 +381,7 @@ describe("issue #82 optional traffic-control projections", () => {
     fireEvent.click(screen.getByText("Observed for named pools"));
     expect(screen.getByText("media")).toBeVisible();
     expect(screen.getByText("2026-01-01T14:10:00Z")).toBeVisible();
-    expect(screen.getByText(/not evidence about a specific request/)).toBeVisible();
+    expect(screen.getByText(/not proof of capacity reclaimed/)).toBeVisible();
   });
 
   it("previews a route POST opt-in against its projected revision with the shared policy", async () => {

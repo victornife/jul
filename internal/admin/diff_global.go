@@ -477,18 +477,21 @@ func setDownloadPacingTransitionWarnings(d *ConfigDiff, before, after *config.Co
 }
 
 func explainPacingSchedulingScope(d *ConfigDiff, before, after *config.Config, direction string, beforeEnabled, afterEnabled bool) {
-	d.explain(candidateExplanation(
+	beforeSummary, beforeRoutes := pacingSchedulingRoutes(before, direction, "Before", beforeEnabled)
+	afterSummary, afterRoutes := pacingSchedulingRoutes(after, direction, "After", afterEnabled)
+	explanation := candidateExplanation(
 		direction+"_pacing.scheduling_scope", "information", direction+" lending scheduling scope",
-		"Before: "+pacingSchedulingRoutes(before, direction, beforeEnabled)+
-			" After: "+pacingSchedulingRoutes(after, direction, afterEnabled),
+		"Before: "+beforeSummary+" After: "+afterSummary,
 		"Only matching requests for the listed eligible methods can see different scheduling. This is separate from any reload-fence warning; HEAD responses do not consume body credit.",
 		"docs/"+direction+"-pacing.md#lifecycle",
-	))
+	)
+	explanation.RouteGroups = append(beforeRoutes, afterRoutes...)
+	d.explain(explanation)
 }
 
-func pacingSchedulingRoutes(c *config.Config, direction string, enabled bool) string {
+func pacingSchedulingRoutes(c *config.Config, direction, phase string, enabled bool) (string, []ConfigExplanationRouteGroup) {
 	if !enabled {
-		return "pacing disabled."
+		return "pacing disabled.", nil
 	}
 	var named, direct, unpaced []string
 	for _, srv := range c.Servers {
@@ -498,6 +501,9 @@ func pacingSchedulingRoutes(c *config.Config, direction string, enabled bool) st
 			label += " " + loc.Match.Type + " " + loc.Match.Path
 			if id := routeID(loc); id != "" {
 				label += " (" + id + ")"
+			}
+			if len(loc.Match.Headers) != 0 || len(loc.Match.Query) != 0 {
+				label += " " + locationPredicateSummary(loc)
 			}
 			action, err := router.ActionOf(*loc)
 			methods := config.NamedPacingMethods(c, *loc)
@@ -535,18 +541,31 @@ func pacingSchedulingRoutes(c *config.Config, direction string, enabled bool) st
 			}
 		}
 	}
-	return "Named routes: " + pacingRouteList(named) + ". Eligible direct-global routes: " + pacingRouteList(direct) +
-		". Routes outside this pacing policy: " + pacingRouteList(unpaced) + "."
+	var groups []ConfigExplanationRouteGroup
+	var summaries []string
+	for _, group := range []ConfigExplanationRouteGroup{
+		{Label: "Named routes", Routes: named},
+		{Label: "Eligible direct-global routes", Routes: direct},
+		{Label: "Routes outside this pacing policy", Routes: unpaced},
+	} {
+		sort.Strings(group.Routes)
+		summaries = append(summaries, group.Label+": "+pacingRouteList(group.Routes))
+		if len(group.Routes) > pacingRouteSummaryLimit {
+			group.Label = phase + ": " + group.Label
+			groups = append(groups, group)
+		}
+	}
+	return strings.Join(summaries, ". ") + ".", groups
 }
+
+const pacingRouteSummaryLimit = 20
 
 func pacingRouteList(routes []string) string {
 	if len(routes) == 0 {
 		return "none"
 	}
-	sort.Strings(routes)
-	const limit = 20
-	if len(routes) > limit {
-		return fmt.Sprintf("%s; %d more", strings.Join(routes[:limit], "; "), len(routes)-limit)
+	if len(routes) > pacingRouteSummaryLimit {
+		return fmt.Sprintf("%s; %d more", strings.Join(routes[:pacingRouteSummaryLimit], "; "), len(routes)-pacingRouteSummaryLimit)
 	}
 	return strings.Join(routes, "; ")
 }

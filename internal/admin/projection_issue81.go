@@ -90,6 +90,7 @@ type PacingSubpoolProjection struct {
 // from the editable configuration, which may be staged for restart.
 type DownloadPacingRuntimeProjection struct {
 	Enabled               bool                             `json:"enabled"`
+	LendUnusedCapacity    bool                             `json:"lend_unused_capacity"`
 	PostRoutes            int                              `json:"post_routes"`
 	RateBytesPerSecond    int64                            `json:"rate_bytes_per_second"`
 	BurstBytes            int64                            `json:"burst_bytes"`
@@ -107,15 +108,15 @@ type DownloadPacingRuntimeProjection struct {
 type PacingSubpoolRuntimeProjection struct {
 	Name string `json:"name"`
 	PacingSubpoolProjection
-	Waiters                 int     `json:"waiters"`
-	Outstanding             int     `json:"outstanding"`
-	ChargedBytes            uint64  `json:"charged_bytes"`
-	Waits                   uint64  `json:"waits"`
-	QueueRejected           uint64  `json:"queue_rejected"`
-	ReclaimEvents           uint64  `json:"reclaim_events"`
-	LastReclaimAt           string  `json:"last_reclaim_at,omitempty"`
-	SettledBytesPerSecond   *uint64 `json:"settled_bytes_per_second,omitempty"`
-	ThroughputWindowSeconds int     `json:"throughput_window_seconds,omitempty"`
+	Waiters                   int     `json:"waiters"`
+	Outstanding               int     `json:"outstanding"`
+	ChargedBytes              uint64  `json:"charged_bytes"`
+	Waits                     uint64  `json:"waits"`
+	QueueRejected             uint64  `json:"queue_rejected"`
+	ReservedDemandReadyEvents uint64  `json:"reserved_demand_ready_events"`
+	LastReservedDemandReadyAt string  `json:"last_reserved_demand_ready_at,omitempty"`
+	SettledBytesPerSecond     *uint64 `json:"settled_bytes_per_second,omitempty"`
+	ThroughputWindowSeconds   int     `json:"throughput_window_seconds,omitempty"`
 }
 
 func projectPacingSubpoolRuntime(pools []downloadbudget.SubpoolSnapshot) []PacingSubpoolRuntimeProjection {
@@ -130,10 +131,10 @@ func projectPacingSubpoolRuntime(pools []downloadbudget.SubpoolSnapshot) []Pacin
 				ReservedRateBytesPerSecond: p.ReservedRateBytesPerSecond,
 			},
 			Waiters: p.Waiters, Outstanding: p.Outstanding, ChargedBytes: p.ChargedBytes,
-			Waits: p.Waits, QueueRejected: p.QueueRejected, ReclaimEvents: p.ReclaimEvents,
+			Waits: p.Waits, QueueRejected: p.QueueRejected, ReservedDemandReadyEvents: p.ReservedDemandReadyEvents,
 		}
-		if !p.LastReclaim.IsZero() {
-			entry.LastReclaimAt = p.LastReclaim.UTC().Format(time.RFC3339Nano)
+		if !p.LastReservedDemandReady.IsZero() {
+			entry.LastReservedDemandReadyAt = p.LastReservedDemandReady.UTC().Format(time.RFC3339Nano)
 		}
 		if p.SettledBytesPerSecond != nil {
 			entry.SettledBytesPerSecond = p.SettledBytesPerSecond
@@ -194,6 +195,7 @@ type UploadPacingProjection struct {
 // UploadPacingRuntimeProjection is the sampled process-wide upload budget.
 type UploadPacingRuntimeProjection struct {
 	Enabled            bool                             `json:"enabled"`
+	LendUnusedCapacity bool                             `json:"lend_unused_capacity"`
 	Routes             int                              `json:"routes"`
 	RateBytesPerSecond int64                            `json:"rate_bytes_per_second"`
 	BurstBytes         int64                            `json:"burst_bytes"`

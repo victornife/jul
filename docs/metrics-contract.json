@@ -296,9 +296,9 @@
       "state": "merged_release_pending"
     },
     {
-      "name": "jul_download_pacing_subpool_last_reclaim_timestamp_seconds",
+      "name": "jul_download_pacing_subpool_last_reserved_demand_ready_timestamp_seconds",
       "type": "gauge",
-      "help": "Unix timestamp of the latest reclaim scheduling event, or zero if none was observed.",
+      "help": "Unix timestamp of the latest reserved-demand readiness event, or zero if none was observed.",
       "labels": [
         "pool"
       ],
@@ -314,7 +314,7 @@
       "state": "merged_release_pending"
     },
     {
-      "name": "jul_download_pacing_subpool_reclaim_events_total",
+      "name": "jul_download_pacing_subpool_reserved_demand_ready_events_total",
       "type": "counter",
       "help": "Transitions to schedulable reserved demand while another source held a parent permit.",
       "labels": [
@@ -993,9 +993,9 @@
       "state": "merged_release_pending"
     },
     {
-      "name": "jul_upload_pacing_subpool_last_reclaim_timestamp_seconds",
+      "name": "jul_upload_pacing_subpool_last_reserved_demand_ready_timestamp_seconds",
       "type": "gauge",
-      "help": "Unix timestamp of the latest reclaim scheduling event, or zero if none was observed.",
+      "help": "Unix timestamp of the latest reserved-demand readiness event, or zero if none was observed.",
       "labels": [
         "pool"
       ],
@@ -1011,7 +1011,7 @@
       "state": "merged_release_pending"
     },
     {
-      "name": "jul_upload_pacing_subpool_reclaim_events_total",
+      "name": "jul_upload_pacing_subpool_reserved_demand_ready_events_total",
       "type": "counter",
       "help": "Transitions to schedulable reserved demand while another source held a parent permit.",
       "labels": [

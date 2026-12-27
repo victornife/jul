@@ -63,7 +63,7 @@ routes remain direct-global and have no guaranteed share when lending is on.
 Upload lending is independent of download lending. Turning it off keeps
 hard caps, saves dormant reservations, and lets issued grants settle. Use
 Diagnose with an exact request ID to identify a parent or child upload
-admission refusal; aggregate reclaim is not request evidence.
+admission refusal; aggregate readiness proves neither reclaim nor request cause.
 
 ### Upload pool policy details
 

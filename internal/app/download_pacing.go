@@ -23,7 +23,7 @@ func selectDownloadPacingBudget(manager *downloadbudget.SubpoolManager, loc conf
 		return nil, downloadbudget.ErrClosed
 	}
 	if loc.DownloadPacingSubpool == "" {
-		return manager, nil
+		return manager.SelectGlobal()
 	}
 	return manager.Select(loc.DownloadPacingSubpool)
 }
@@ -237,7 +237,7 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 				outcome := "unknown"
 				switch event {
 				case middleware.DownloadPacingSelected:
-					if selection.Lease != nil {
+					if selection.Lease != nil && (r.Method != http.MethodPost || selection.Pacer == nil) {
 						selection.Lease.Done()
 					}
 					outcome = "selected"

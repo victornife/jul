@@ -1504,8 +1504,8 @@ const PacingSubpoolRuntimeSchema = z.object({
   charged_bytes: z.number(),
   waits: z.number(),
   queue_rejected: z.number(),
-  reclaim_events: z.number(),
-  last_reclaim_at: z.string().optional(),
+  reserved_demand_ready_events: z.number(),
+  last_reserved_demand_ready_at: z.string().optional(),
   settled_bytes_per_second: z.number().optional(),
   throughput_window_seconds: z.number().optional(),
 });
@@ -1540,6 +1540,7 @@ export const TrafficControlsSchema = z.object({
   download_pacing_runtime: z
     .object({
       enabled: z.boolean(),
+      lend_unused_capacity: z.boolean().optional(),
       post_routes: z.number(),
       rate_bytes_per_second: z.number(),
       burst_bytes: z.number(),
@@ -1578,6 +1579,7 @@ export const TrafficControlsSchema = z.object({
   upload_pacing_runtime: z
     .object({
       enabled: z.boolean(),
+      lend_unused_capacity: z.boolean().optional(),
       routes: z.number(),
       rate_bytes_per_second: z.number(),
       burst_bytes: z.number(),
@@ -2802,6 +2804,7 @@ export const ConfigExplanationSchema = z.object({
   message: z.string(),
   next_action: z.string().optional(),
   documentation: z.string().optional(),
+  route_groups: z.array(z.object({ label: z.string(), routes: z.array(z.string()) })).optional(),
 });
 export type ConfigExplanation = z.infer<typeof ConfigExplanationSchema>;
 

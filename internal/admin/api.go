@@ -363,6 +363,7 @@ func (s *Server) handleTrafficControls(w http.ResponseWriter, r *http.Request) {
 		pacing := s.deps.DownloadPacingSnapshot()
 		projection.DownloadPacingRuntime = &DownloadPacingRuntimeProjection{
 			Enabled: pacing.Enabled, PostRoutes: downloadPacingPostRouteCount(s.servingStatusConfig(state.Config)),
+			LendUnusedCapacity: pacing.LendUnusedCapacity,
 			RateBytesPerSecond: pacing.RateBytesPerSecond, BurstBytes: pacing.BurstBytes,
 			AvailableBytes: pacing.AvailableBytes, Waiters: pacing.Waiters, Outstanding: pacing.Outstanding,
 			ReservedBytes: pacing.ReservedBytes, ChargedBytes: pacing.ChargedBytes, Waits: pacing.Waits,
@@ -374,6 +375,7 @@ func (s *Server) handleTrafficControls(w http.ResponseWriter, r *http.Request) {
 		pacing := s.deps.UploadPacingSnapshot()
 		projection.UploadPacingRuntime = &UploadPacingRuntimeProjection{
 			Enabled: pacing.Enabled, Routes: uploadPacingRouteCount(s.servingStatusConfig(state.Config)),
+			LendUnusedCapacity: pacing.LendUnusedCapacity,
 			RateBytesPerSecond: pacing.RateBytesPerSecond, BurstBytes: pacing.BurstBytes,
 			AvailableBytes: pacing.AvailableBytes, Waiters: pacing.Waiters, Outstanding: pacing.Outstanding,
 			ReservedBytes: pacing.ReservedBytes, ChargedBytes: pacing.ChargedBytes, Waits: pacing.Waits,
