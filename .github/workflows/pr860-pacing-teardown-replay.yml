@@ -1,0 +1,122 @@
+name: PR 860 pacing qualification teardown replay
+
+on:
+  push:
+    branches: [codex/pr860-qualification-teardown-14e10f6]
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CANDIDATE_SHA: 14e10f6a485bc569db0f23e9b75d771902e9c20e
+      BASELINE_SHA: 8a0a851f16f84ebd2af3064b709ff8bf9143c48f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 14e10f6a485bc569db0f23e9b75d771902e9c20e
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build exact server revisions and add test-only teardown cleanup
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/pacing-evidence"
+          mkdir -p "$evidence"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/jul-baseline" "$BASELINE_SHA"
+          {
+            git rev-parse HEAD
+            git -C "$RUNNER_TEMP/jul-baseline" rev-parse HEAD
+            go version
+            lscpu
+          } > "$evidence/environment.txt"
+          CGO_ENABLED=0 go build -buildvcs=true -tags http3 -o "$RUNNER_TEMP/jul-candidate" ./cmd/jul
+          (
+            cd "$RUNNER_TEMP/jul-baseline"
+            CGO_ENABLED=0 go build -buildvcs=true -tags http3 -o "$RUNNER_TEMP/jul-main" ./cmd/jul
+          )
+          sha256sum "$RUNNER_TEMP/jul-candidate" "$RUNNER_TEMP/jul-main" > "$evidence/binary-sha256.txt"
+          python3 - <<'PY'
+          import difflib
+          import json
+          import os
+          from pathlib import Path
+
+          original = Path("examples/download-pacing/matched_load_test.go").resolve()
+          temp = Path(os.environ["RUNNER_TEMP"])
+          replacement = temp / "matched_load_test.go"
+          source = original.read_text()
+          anchors = (
+              ("\tclient := matchedPacingClient(t, protocol, roots, topology == \"shared\")\n",
+               "\tdefer client.CloseIdleConnections()\n"),
+              ("\t\t\tclients[i] = matchedPacingClient(t, protocol, roots, false)\n",
+               "\t\t\tdefer clients[i].CloseIdleConnections()\n"),
+          )
+          patched = source
+          for anchor, cleanup in anchors:
+              if patched.count(anchor) != 1:
+                  raise SystemExit("Unexpected matched-load client setup")
+              patched = patched.replace(anchor, anchor + cleanup)
+          replacement.write_text(patched)
+          (temp / "fixture-overlay.json").write_text(json.dumps({"Replace": {str(original): str(replacement)}}))
+          delta = "".join(difflib.unified_diff(source.splitlines(True), patched.splitlines(True),
+                                              fromfile=original.name, tofile=replacement.name))
+          (temp / "pacing-evidence/fixture-teardown.diff").write_text(delta)
+          print(delta)
+          PY
+          go test -overlay="$RUNNER_TEMP/fixture-overlay.json" -c -o "$RUNNER_TEMP/pr860-matched.test" ./examples/download-pacing
+
+      - name: Replay both teardown cells in a private network namespace
+        if: steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$RUNNER_TEMP/pr860-matched-replay.sh"
+          cat >"$script" <<'MATCHED'
+          set -euo pipefail
+          root="$1"
+          temporary="$2"
+          evidence="$temporary/pacing-evidence"
+          cd "$root/examples/download-pacing"
+          status=0
+          for traffic in mixed solo; do
+            mode=disabled
+            if [[ "$traffic" == solo ]]; then mode=flat; fi
+            for repeat in 1 2 3; do
+              for revision in main candidate; do
+                cell="download-$traffic-$mode-$repeat-$revision"
+                printf 'Running %s\n' "$cell"
+                if ! JUL_PACING_LOAD_BINARY="$temporary/jul-$revision" JUL_PACING_LOAD_MODE="$mode" \
+                  JUL_PACING_LOAD_TRAFFIC="$traffic" JUL_PACING_LOAD_DIRECTION=download \
+                  "$temporary/pr860-matched.test" -test.run '^TestMatchedPacingLoad$' -test.v -test.count=1 -test.timeout=60s \
+                  > "$evidence/$cell.log" 2>&1; then
+                  status=1
+                  tail -20 "$evidence/$cell.log"
+                fi
+              done
+            done
+          done
+          exit "$status"
+          MATCHED
+          sudo unshare --net -- bash -euc \
+            'ip link set lo up; exec runuser -u "$1" -- bash "$2" "$3" "$4"' \
+            _ "$(id -un)" "$script" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Retain teardown replay evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pr860-pacing-teardown-replay
+          path: ${{ runner.temp }}/pacing-evidence
+          if-no-files-found: warn
+          retention-days: 7
