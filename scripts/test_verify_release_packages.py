@@ -506,11 +506,16 @@ class WorkflowTests(unittest.TestCase):
 
         ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         macos_steps = ci["jobs"]["test-macos"]["steps"]
-        packaged_step = next(step for step in macos_steps
-                             if step.get("name") == "packaged macOS first run")
-        self.assertIn('cp README.md GOVERNANCE.md SECURITY.md LICENSE server.toml', packaged_step["run"])
-        self.assertIn("git rev-parse --verify HEAD", packaged_step["run"])
-        self.assertIn("--staged-archive \"$archive\"", packaged_step["run"])
+        macos_commands = {step.get("run") for step in macos_steps}
+        self.assertIn('bash scripts/ci-macos-profile.sh full "$FULL_TAGS"', macos_commands)
+        self.assertIn('bash scripts/ci-macos-profile.sh lean ""', macos_commands)
+        packaged_profile = (ROOT / "scripts/ci-macos-profile.sh").read_text()
+        self.assertIn('cp README.md GOVERNANCE.md SECURITY.md LICENSE server.toml', packaged_profile)
+        self.assertIn("git rev-parse --verify HEAD", packaged_profile)
+        self.assertIn("package-readme.py", packaged_profile)
+        self.assertIn("--staged-archive \"$archive\"", packaged_profile)
+        self.assertIn('macos-package-first-run.py "$unpack/$name" "$archive" "$archive.sha256"',
+                      packaged_profile)
         macos_smoke = (ROOT / "scripts/macos-package-first-run.py").read_text()
         self.assertIn("release_verifier.verify_keyless_startup(", macos_smoke)
 
