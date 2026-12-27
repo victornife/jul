@@ -508,7 +508,7 @@ jobs:
             stream-load-coverage.json
             pacing-fixture-coverage.xml
       - name: upload to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32  # v7.2.0
         with:
           files: ./cover.out,./askjul.cover,./mcp.cover,./diagnose-integration.cover,./diagnose-live.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./native-coverage/selective-live.cover,./pacing-fixture-coverage.xml
           disable_search: true
@@ -646,7 +646,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6  # v10.0.0
         with:
           version: v2.14.0
 
@@ -932,7 +932,7 @@ jobs:
             internal/admin/ui/coverage/
           if-no-files-found: error
       - name: Upload Console coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32  # v7.2.0
         with:
           files: ./internal/admin/ui/coverage/codecov.lcov
           disable_search: true
