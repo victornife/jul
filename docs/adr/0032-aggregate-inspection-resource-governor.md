@@ -64,6 +64,15 @@ external process-memory and temporary-file byte/inode containment where bounds
 are required. The [ledger](../reviews/700-inspection-implementation-ledger.md)
 records the evidence and issue dispositions.
 
+Phase-5 audit construction is an accepted exception to advance reservation in
+this reduced contract. A phase-5 rule can make a record relevant or change its
+size after Jul's precheck. Coraza constructs the record before Jul's writer can
+charge the difference, so the logical ceiling can be exceeded temporarily.
+Formatting still requires its own charge; enforce mode can drop the record
+without changing the response. Use the
+[audit overrun signals](../observability.md#phase-5-audit-overruns) to monitor
+this limitation rather than claiming a strict construction bound.
+
 ## 2026-11-17 recovery amendment — official engines, bounded first-party scope
 
 The maintainer rejected the lifetime cost of maintaining modified Coraza and
