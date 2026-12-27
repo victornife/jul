@@ -1155,7 +1155,6 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 			select {
 			case grant := <-grantEvents["/media"]:
 				firstMediaGrant = grant.issue
-				measurement.firstGrant = grant.issue.Sub(started)
 				if grant.issue.After(first) {
 					t.Fatal("Media entered body I/O before receiving its grant")
 				}
@@ -1282,13 +1281,6 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 			t.Fatal(err)
 		}
 	}
-	// Hard-cap mode provides no reserved-rate guarantee; its measured recovery
-	// is only a comparison point when it reaches that rate.
-	if keepBlocked && (measurement.firstGrant <= 0 || measurement.firstGrant > 250*time.Millisecond ||
-		(lend && (measurement.rateRecovery == 0 || measurement.rateRecovery > 2*time.Second))) {
-		t.Errorf("serving path missed blocked-borrower limits: first grant=%v settled-rate recovery=%v; Media windows in B/s: %v",
-			measurement.firstGrant, measurement.rateRecovery, ownerWindows)
-	}
 	requireSteadyOwner := func(overlapEnd time.Time) {
 		recovered := started.Add(measurement.rateRecovery)
 		observed := 0
@@ -1325,6 +1317,13 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 			t.Fatal("Media grants escaped the blocked-borrower observation window")
 		}
 		measurement.firstGrant = firstMediaGrant.Sub(started)
+		// Dispatch and a recorded grant can share a tick on a coarse clock.
+		// Hard-cap recovery is measured only as a comparison.
+		if measurement.firstGrant < 0 || measurement.firstGrant > 250*time.Millisecond ||
+			(lend && (measurement.rateRecovery == 0 || measurement.rateRecovery > 2*time.Second)) {
+			t.Errorf("serving path missed blocked-borrower limits: first grant=%v settled-rate recovery=%v; Media windows in B/s: %v",
+				measurement.firstGrant, measurement.rateRecovery, ownerWindows)
+		}
 		start := firstMediaGrant
 		expected := int64(interval) * (parent.Rate * 4 / 10) / int64(time.Second)
 		minimum, limit := expected-locality, expected+locality
@@ -1479,7 +1478,7 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 			requireSteadyOwner(overlapEnd)
 		}
 		slices.Sort(latencies)
-		if measurement.firstGrant <= 0 || measurement.firstGrant > 250*time.Millisecond ||
+		if measurement.firstGrant < 0 || measurement.firstGrant > 250*time.Millisecond ||
 			(lend && (measurement.rateRecovery == 0 || measurement.rateRecovery > 2*time.Second ||
 				measurement.confirmed == 0 || measurement.confirmed > 2*time.Second ||
 				measurement.exportsConfirmation > 2*time.Second)) {
