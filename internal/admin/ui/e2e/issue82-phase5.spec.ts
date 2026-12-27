@@ -738,8 +738,8 @@ async function runPacingOffSwitch(
       await dialog.getByRole("button", { name: "Review changes" }).click();
       await expect(page).toHaveURL(/\/config$/);
       const consequences = page.getByRole("region", { name: "Configuration consequences" });
-      await expect(consequences.getByText(/One pool active:/)).toBeVisible();
       await consequences.getByText(/^More consequences/).press("Enter");
+      await expect(consequences.getByText(/One pool active:/)).toBeVisible();
       await expect(
         consequences.getByText(upload
           ? /Named routes:.*\/pacing-lab-media \(r-[a-z0-9]+\) \[PUT\] -> media-lab.*Eligible direct-global routes:/

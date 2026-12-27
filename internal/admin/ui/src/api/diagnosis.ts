@@ -187,6 +187,7 @@ export const DiagnosisEvidenceSchema = z.object({
           "upload_transition",
           "upload_unavailable",
           "upload_unsupported_request",
+          "upload_unsupported_deadline",
           "upload_unsupported_method",
         ])
         .optional(),

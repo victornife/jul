@@ -224,6 +224,10 @@ func TestMatchedPacingLoad(t *testing.T) {
 	}()
 	base := scheme + "://" + addr
 	const interactive = 3
+	apiMethod := http.MethodGet
+	if shaped {
+		apiMethod = http.MethodHead
+	}
 	client := matchedPacingClient(t, protocol, roots, topology == "shared")
 	clients := [4]*http.Client{client, client, client, client}
 	if topology == "independent" && (caps || stalled || traffic == "mixed") {
@@ -239,7 +243,7 @@ func TestMatchedPacingLoad(t *testing.T) {
 		}
 		return checkBody(clients[class], target, method, body, want, download, protocol, observed)
 	}
-	api := func() error { return request(interactive, base+"/interactive", http.MethodGet, nil, "", false) }
+	api := func() error { return request(interactive, base+"/interactive", apiMethod, nil, "", false) }
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		if err := api(); err == nil {
 			break

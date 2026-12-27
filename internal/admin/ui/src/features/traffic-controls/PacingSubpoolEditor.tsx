@@ -76,10 +76,12 @@ function RouteBindingEditor({
   const dirty = selected !== undefined && selectedPool !== previousBinding;
   const stale =
     selected !== undefined &&
-    (selectedVersion === undefined || selected.route.base_version !== selectedVersion);
+    (selectedVersion === undefined ||
+      selected.route.base_version !== selectedVersion ||
+      current.base_version !== selectedVersion);
 
   const save = (): void => {
-    if (selected === undefined || !dirty || stale || !selected.route.base_version) return;
+    if (!canWrite || batch.busy || selected === undefined || !dirty || stale || !selected.route.base_version) return;
     const target = routeTargetFromProjection(selected.route, selected.location);
     const identity = selected.location.route_id ? { route_id: selected.location.route_id } : {};
     let op: ConfigPatch;
@@ -126,7 +128,9 @@ function RouteBindingEditor({
                 const key = event.target.value;
                 const choice = eligibleRoutes.find((item) => item.key === key);
                 setSelectedKey(key);
-                setSelectedVersion(choice?.route.base_version);
+                setSelectedVersion(
+                  choice?.route.base_version === current.base_version ? current.base_version : undefined,
+                );
                 setSelectedPool(
                   choice === undefined ? "" : routeBinding(choice.route, choice.index, direction),
                 );
@@ -151,6 +155,7 @@ function RouteBindingEditor({
                 <span className="text-xs font-medium text-jul-text">Subpool</span>
                 <select
                   value={selectedPool}
+                  disabled={stale}
                   onChange={(event) => {
                     setSelectedPool(event.target.value);
                     onError(null);
@@ -172,9 +177,9 @@ function RouteBindingEditor({
                   The route revision is unavailable. Reload before changing this binding.
                 </p>
               )}
-              {stale && (
+              {stale && selected.route.base_version && (
                 <p role="alert" className="text-xs text-jul-warning">
-                  The route revision changed. Reselect the route before changing its binding.
+                  The route and pool revisions must match. Reselect the route after both views refresh.
                 </p>
               )}
               <button
@@ -206,10 +211,11 @@ export function PacingSubpoolEditor({ current }: { readonly current: TrafficCont
   useEffect(() => {
     if (hash === "#pacing-pools") heading.current?.focus();
   }, [hash]);
-  const { has } = usePermission();
+  const { has, isLoading: permissionsLoading } = usePermission();
   const fileOwned = current.config_authority === "file_owned";
   const canWrite = !fileOwned && has("config:write");
-  const routes = useQuery({ queryKey: ["routes"], queryFn: fetchRoutes, enabled: !fileOwned });
+  const canReadRoutes = !permissionsLoading && has("status:read");
+  const routes = useQuery({ queryKey: ["routes"], queryFn: fetchRoutes, enabled: !fileOwned && canReadRoutes });
   const [direction, setDirection] = useState<Direction>("download");
   const [poolName, setPoolName] = useState("");
   const [newPoolName, setNewPoolName] = useState("");
@@ -239,7 +245,7 @@ export function PacingSubpoolEditor({ current }: { readonly current: TrafficCont
   const poolDirty = Object.keys(poolPatch).length > 0;
   const stalePool = baseline !== null && selectedBaseVersion !== current.base_version;
   const bound = (name: string): boolean =>
-    (routes.data ?? []).some((route) =>
+    canReadRoutes && (routes.data ?? []).some((route) =>
       route.locations.some((_, index) => routeBinding(route, index, direction) === name),
     );
 
@@ -534,7 +540,11 @@ export function PacingSubpoolEditor({ current }: { readonly current: TrafficCont
               </p>
             )}
           </div>
-          {routes.isLoading ? (
+          {permissionsLoading ? (
+            <p className="text-sm text-jul-muted">Checking route access…</p>
+          ) : !canReadRoutes ? (
+            <p className="text-sm text-jul-muted">Route bindings require status:read.</p>
+          ) : routes.isLoading ? (
             <p className="text-sm text-jul-muted">Loading routes…</p>
           ) : routes.isError ? (
             <p role="alert" className="text-sm text-jul-warning">

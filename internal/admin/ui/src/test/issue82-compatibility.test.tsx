@@ -50,7 +50,7 @@ import {
 import { fireEvent } from "@testing-library/react";
 
 beforeEach(() => {
-  mocks.fetchRoutes.mockResolvedValue([]);
+  mocks.fetchRoutes.mockReset().mockResolvedValue([]);
   mocks.runPatchBatch.mockReset();
 });
 
@@ -154,19 +154,43 @@ describe("issue #82 optional traffic-control projections", () => {
       },
     };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
+    const editor = (baseVersion: string, canReadRoutes = true, permissionsLoading = false) => (
       <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <PacingSubpoolEditor current={current} />
-        </MemoryRouter>
-      </QueryClientProvider>,
+        <PermissionContext.Provider value={{
+          identity: null,
+          isLoading: permissionsLoading,
+          ready: !permissionsLoading,
+          has: (permission) => permission !== "status:read" || canReadRoutes,
+        }}>
+          <MemoryRouter>
+            <PacingSubpoolEditor current={{ ...current, base_version: baseVersion }} />
+          </MemoryRouter>
+        </PermissionContext.Provider>
+      </QueryClientProvider>
     );
+    const view = render(editor("revision-1", true, true));
+    expect(screen.getByText("Checking route access…")).toBeVisible();
+    expect(mocks.fetchRoutes).not.toHaveBeenCalled();
+    view.rerender(editor("revision-1", false));
+    expect(screen.getByText("Route bindings require status:read.")).toBeVisible();
+    expect(mocks.fetchRoutes).not.toHaveBeenCalled();
+    view.rerender(editor("revision-2"));
     const tenantOption = await screen.findByRole<HTMLOptionElement>("option", {
       name: /header X-Tenant present.*tenant-export/,
     });
     expect(screen.getByRole("option", { name: /export-route$/ })).toBeVisible();
     fireEvent.change(screen.getByLabelText("Route"), { target: { value: tenantOption.value } });
+    expect(screen.getByLabelText("Subpool")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save route binding" })).toBeDisabled();
+    view.rerender(editor("revision-1"));
+    expect(screen.getByLabelText("Subpool")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Route"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Route"), { target: { value: tenantOption.value } });
     fireEvent.change(screen.getByLabelText("Subpool"), { target: { value: "old" } });
+    view.rerender(editor("revision-2"));
+    expect(screen.getByRole("button", { name: "Save route binding" })).toBeDisabled();
+    expect(mocks.runPatchBatch).not.toHaveBeenCalled();
+    view.rerender(editor("revision-1"));
     fireEvent.click(screen.getByRole("button", { name: "Save route binding" }));
     expect(mocks.runPatchBatch).toHaveBeenCalledWith(
       [
@@ -213,6 +237,11 @@ describe("issue #82 optional traffic-control projections", () => {
       ],
       "revision-1",
     );
+    view.rerender(editor("revision-1", false));
+    expect(screen.queryByRole("heading", { name: "Download route bindings" })).not.toBeInTheDocument();
+    const routeFetches = mocks.fetchRoutes.mock.calls.length;
+    await act(async () => client.invalidateQueries({ queryKey: ["routes"] }));
+    expect(mocks.fetchRoutes).toHaveBeenCalledTimes(routeFetches);
   });
 
   it("hides dormant reservations from hard-cap edits and restores them when lending returns", async () => {

@@ -1614,7 +1614,9 @@ opted-in routes; see the [upload pacing reference](upload-pacing.md).
 
 Each pacing card supports named hard-capped pools. In managed mode, add or
 tune a pool in **Traffic Controls**, then select the route in **Route
-bindings**. From a static or proxy route, **Open pacing pools in Traffic
+bindings**. Route bindings require `status:read`. If the route and pool views
+are on different revisions, refresh both and reselect the route before
+previewing the binding. From a static or proxy route, **Open pacing pools in Traffic
 Controls** takes you to the same editor. Eligible unbound routes still use
 the parent directly. Route Details shows the serving pool and eligible body
 methods separately for each direction, or **No pacing**. If the displayed

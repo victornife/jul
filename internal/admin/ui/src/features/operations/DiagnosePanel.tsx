@@ -2783,7 +2783,11 @@ export function DiagnosePanel() {
             ) : null}
           </div>
         </form>
-        {loading ? <p role="status">Diagnosing…</p> : null}
+        {pacingPoolQuestion ? (
+          <p role="status" className={loading ? undefined : "sr-only"}>
+            {loading ? "Diagnosing…" : finding ? "Pool diagnosis ready." : ""}
+          </p>
+        ) : loading ? <p role="status">Diagnosing…</p> : null}
         {error ? <p role="alert">{error}</p> : null}
         {finding ? (
           <Finding

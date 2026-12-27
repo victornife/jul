@@ -442,6 +442,7 @@ describe("diagnose panel", () => {
     expect(send).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
     expect(await screen.findByText(/shared scheduler rate fell by 6000 B\/s/)).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("Pool diagnosis ready.");
     expect(screen.queryByRole("button", { name: /Open Ask Jul/ })).toBeNull();
   });
 
@@ -2053,7 +2054,9 @@ describe("diagnose panel", () => {
       status: 503, reason: "download_transition" },
     { control: "upload_pacing", phase: "before_upstream_dispatch", category: "unsupported_method",
       status: 405, reason: "upload_unsupported_method" },
-  ])("requires a traffic request ID and renders $control owner evidence", async ({ status, ...evidence }) => {
+    { control: "upload_pacing", phase: "before_upstream_dispatch", category: "unsupported_deadline",
+      status: 503, reason: "upload_unsupported_deadline" },
+  ])("requires a traffic request ID and renders $control $category evidence", async ({ status, ...evidence }) => {
     globalThis.fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
       expect(requestBody(init)).toEqual({
         question: "traffic",

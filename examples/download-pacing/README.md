@@ -219,9 +219,10 @@ requests each. With `stalled`, one Media request stays blocked at the
 origin while the driver offers 20 one-MiB bodies per bulk route, spaced
 250 ms apart. Exports and Global must each finish at least one verified
 transfer before the stall is released at three seconds. All 60 bodies
-must pass SHA-256 and length checks. The unpaced API has 1,000 offered
-requests over five seconds, with at least 198 successes/sec, p95 below
-100 ms and p99 below 250 ms. The JSON records verified progress, latency,
+must pass SHA-256 and length checks. The unpaced API uses HEAD to avoid
+consuming a download transfer slot before the origin returns `204`. The
+driver offers 1,000 requests over five seconds and requires at least 198
+successes/sec, p95 below 100 ms and p99 below 250 ms. The JSON records verified progress, latency,
 CPU ticks and peak RSS. Keep those thresholds and link settings unchanged
 between paired runs; record any failures, drops, and observed headroom.
 This wire-level stall control complements the in-process test that holds an
