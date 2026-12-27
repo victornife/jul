@@ -355,6 +355,34 @@ There is no exact spool-quota signal because Jul does not own those files or
 enforce aggregate spool limits. Thresholds, delivery and rule validation
 remain owned by #628.
 
+### Phase-5 audit overruns
+
+A custom logging-phase rule can make an audit record relevant or grow it after
+Jul's precheck. Coraza constructs the record before Jul's writer can account
+for the extra bytes. The committed charge is still recorded if it exceeds the
+logical inspection budget. In enforce mode, Jul drops the record if the
+formatting reservation does not fit; it does not change the HTTP response.
+
+Where governed WAF audit output is enabled, watch these per-instance
+expressions in Prometheus:
+
+```promql
+increase(jul_inspection_committed_overruns_total[15m]) > 0
+```
+
+```promql
+increase(jul_inspection_audit_drops_total{reason="budget"}[15m]) > 0
+```
+
+The first signals a logical budget overrun, not its size or process RSS. The
+second signals audit loss from a refused reservation; it can also increase
+when Jul prevents construction. Neither counter identifies a route or proves
+that both events came from the same request. Use a successful scrape to
+interpret these signals. Investigate repeated increases by reviewing recent WAF
+policy changes, audit parts and inspection headroom. Revisit the resource
+contract if overruns persist or a deployment requires a strict construction
+bound.
+
 ### Runtime resources and capacity (#431)
 
 Jul already registers the standard Prometheus Go/process collectors

@@ -274,10 +274,11 @@ staging. The admin listener's client-auth policy still requires a restart.
    while the process is running either way.
 
 5. **Inherited protocol conformance deviations.** Pinned h3spec v0.1.13
-   reports **42/49** with quic-go **v0.65.0**, qpack v0.6.0 and Go 1.27.3
-   (reverified 2026-11-08 against Jul in CI). Seven exact
-   temporary exceptions cover malformed-peer QUIC frame,
-   control-stream, SETTINGS and QPACK error handling. They require review on
+   reports **44/49** with quic-go **v0.67.0**, qpack v0.6.0 and Go 1.27.5
+   (reverified 2026-12-27 against Jul in CI). Five exact
+   temporary exceptions cover control-stream, request-stream and QPACK
+   error handling. The PATH_CHALLENGE and reserved HTTP/2 SETTINGS cases
+   now pass. The remaining exceptions require review on
    a dependency/tool change or when a case passes, and remain tracked in
    [#569](https://github.com/victornife/jul/issues/569). The accepted CI verdict
    is not full HTTP/3 RFC conformance; see

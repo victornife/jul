@@ -124,6 +124,30 @@ linked rationale covering the changed trust boundary and replacement evidence.
 See [docs/security-testing.md](docs/security-testing.md) for the negative matrix,
 local commands, exit-code contract, and floor-change policy.
 
+### Upgrading Coraza or the embedded CRS
+
+Review the upstream changes against Jul's connector and the embedded CRS
+directives Jul actually loads. In particular, check request-body error and
+argument-limit signals, response inspection, compiled rule/exception metadata,
+and audit relevance, status precedence, and writer/formatter behavior.
+
+Run the WAF suite without `-short` or `-race` so the request and response
+allocation calibration actually runs. Check phase-5 audit accounting separately
+under the race detector and exercise the same WAF policies across routes:
+
+```bash
+go test -count=1 -tags waf ./internal/waf
+go test -race -count=1 -tags waf ./internal/waf ./internal/inspection -run 'Test(GovernedWAF.*Audit|Logging|ChargeCommitted)'
+go test -count=1 -tags 'waf http3' ./internal/app -run '^TestWAFArgumentGuardAndResponseInspectionAcrossRoutes$'
+```
+
+The phase-5-only audit test distinguishes a pre-construction reservation from
+writer reconciliation: a late match must be accounted for even when formatting
+is refused, and it must not change the response or leave charges behind.
+Re-run deployment-specific rule and upload fixtures and record changes to
+operator-visible behavior in [the WAF guide](docs/waf.md). These checks cover
+Jul's supported accounting contract, not hard RSS or aggregate spool quotas.
+
 ### Dependency vulnerability scanning
 
 Before opening a PR, check for known vulnerabilities in the dependency tree

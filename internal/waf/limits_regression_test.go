@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -195,6 +196,34 @@ func TestArgumentLimitGuardModesRemovalAndLimits(t *testing.T) {
 		return runGuardRequest(t, cfg, http.MethodPost, "http://app.example.test/api", form, formBody(n, attack))
 	}
 
+	t.Run("xml and multipart boundaries", func(t *testing.T) {
+		var form bytes.Buffer
+		writer := multipart.NewWriter(&form)
+		for _, name := range []string{"first", "second", "third"} {
+			if err := writer.WriteField(name, "value"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name, contentType string
+			body              []byte
+		}{
+			{"xml", "text/xml", []byte("<root><a>one</a><b>two</b><c>three</c></root>")},
+			{"multipart", writer.FormDataContentType(), form.Bytes()},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := config.WAFConfig{Enabled: true, CRSEnabled: true, InlineRules: "SecArgumentsLimit 3"}
+				const target = "http://app.example.test/api"
+				assertForwardedClean(t, runGuardRequest(t, cfg, http.MethodPost, target, tc.contentType, tc.body))
+				cfg.InlineRules = "SecArgumentsLimit 2"
+				assertGuardRejected(t, runGuardRequest(t, cfg, http.MethodPost, target, tc.contentType, tc.body))
+			})
+		}
+	})
+
 	t.Run("detect mode forwards and records the finding", func(t *testing.T) {
 		r := post(t, config.WAFConfig{Enabled: true, CRSEnabled: true, Mode: "detect"}, 1201, false)
 		if r.status != http.StatusOK || r.hits != 1 || !slices.Equal(r.tx, []string{"detect:matched_observed"}) {
@@ -253,6 +282,15 @@ func TestArgumentLimitGuardModesRemovalAndLimits(t *testing.T) {
 		r := runGuardRequest(t, cfg, http.MethodPost, "http://app.example.test/api", form, []byte("a="+strings.Repeat("b", 8<<10)))
 		if r.status != http.StatusRequestEntityTooLarge || !slices.Equal(r.tx, []string{"block:rejected_body_limit"}) || r.ruleID != 0 {
 			t.Fatalf("byte limit: status=%d outcome=%v rule=%d", r.status, r.tx, r.ruleID)
+		}
+	})
+
+	t.Run("malformed JSON still fails when over the argument limit", func(t *testing.T) {
+		cfg := config.WAFConfig{Enabled: true, CRSEnabled: true, InlineRules: "SecArgumentsLimit 2"}
+		body := append(flatJSONBody(3, false), []byte(" trailing")...)
+		r := runGuardRequest(t, cfg, http.MethodPost, "http://app.example.test/api", "application/json", body)
+		if r.status != http.StatusBadRequest || r.hits != 0 || r.ruleID != 200002 {
+			t.Fatalf("malformed over-limit JSON: status=%d hits=%d rule=%d, want 400 from rule 200002", r.status, r.hits, r.ruleID)
 		}
 	})
 
@@ -506,14 +544,14 @@ func TestGeneratedPolicyChangeMakesEvaluationStale(t *testing.T) {
 	}
 
 	currentPolicy := canonicalPolicyBytes(config.WAFConfig{Enabled: true, CRSEnabled: true}, base.Info(), [32]byte{})
-	oldPolicy := bytes.Replace(currentPolicy, []byte("generated_directives=1:4\n"), []byte("generated_directives=1:3\n"), 1)
+	oldPolicy := bytes.Replace(currentPolicy, []byte("generated_directives=1:5\n"), []byte("generated_directives=1:4\n"), 1)
 	if bytes.Equal(oldPolicy, currentPolicy) {
-		t.Fatal("canonical policy does not include generated-directives epoch 4")
+		t.Fatal("canonical policy does not include generated-directives epoch 5")
 	}
 	oldSummary := *summary
 	oldSummary.PolicyDigest = vctx.Digest("waf-compiled-policy-v1", oldPolicy)
 	if got := VerifyEvaluationBinding(&oldSummary, "", "", base.Info(), "", ""); got.State != "stale_policy_changed" {
-		t.Fatalf("pre-guard evaluation = %q, want stale_policy_changed", got.State)
+		t.Fatalf("previous generated policy evaluation = %q, want stale_policy_changed", got.State)
 	}
 
 	// The pre-fix canonical policy (no generated-directives version, guard or

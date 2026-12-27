@@ -72,11 +72,11 @@ func TestAuditRelevantMirrorsRelevantOnly(t *testing.T) {
 	}{
 		{types.AuditEngineOff, nil, "500", false},
 		{types.AuditEngineOn, re, "200", true},
-		{types.AuditEngineRelevantOnly, nil, "200", true},
+		{types.AuditEngineRelevantOnly, nil, "200", false},
 		{types.AuditEngineRelevantOnly, re, "503", true},
 		{types.AuditEngineRelevantOnly, re, "200", false},
 	} {
-		if got := auditRelevant(txAuditState{engine: tc.engine}, tc.re, tc.status); got != tc.want {
+		if got := auditRelevant(txAuditState{engine: tc.engine}, tc.re, tc.status, nil); got != tc.want {
 			t.Errorf("auditRelevant(%v, %v, %s) = %v, want %v", tc.engine, tc.re, tc.status, got, tc.want)
 		}
 	}
