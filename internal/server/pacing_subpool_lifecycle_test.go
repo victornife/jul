@@ -352,6 +352,92 @@ func TestPacingPublicationKeepsLastParentPolicyForPinnedTransfers(t *testing.T) 
 	}
 }
 
+func TestPacingPublicationAdmitsOwnerWhileFlatTransfersDrain(t *testing.T) {
+	parent := downloadbudget.Policy{Rate: 1_000_000, Burst: downloadbudget.MaxChunk}
+	initial := config.ProxyTarget("http://127.0.0.1:9001", "127.0.0.1:8080")
+	initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: parent.Rate, BurstBytes: parent.Burst}
+	initial.UploadPacing = &config.UploadPacingConfig{Enabled: true, RateBytesPerSecond: parent.Rate, BurstBytes: parent.Burst}
+	children := map[string]config.PacingSubpoolConfig{
+		"owner": {RateBytesPerSecond: parent.Rate, BurstBytes: parent.Burst, ReservedRateBytesPerSecond: parent.Rate},
+	}
+	candidate := *initial
+	candidateDownload, candidateUpload := *initial.DownloadPacing, *initial.UploadPacing
+	candidateDownload.Subpools, candidateDownload.LendUnusedCapacity = children, true
+	candidateUpload.Subpools, candidateUpload.LendUnusedCapacity = children, true
+	candidate.DownloadPacing, candidate.UploadPacing = &candidateDownload, &candidateUpload
+
+	newPools := func() *downloadbudget.SubpoolManager {
+		pools, err := downloadbudget.NewSubpoolManager(parent, downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pools.Close)
+		return pools
+	}
+	s := &Server{cfg: initial, DownloadSubpools: newPools(), UploadSubpools: newPools()}
+	held := make(map[string]downloadbudget.PacingTransferSlot)
+	for _, dir := range s.pacingDirections() {
+		flat, err := dir.pools.SelectGlobal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range downloadbudget.MaxWaiters {
+			slot, err := flat.PacingReserveTransfer()
+			if err != nil {
+				t.Fatalf("%s: fill flat slots: %v", dir.name, err)
+			}
+			defer slot.Release()
+			held[dir.name] = slot
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	plan := &ReloadPlan{s: s, Candidate: &config.Candidate{Effective: &candidate}, ctx: ctx}
+	if err := plan.PreparePacingPublication(); err != nil {
+		t.Fatal(err)
+	}
+	commitSubpoolConfigurations(plan.pacingSubpoolPublications, func() {})
+	releaseSubpoolConfigurations(plan.pacingSubpoolPublications)
+	for _, dir := range s.pacingDirections() {
+		if got := dir.pools.Snapshot(); got.Transfers != downloadbudget.MaxWaiters || got.Outstanding != 0 || got.AvailableBytes != parent.Burst {
+			t.Fatalf("%s: publication did not preserve existing transfers: %+v", dir.name, got)
+		}
+		if shared, err := dir.pools.ReserveTransfer(); !errors.Is(err, downloadbudget.ErrQueueFull) {
+			if shared != nil {
+				shared.Release()
+			}
+			t.Fatalf("%s: shared transfer admitted above the ordinary limit: %v", dir.name, err)
+		}
+		owner, err := dir.pools.Select("owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		slot, err := owner.PacingReserveTransfer()
+		if err != nil {
+			t.Fatalf("%s: owner refused after publication: %v", dir.name, err)
+		}
+		defer slot.Release()
+		if second, err := owner.ReserveTransfer(); !errors.Is(err, downloadbudget.ErrQueueFull) {
+			if second != nil {
+				second.Release()
+			}
+			t.Fatalf("%s: owner obtained a second protected slot: %v", dir.name, err)
+		}
+		for _, admitted := range []downloadbudget.PacingTransferSlot{slot, held[dir.name]} {
+			grant, err := admitted.Acquire(ctx, 1)
+			if err != nil {
+				t.Fatalf("%s: admitted transfer could not obtain credit: %v", dir.name, err)
+			}
+			if err := grant.Settle(1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := dir.pools.Snapshot(); got.ChargedBytes != 2 || got.Outstanding != 0 {
+			t.Fatalf("%s: parent failed to account for both transfers: %+v", dir.name, got)
+		}
+	}
+}
+
 func TestDownloadSubpoolPolicyTuningPreservesIdentityWithoutFencing(t *testing.T) {
 	parent := downloadbudget.Policy{Rate: 1_000_000, Burst: downloadbudget.MaxChunk}
 	initialPolicy := downloadbudget.Policy{Rate: 500_000, Burst: downloadbudget.MaxChunk}

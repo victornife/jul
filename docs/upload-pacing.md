@@ -167,8 +167,8 @@ to 85 percent of the raw link (`bits ÷ 8` for bytes), and validate under load.
 
 At most 1024 grants can be outstanding and 1024 requests can wait for an
 initial grant; further admissions fail with `429 upload_admission_queue_full`.
-Each admitted upload also reserves one of 1024 transfer slots, which lets its
-later grants wait for credit even when the admission queue is full. An
+Each admitted upload also reserves a transfer slot (normally one of 1024), which
+lets its later grants wait for credit even when the admission queue is full. An
 admitted upload is therefore never refused mid-transfer by queue pressure; it
 waits until credit arrives, it is canceled or a deadline below ends it. The
 slot is returned as soon as the client body ends or the upstream has the whole

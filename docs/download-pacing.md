@@ -63,6 +63,13 @@ reservation changes retain the child bucket identity; route eligibility or
 binding changes use scoped publication. A removed name cannot be re-added
 while an older transfer still holds that pool.
 
+With lending on, parent admission protects the first transfer for each reserved pool.
+If a live change enables or adds reservations while earlier transfers still
+occupy the ordinary limit, those owners may temporarily exceed that limit by
+up to 32 transfers per direction. They share the same parent byte budget;
+existing transfers are not evicted. With lending off, saved reservations hold
+no slots and ordinary admission resumes as any excess drains.
+
 In **Traffic Controls → Download pacing → Observed for named pools**, child
 grants include work waiting for the parent. Settled throughput uses the last
 30 complete seconds; it is unavailable until a full window exists. A readiness event records a

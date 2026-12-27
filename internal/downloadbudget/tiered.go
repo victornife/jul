@@ -29,8 +29,9 @@ const (
 	// value, so adding classes cannot multiply either bound.
 	MaxTieredWaiters = MaxWaiters
 	MaxTieredGrants  = MaxOutstanding
-	// MaxTieredTransferSlots bounds reserved transfer slots across the parent
-	// and all children. Each slot may have one active acquisition at a time.
+	// MaxTieredTransferSlots is the ordinary transfer admission limit across
+	// the parent and all children. First-owner admission can temporarily exceed
+	// it by at most MaxTieredClasses while existing transfers drain.
 	MaxTieredTransferSlots = MaxWaiters
 	maxClassNameBytes      = 32
 )
@@ -49,9 +50,8 @@ const (
 // The whole hierarchy admits at most MaxTieredWaiters queued acquisitions
 // and MaxTieredGrants unsettled composite grants; one shared counter bounds
 // their combined number to the smaller limit. At most MaxTieredClasses names
-// are configured per direction and MaxTieredTransferSlots transfer slots can
-// exist. Child limits apply independently; the parent remains the hard cap
-// across children and direct-global traffic.
+// are configured per direction. Child limits apply independently; the parent
+// remains the hard byte cap across children and direct-global traffic.
 type TieredBudget struct {
 	mu          sync.Mutex
 	parent      *Budget
@@ -348,10 +348,17 @@ func (h *TieredBudget) reserveParentTransfer(source string) (*TransferSlot, erro
 	h.parent.mu.Lock()
 	defer h.parent.mu.Unlock()
 	headroom := h.transferHeadroomLocked(source)
-	if h.slots >= MaxTieredTransferSlots || h.active+h.slots >= min(MaxTieredWaiters, MaxTieredGrants)-headroom {
+	extra := 0
+	if h.arbiter.lendUnused && h.arbiter.reservations[source] > 0 && h.sourceSlots[source] == 0 {
+		// Transfers admitted before publication cannot be revoked to make room.
+		// Only first-owner admission may use this bounded excess; byte limits
+		// and grant scheduling still apply to the same parent.
+		extra = MaxTieredClasses
+	}
+	if h.slots >= MaxTieredTransferSlots+extra || h.active+h.slots >= min(MaxTieredWaiters, MaxTieredGrants)-headroom+extra {
 		return nil, ErrQueueFull
 	}
-	slot, err := h.parent.reserveTransferLocked(max(1, h.parent.maxWaiters) - headroom)
+	slot, err := h.parent.reserveTransferLocked(max(1, h.parent.maxWaiters) - headroom + extra)
 	if err != nil {
 		return nil, err
 	}
@@ -369,6 +376,9 @@ func (h *TieredBudget) hasSharedTransferCapacity() bool {
 // Reserve one place for each owner without a transfer while leaving a shared
 // lane even for hierarchies configured with very small parent limits.
 func (h *TieredBudget) transferHeadroomLocked(source string) int {
+	if !h.arbiter.lendUnused {
+		return 0
+	}
 	count := 0
 	for name, rate := range h.arbiter.reservations {
 		if rate > 0 && name != source && h.sourceSlots[name] == 0 {

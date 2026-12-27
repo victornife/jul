@@ -1286,6 +1286,59 @@ func TestReservedOwnerAdmittedWhenGlobalHoldsAllSharedTransfers(t *testing.T) {
 	}
 }
 
+func TestDormantReservationLeavesAllSharedSlotsAvailable(t *testing.T) {
+	parent := Policy{Rate: 100, Burst: 100}
+	m, _ := makeSubpoolManager(t, parent, MaxWaiters, MaxOutstanding)
+	policies := []SubpoolPolicy{{Name: "owner", Policy: parent, ReservedRateBytesPerSecond: parent.Rate}}
+	if err := m.ConfigureWithLending(parent, policies, false); err != nil {
+		t.Fatal(err)
+	}
+	shared := make([]*TieredTransferSlot, 0, MaxWaiters)
+	for i := range MaxWaiters {
+		slot, err := m.ReserveTransfer()
+		if err != nil {
+			t.Fatalf("dormant reservation refused shared slot %d: %v", i+1, err)
+		}
+		defer slot.Release()
+		shared = append(shared, slot)
+	}
+
+	owner, err := m.Select("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slot, err := owner.ReserveTransfer(); !errors.Is(err, ErrQueueFull) {
+		if slot != nil {
+			slot.Release()
+		}
+		t.Fatalf("dormant reservation took an owner slot from a full parent: %v", err)
+	}
+	if err := m.ConfigureWithLending(parent, policies, true); err != nil {
+		t.Fatal(err)
+	}
+	slot, err := owner.ReserveTransfer()
+	if err != nil {
+		t.Fatalf("owner refused after reenabling lending with full shared admission: %v", err)
+	}
+	defer slot.Release()
+	if err := m.ConfigureWithLending(parent, policies, false); err != nil {
+		t.Fatal(err)
+	}
+	shared[0].Release()
+	if extra, err := m.ReserveTransfer(); !errors.Is(err, ErrQueueFull) {
+		if extra != nil {
+			extra.Release()
+		}
+		t.Fatalf("off-switch granted new admission before excess drained: %v", err)
+	}
+	slot.Release()
+	replacement, err := m.ReserveTransfer()
+	if err != nil {
+		t.Fatalf("ordinary slot not restored after excess drained: %v", err)
+	}
+	replacement.Release()
+}
+
 func TestSubpoolLendingCancellationCloseAndValidation(t *testing.T) {
 	parent := Policy{Rate: 100, Burst: 100}
 	manager, c := makeSubpoolManager(t, parent, 8, 3)
