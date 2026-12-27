@@ -22,7 +22,16 @@ import { TrafficControlsPanel } from "@/features/traffic-controls/TrafficControl
 
 it("reports observed coverage separately from applied and simulated actions", async () => {
   mocks.fetchTrafficControls.mockResolvedValue({
-    agent_traffic: [{ name: "standalone", mode: "observe", routes: 1, signers: 1, feeds: 1 }],
+    agent_traffic: [
+      {
+        name: "standalone",
+        mode: "observe",
+        routes: 1,
+        signers: 1,
+        feeds: 1,
+        attachments: [{ listen: "127.0.0.1:8080", match_type: "exact", path: "/browser" }],
+      },
+    ],
   });
   mocks.fetchStats.mockResolvedValue({
     agentTraffic: [
@@ -36,6 +45,7 @@ it("reports observed coverage separately from applied and simulated actions", as
       {
         class: "verified_agent",
         verification: "verified",
+        reason: "recognized_signer",
         network: "unmatched",
         action: "evaluated",
         count: 2,
@@ -66,6 +76,8 @@ it("reports observed coverage separately from applied and simulated actions", as
       "verified agent",
     ),
   ).toBeInTheDocument();
+  expect(screen.getByText("recognized signer")).toBeInTheDocument();
+  expect(screen.getByText(/127.0.0.1:8080.*browser/)).toBeInTheDocument();
   expect(screen.getByText(/would route/)).toBeInTheDocument();
   expect(screen.getByText(/last known good/)).toBeInTheDocument();
 });

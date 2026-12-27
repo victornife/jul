@@ -507,7 +507,7 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		agentTrafficDecisions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "jul_agent_traffic_decisions_total",
 			Help: "Evaluated browser-agent requests and route policy decisions.",
-		}, []string{"class", "verification", "action", "network"}),
+		}, []string{"class", "verification", "reason", "action", "network"}),
 		agentTrafficSources: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "jul_agent_traffic_source_refresh_total",
 			Help: "Browser-agent key directory and network feed refresh outcomes.",
@@ -1824,9 +1824,9 @@ func methodLabel(method string) string {
 
 // ObserveAgentTrafficDecision counts only internal class, verification and
 // disposition enums. The verifier never passes client-supplied values here.
-func (m *Metrics) ObserveAgentTrafficDecision(class, verification, action, network string) {
+func (m *Metrics) ObserveAgentTrafficDecision(class, verification, reason, action, network string) {
 	if m != nil && m.agentTrafficDecisions != nil {
-		m.agentTrafficDecisions.WithLabelValues(class, verification, action, network).Inc()
+		m.agentTrafficDecisions.WithLabelValues(class, verification, reason, action, network).Inc()
 	}
 }
 

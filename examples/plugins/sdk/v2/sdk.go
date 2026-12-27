@@ -195,9 +195,6 @@ func hostSetRequestState(ptr, n uint32) int32
 //go:wasmimport jul-abi/v2 get_request_state
 func hostGetRequestState(buf, limit uint32) int32
 
-//go:wasmimport jul-abi/v2 get_agent_class
-func hostGetAgentClass(buf, limit uint32) int32
-
 //go:wasmimport jul-abi/v2 resp_status
 func hostRespStatus() int32
 
@@ -398,22 +395,6 @@ func (*Response) URI() string { return uri() }
 
 // RequestHeader returns a request header value and whether it was present.
 func (*Response) RequestHeader(name string) (string, bool) { return requestHeader(name) }
-
-// AgentClass returns the operator-enabled gateway classification, or "" if
-// Jul has no enforce-mode classification for this request.
-func (*Request) AgentClass() string { return agentClass() }
-
-// AgentClass reads the request's gateway classification in the response phase.
-func (*Response) AgentClass() string { return agentClass() }
-
-func agentClass() string {
-	var class [32]byte
-	n := hostGetAgentClass(bytePtr(class[:]), uint32(len(class)))
-	if n <= 0 || n > int32(len(class)) {
-		return ""
-	}
-	return string(class[:n])
-}
 
 // State returns the bytes HandleRequest stored with Request.SetState.
 func (*Response) State() []byte {

@@ -56,8 +56,9 @@ type PoolStager interface {
 // composition root serialises builds with a mutex, matching the single-writer
 // invariant of the pool registry's staging span.
 type GenerationResources struct {
-	pools PoolStager
-	live  []io.Closer
+	pools            PoolStager
+	live             []io.Closer
+	liveAgentTraffic *agenttraffic.Manager
 }
 
 // NewGenerationResources binds the generational lifecycle to a pool stager.
@@ -169,6 +170,8 @@ func (g *Generation) Commit() func() {
 	}
 	prev := g.parent.live
 	g.parent.live = g.staged
+	g.parent.liveAgentTraffic.Stop()
+	g.parent.liveAgentTraffic = g.agentTraffic
 	g.committed = true
 	if g.publishAgentHealth != nil {
 		g.publishAgentHealth()

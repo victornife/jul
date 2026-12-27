@@ -109,6 +109,23 @@ function AgentTraffic({
           <li key={policy.name}>
             <strong>{policy.name}</strong> · {policy.mode} · {policy.routes} routes ·{" "}
             {policy.signers} signers · {policy.feeds} network feeds
+            {policy.attachments && policy.attachments.length > 0 && (
+              <details className="mt-1">
+                <summary>Attached routes</summary>
+                <ul className="ml-4">
+                  {policy.attachments.map((route, index) => (
+                    <li
+                      key={
+                        route.route_id ??
+                        [route.listen, route.match_type, route.path, index].join(":")
+                      }
+                    >
+                      {route.listen} · {route.match_type} · {route.path}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
           </li>
         ))}
       </ul>
@@ -139,9 +156,18 @@ function AgentTraffic({
               </thead>
               <tbody>
                 {observed.map((value) => (
-                  <tr key={value.class + ":" + value.verification + ":" + value.network}>
+                  <tr
+                    key={[value.class, value.verification, value.reason, value.network].join(":")}
+                  >
                     <td>{value.class.replaceAll("_", " ")}</td>
-                    <td>{value.verification.replaceAll("_", " ")}</td>
+                    <td>
+                      {value.verification.replaceAll("_", " ")}
+                      {value.reason && (
+                        <span className="block text-xs text-jul-muted">
+                          {value.reason.replaceAll("_", " ")}
+                        </span>
+                      )}
+                    </td>
                     <td>{value.network}</td>
                     <td className="text-right tabular-nums">{value.count.toLocaleString()}</td>
                   </tr>
@@ -153,15 +179,13 @@ function AgentTraffic({
             <ul aria-label="Policy actions" className="space-y-1 text-sm">
               {actions.map((value) => (
                 <li
-                  key={
-                    value.class +
-                    ":" +
-                    value.verification +
-                    ":" +
-                    value.action +
-                    ":" +
-                    value.network
-                  }
+                  key={[
+                    value.class,
+                    value.verification,
+                    value.reason,
+                    value.action,
+                    value.network,
+                  ].join(":")}
                 >
                   {value.class.replaceAll("_", " ")} · {value.action.replaceAll("_", " ")} ·{" "}
                   {value.count.toLocaleString()}

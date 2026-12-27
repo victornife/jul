@@ -445,3 +445,35 @@ func TestConcurrentDialsRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestAgentSourceDNSUsesPinnedApprovedAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		allow   []string
+		answers []net.IPAddr
+		target  string
+	}{
+		{"approved public name", []string{"source.example"}, []net.IPAddr{{IP: net.ParseIP("192.0.2.12")}}, "192.0.2.12:443"},
+		{"private needs a CIDR", []string{"source.example"}, []net.IPAddr{{IP: net.ParseIP("10.0.0.12")}}, ""},
+		{"private CIDR explicitly approved", []string{"source.example", "10.0.0.0/24"}, []net.IPAddr{{IP: net.ParseIP("10.0.0.12")}}, "10.0.0.12:443"},
+		{"mixed answers refused", []string{"source.example"}, []net.IPAddr{{IP: net.ParseIP("192.0.2.12")}, {IP: net.ParseIP("100.64.0.1")}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy, err := New(config.EgressConfig{Enabled: true, Allow: tc.allow}, WithResolver(fakeResolver{ips: tc.answers}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			sentinel := errors.New("fixture records the selected dial target")
+			dial := policy.For(SubsystemAgentTraffic).DialContextWith(func(_ context.Context, _, target string) (net.Conn, error) {
+				got = target
+				return nil, sentinel
+			})
+			_, err = dial(t.Context(), "tcp", "source.example:443")
+			if got != tc.target || tc.target == "" && !errors.Is(err, ErrBlocked) ||
+				tc.target != "" && !errors.Is(err, sentinel) {
+				t.Fatalf("target %q, error %v, expected %q", got, err, tc.target)
+			}
+		})
+	}
+}

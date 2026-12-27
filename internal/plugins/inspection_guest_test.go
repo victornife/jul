@@ -8,9 +8,12 @@ package plugins
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +24,7 @@ import (
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/experimental"
 
+	"jul/internal/agenttraffic"
 	"jul/internal/config"
 	"jul/internal/inspection"
 	"jul/internal/plugins/wasmtest"
@@ -1634,4 +1638,44 @@ func onlyGuestTicket(t *testing.T, p *plugin) *inspection.GuestTicket {
 		return ticket
 	}
 	return nil
+}
+
+func TestAgentClassUsesVerifiedGatewayStateInWasm(t *testing.T) {
+	guest := hostGuest{
+		abi: ABIJulV2,
+		fns: []hostFn{{"get_agent_class", 2, 1}, hfWriteBody},
+		body: seq(call(0, 0, 32), []byte{0x21, 0x00}, i32c(0),
+			[]byte{0x20, 0x00}, call(1), i32c(int32(actionStop))),
+	}
+	manager := testManager(t)
+	set, err := manager.Build(t.Context(), map[string]config.PluginConfig{"agent": {
+		ABI: ABIJulV2, Inline: base64.StdEncoding.EncodeToString(guest.wasm()),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer set.Close()
+	next := set.Middleware("agent")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("the fixture must return the ABI value directly")
+	}))
+	for _, mode := range []string{"observe", "enforce"} {
+		t.Run(mode, func(t *testing.T) {
+			policies, err := agenttraffic.New(map[string]config.AgentTrafficPolicy{"agent": {Mode: mode}}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := policies.Policy("agent").Dispatcher("agent", nil, nil, false).Observe(next)
+			request := httptest.NewRequest(http.MethodGet, "http://app.example/", nil)
+			request.Header.Set(config.AgentClassHeader, "verified_agent")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			want := ""
+			if mode == "enforce" {
+				want = agenttraffic.ClassUnknown
+			}
+			if response.Code != http.StatusOK || response.Body.String() != want {
+				t.Fatalf("Wasm response = %d %q, want %q", response.Code, response.Body.String(), want)
+			}
+		})
+	}
 }

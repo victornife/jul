@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/egress"
 )
 
 func TestAgentTrafficServingSignatureAuthenticationAndAlternate(t *testing.T) {
@@ -120,5 +121,30 @@ func TestAgentTrafficServingSignatureAuthenticationAndAlternate(t *testing.T) {
 	}
 	if normalCalls.Load() != 2 || alternateCalls.Load() != 1 {
 		t.Fatalf("dispatch count mismatch: main %d, alternate %d", normalCalls.Load(), alternateCalls.Load())
+	}
+}
+
+func TestAgentTrafficBuildStagesSourcesAndRejectsUnguardedRefresh(t *testing.T) {
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := egress.NewManager(config.EgressConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory.Egress = manager
+	cfg := config.ProxyTarget("127.0.0.1:9001", ":0")
+	cfg.AgentTraffic = map[string]config.AgentTrafficPolicy{
+		"browser": {Signers: []config.AgentTrafficSigner{{Directory: "https://agent.example/keys", Refresh: true}}},
+	}
+	cfg.Servers[0].Locations[0].AgentTraffic = "browser"
+	if _, _, err := factory.Build(t.Context(), cfg, false); err == nil || !strings.Contains(err.Error(), "guarded HTTPS") {
+		t.Fatalf("runtime preflight accepted unguarded remote agent trust: %v", err)
+	}
+	cfg.Egress = config.EgressConfig{Enabled: true, Allow: []string{"agent.example"}}
+	if _, _, err := factory.Build(t.Context(), cfg, false); err != nil {
+		t.Fatalf("guarded agent trust preflight: %v", err)
+	}
+	if got := factory.Metrics.Snapshot().AgentTrafficHealth; len(got) != 0 {
+		t.Fatalf("preflight published uncommitted agent sources: %v", got)
 	}
 }

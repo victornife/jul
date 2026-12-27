@@ -223,6 +223,7 @@ type PoolPressure struct {
 // monotonic counters. It is safe to call concurrently.
 // AgentTrafficStat contains bounded, aggregate request and action counts.
 type AgentTrafficStat struct {
+	Reason       string  `json:"reason,omitempty"`
 	Network      string  `json:"network"`
 	Class        string  `json:"class"`
 	Verification string  `json:"verification"`
@@ -306,7 +307,7 @@ func (m *Metrics) Snapshot() StatsSnapshot {
 			for _, metric := range mf.GetMetric() {
 				snap.AgentTraffic = append(snap.AgentTraffic, AgentTrafficStat{
 					Class: labelValue(metric, "class"), Verification: labelValue(metric, "verification"),
-					Action: labelValue(metric, "action"), Network: labelValue(metric, "network"), Count: metric.GetCounter().GetValue(),
+					Action: labelValue(metric, "action"), Reason: labelValue(metric, "reason"), Network: labelValue(metric, "network"), Count: metric.GetCounter().GetValue(),
 				})
 			}
 		case "jul_agent_traffic_source_refresh_total":

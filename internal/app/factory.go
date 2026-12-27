@@ -558,6 +558,9 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 	}
 	gen.publishAgentHealth = func() { f.Metrics.SetAgentTrafficHealth(agentManager.SourceHealth) }
 	if agentManager != nil {
+		if !gen.egressChanged {
+			agentManager.CarryForward(gen.parent.liveAgentTraffic)
+		}
 		gen.agentTraffic = agentManager
 		gen.Stage(agentManager)
 	}

@@ -4,6 +4,7 @@
 package agenttraffic
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -205,6 +206,13 @@ func TestAgentBrowserControls(t *testing.T) {
 	if !cookie.Secure || !cookie.HttpOnly || cookie.Path != "/" || !strings.HasPrefix(cookie.Name, "__Host-") {
 		t.Fatalf("unsafe probe cookie %v", cookie)
 	}
+	prefetch := httptest.NewRequest("GET", "https://app.example/?__jul_agent="+tokens[1][1], nil)
+	prefetch.Header.Set("Sec-Purpose", "prefetch;prerender")
+	speculative := httptest.NewRecorder()
+	h.ServeHTTP(speculative, prefetch)
+	if speculative.Code != http.StatusNoContent || len(speculative.Result().Cookies()) != 0 {
+		t.Fatalf("prefetch yielded browser evidence: %d %v", speculative.Code, speculative.Header())
+	}
 	decoy := httptest.NewRequest("GET", "https://app.example/?__jul_agent="+tokens[1][1], nil)
 	decoy.AddCookie(cookie)
 	rr = httptest.NewRecorder()
@@ -244,7 +252,7 @@ func TestAgentDispatcher(t *testing.T) {
 				t.Fatal(err)
 			}
 			var events []string
-			dispatch := m.Policy("traffic").Dispatcher("traffic", middleware.NewRateLimiterStore(t.Context(), 0, 0), func(class, verdict, action, network string) {
+			dispatch := m.Policy("traffic").Dispatcher("traffic", middleware.NewRateLimiterStore(t.Context(), 0, 0), func(class, verdict, reason, action, network string) {
 				events = append(events, action)
 			}, true)
 			mainCalls, alternateCalls := 0, 0
@@ -438,36 +446,37 @@ func TestAgentVerificationPolicyTrustAndCapacity(t *testing.T) {
 	now := time.Now()
 	r := httptest.NewRequest("GET", "https://app.example/", nil)
 	signRequest(r, private, directory, now, now.Add(time.Minute), false)
-	if got := p.verify(r, now); got != verified {
+	if got, _ := p.verify(r, now); got != verified {
 		t.Fatalf("known signer: %s", got)
 	}
 	for i := 0; i < cap(p.slots); i++ {
 		p.slots <- struct{}{}
 	}
-	if got := p.verify(r, now); got != unavailable {
-		t.Fatalf("saturated verifier: %s", got)
+	if got, reason := p.verify(r, now); got != unavailable || reason != "verifier_capacity" {
+		t.Fatalf("saturated verifier: %s %s", got, reason)
 	}
 	for len(p.slots) != 0 {
 		<-p.slots
 	}
 	_, unknownKey := testKey(t)
 	signRequest(r, unknownKey, directory, now, now.Add(time.Minute), false)
-	if got := p.verify(r, now); got != invalid {
+	if got, _ := p.verify(r, now); got != invalid {
 		t.Fatalf("unknown key: %s", got)
 	}
 	signRequest(r, private, "https://unknown.example/keys", now, now.Add(time.Minute), false)
-	if got := p.verify(r, now); got != unconfigured {
+	if got, _ := p.verify(r, now); got != unconfigured {
 		t.Fatalf("unknown directory: %s", got)
 	}
 	signRequest(r, private, directory, now, now.Add(time.Minute), false)
 	p.signers[directory].current.Store(&signerSnapshot{keys: publicKeys{thumbprint(public): public}, expires: now})
-	if got := p.verify(r, now); got != unavailable {
-		t.Fatalf("expired keys: %s", got)
+	if got, reason := p.verify(r, now); got != unavailable || reason != "verification_keys_unavailable" {
+		t.Fatalf("expired keys: %s %s", got, reason)
 	}
 }
 
 func TestAgentCoveredDerivedComponents(t *testing.T) {
 	r := httptest.NewRequest("POST", "https://example.test:443/a%2Fb?q=1", strings.NewReader("a"))
+	r.RequestURI = "/a%2Fb?q=1"
 	r.Header["X-Parts"] = []string{" one ", "two"}
 	for name, want := range map[string]string{
 		"@authority": "example.test", "@scheme": "https", "@path": "/a%2Fb", "@method": "POST",
@@ -594,7 +603,7 @@ func TestAgentUnattributedAndExcludedRequests(t *testing.T) {
 			t.Fatalf("unattributed client: %v %s", matched, state)
 		}
 	}
-	observe := p.Dispatcher("traffic", nil, func(_, _, _, _ string) {
+	observe := p.Dispatcher("traffic", nil, func(_, _, _, _, _ string) {
 		t.Error("excluded request produced a decision")
 	}, false)
 	pass := observe.Observe(observe.Handle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -617,5 +626,158 @@ func TestAgentUnattributedAndExcludedRequests(t *testing.T) {
 		if rr.Code != http.StatusNoContent {
 			t.Fatalf("excluded %s response: %d", method, rr.Code)
 		}
+	}
+}
+
+func TestAgentBrowserCallbackRecognitionMatchesDispatch(t *testing.T) {
+	manager, err := New(map[string]config.AgentTrafficPolicy{"browser": {
+		Probe: true, Decoy: true, Mode: "enforce",
+	}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := manager.Policy("browser")
+	r := httptest.NewRequest("GET", "https://app.example/", nil)
+	now := time.Now()
+	probe := policy.seal(r, "signal", byte(probeSignal), now.Add(time.Minute))
+	decoy := policy.seal(r, "signal", byte(decoySignal), now.Add(time.Minute))
+
+	for _, tc := range []struct {
+		name, method, query, origin, body string
+		enabled                           bool
+		want                              int
+		observed                          bool
+	}{
+		{"probe", "POST", probe, "https://app.example:443", "7", true, 204, false},
+		{"invalid callback body", "POST", probe, "https://app.example", "x", true, 400, false},
+		{"probe token on GET", "GET", probe, "", "", true, 200, true},
+		{"decoy token on POST", "POST", decoy, "https://app.example", "1", true, 200, true},
+		{"unmatched origin", "POST", probe, "https://other.example", "1", true, 200, true},
+		{"application query", "GET", decoy + "&application=1", "", "", true, 200, true},
+		{"disabled instrumentation", "GET", decoy, "", "", false, 200, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var observed bool
+			dispatch := policy.Dispatcher("browser", nil, func(_, _, _, action, _ string) {
+				if action == "evaluated" {
+					observed = true
+				}
+			}, tc.enabled)
+			handler := dispatch.Observe(dispatch.Handle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if Class(r.Context()) != ClassUnknown {
+					t.Errorf("ordinary request class = %q", Class(r.Context()))
+				}
+				w.WriteHeader(http.StatusOK)
+			})))
+			request := httptest.NewRequest(tc.method, "https://app.example/?"+signalParameter+"="+tc.query, strings.NewReader(tc.body))
+			if tc.origin != "" {
+				request.Header.Set("Origin", tc.origin)
+				request.Header.Set("Sec-Fetch-Site", "same-origin")
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, request)
+			if rec.Code != tc.want || observed != tc.observed {
+				t.Fatalf("status %d observed %v, want %d %v", rec.Code, observed, tc.want, tc.observed)
+			}
+		})
+	}
+}
+
+func TestAgentAlternateRestrictsBrowserDestinationsAndHeaders(t *testing.T) {
+	main := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "primary")
+	})
+	alternate := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/approved" {
+			t.Errorf("alternate saw a different path than the attached route: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Service-Worker-Allowed", "/")
+		w.Header().Set("Alt-Svc", "fixture")
+		w.Header().Set("Trailer", "Set-Cookie")
+		fmt.Fprint(w, "<p>alternate</p>")
+		w.Header().Set(http.TrailerPrefix+"Set-Cookie", "fixture=1")
+	})
+	handler := Alternate(main, map[string]http.Handler{ClassUnknown: alternate})
+	for _, tc := range []struct {
+		mode, dest, typ, body string
+	}{
+		{"no-cors", "script", "", "primary"},
+		{"same-origin", "serviceworker", "", "primary"},
+		{"navigate", "document", "text/html", "<p>alternate</p>"},
+		{"", "", "text/plain; charset=utf-8", "<p>alternate</p>"},
+	} {
+		r := httptest.NewRequest("GET", "https://app.example/", nil)
+		r.Header.Set("Sec-Fetch-Mode", tc.mode)
+		r.Header.Set("Sec-Fetch-Dest", tc.dest)
+		request := &alternateRequest{method: http.MethodGet, path: "/approved", document: documentNavigation(r)}
+		r = r.WithContext(context.WithValue(r.Context(), stateKey{}, state{allowPropagation: true, class: ClassUnknown, alternate: request}))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, r)
+		if rec.Body.String() != tc.body {
+			t.Errorf("%s received %q, want %q", tc.dest, rec.Body.String(), tc.body)
+		}
+		if tc.typ != "" && rec.Header().Get("Content-Type") != tc.typ {
+			t.Errorf("%s mime = %q, want %q", tc.dest, rec.Header().Get("Content-Type"), tc.typ)
+		}
+		for _, name := range []string{"Service-Worker-Allowed", "Alt-Svc", "Trailer", http.TrailerPrefix + "Set-Cookie"} {
+			if rec.Header().Get(name) != "" {
+				t.Errorf("received isolated upstream header %s", name)
+			}
+		}
+	}
+}
+
+func TestAgentReloadCarriesOnlyMatchingRemoteSnapshots(t *testing.T) {
+	public, _ := testKey(t)
+	beforeConfig := config.AgentTrafficPolicy{
+		Mode: "observe", Probe: true,
+		Signers: []config.AgentTrafficSigner{{Directory: directory, Refresh: true}},
+		Feeds: []config.AgentTrafficFeed{
+			{URL: "https://network.example/one", ASNs: []uint32{64500}},
+			{URL: "https://network.example/two", ASNs: []uint32{64501}},
+		},
+	}
+	before, err := New(map[string]config.AgentTrafficPolicy{"browser": beforeConfig}, &http.Client{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	keySnapshot := &signerSnapshot{keys: publicKeys{thumbprint(public): public}, expires: now.Add(time.Minute)}
+	before.Policy("browser").signers[directory].current.Store(keySnapshot)
+	network := newNetworkSnapshot()
+	network.add(netip.MustParsePrefix("192.0.2.0/24"), 64500)
+	network.prepare()
+	network.expires = now.Add(time.Minute)
+	before.Policy("browser").feeds[0].current.Store(network)
+	before.Policy("browser").feeds[1].current.Store(network)
+	before.sources[0].last.Store(&refreshObservation{state: "ready", lastSuccess: now})
+	req := httptest.NewRequest("GET", "https://web.example/", nil)
+	cookie := before.Policy("browser").seal(req, "cookie", probeAutomated, now.Add(time.Minute))
+
+	nextConfig := beforeConfig
+	nextConfig.Mode = "enforce"
+	nextConfig.Feeds = []config.AgentTrafficFeed{
+		beforeConfig.Feeds[0], {URL: beforeConfig.Feeds[1].URL, ASNs: []uint32{64502}},
+	}
+	next, err := New(map[string]config.AgentTrafficPolicy{"browser": nextConfig}, &http.Client{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.CarryForward(before)
+	p := next.Policy("browser")
+	if got := p.signers[directory].current.Load(); got != keySnapshot || !got.expires.Equal(keySnapshot.expires) {
+		t.Fatal("unchanged directory lost its existing snapshot and expiry")
+	}
+	if p.feeds[0].current.Load() != network || p.feeds[1].current.Load() != nil {
+		t.Fatal("reload retained the wrong network-source state")
+	}
+	if flags, valid := p.open(req, "cookie", cookie, now); !valid || flags != probeAutomated {
+		t.Fatal("reload lost instrumented browser state with unchanged signal configuration")
+	}
+	after := &signerSnapshot{keys: make(publicKeys), expires: now.Add(time.Minute)}
+	p.signers[directory].current.Store(after)
+	if before.Policy("browser").signers[directory].current.Load() != keySnapshot {
+		t.Fatal("candidate refresh modified the old generation")
 	}
 }

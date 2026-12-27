@@ -73,12 +73,15 @@ the local trust list it contains. Review that trust list before publishing
 a rollback.
 
 For automated refresh, set `refresh = true` on a signer and omit
-`public_keys`. Enable `[egress]` and allow only the approved destination.
+`public_keys`. Enable `[egress]` and allow only the approved destination. Jul checks DNS
+answers and dials a validated IP. Non-public source addresses require an
+explicitly approved CIDR.
 Remote JWKS snapshots refresh every five minutes. Jul follows no redirects
 and performs no inbound-request-triggered fetches. A failed refresh retains
 a validated snapshot for up to 30 minutes from acquisition. A valid empty
-key set removes the directory's keys. A fresh generation asynchronously
-loads the configured remote sources.
+key set removes the directory's keys. A fresh deployment asynchronously loads the configured remote sources. Reload
+carries forward matching snapshots and their original expiry when egress
+policy is unchanged.
 
 Verification outcomes are `verified`, `unsigned`, `unconfigured_signer`,
 `invalid`, and `unavailable`. Multiple signatures that authenticate distinct
@@ -105,7 +108,7 @@ event. It sends a three-boolean result with no event contents, motion
 history, hardware identifier or renderer string. The hidden, non-interactive
 link records traversal through a local endpoint. Browser observations use
 a host-only signed cookie scoped to the policy and retained for 15 minutes.
-Reload creates a new cookie signing key. Neither a missing cookie nor
+Reload preserves the cookie key for an unchanged browser signal policy and egress configuration. Neither a missing cookie nor
 absent graphics support is proof of automation.
 
 Jul avoids shared and browser caching by requiring an origin `no-store`
@@ -146,8 +149,10 @@ configured exact proxy route without rewrites. The alternate receives one
 bodyless GET or HEAD once the request passes the original route controls.
 Jul removes credentials, inbound headers, client IP forwarding and the
 query string from the alternate request. The alternate owns its upstream
-resources and returns the response to the client. Jul adds no-store and a
-sandbox CSP and removes cookies and redirects from that response. Use an
+resources and returns the response to the client. Browser subresource requests retain the primary route. A top-level browser
+navigation can receive the alternate document under a sandbox CSP. Clients
+without Fetch Metadata receive inert text. Jul adds no-store and forwards only
+selected representation headers from the alternate. Use an
 operator-controlled, read-only endpoint. Other methods keep the primary
 route. Observe mode reports a would-route action while serving the primary
 response.
@@ -155,7 +160,7 @@ response.
 ## Console, rollback and qualification
 
 Open **Traffic → Browser-agent traffic** to see configured policies,
-verification and class totals, actions and refresh outcomes. The totals
+verification reasons, attached routes, class totals, actions and refresh outcomes. The totals
 count eligible requests that reached the verifier. Absent attachments,
 out-of-profile requests and early terminal decisions are outside the
 denominator. The admin stats API and Prometheus counters expose the same

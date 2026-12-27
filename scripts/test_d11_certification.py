@@ -103,6 +103,36 @@ class DispositionContract(unittest.TestCase):
         self.current["rows"][0].update(current_paths=[], path_reconciliation="")
         self.assertTrue(any("current paths missing" in e for e in self.errors()))
 
+    def test_console_asset_manifest_preserves_the_certified_chunk(self):
+        directory = self.root / D11.CONSOLE_ASSETS
+        directory.mkdir(parents=True)
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        original = "TrafficControlsPanel-01234567.js"
+        rebuilt = "TrafficControlsPanel-01234568.js"
+        (directory / rebuilt).write_text("bundled asset")
+        certified = str(D11.CONSOLE_ASSETS / original)
+        rows = [{"id": "D11-104", "current_paths": [certified]}]
+
+        manifest = scripts / "d11-console-assets.json"
+        manifest.write_text(json.dumps({original: rebuilt}))
+        errors = []
+        self.assertEqual(D11.console_asset_moves(self.root, rows, errors),
+                         {certified: D11.CONSOLE_ASSETS / rebuilt})
+        self.assertEqual(errors, [])
+
+        for other in ("../" + rebuilt, "OtherChunk-01234568.js", rebuilt + ".map", "TrafficControlsPanel-01234569.js"):
+            with self.subTest(other=other):
+                manifest.write_text(json.dumps({original: other}))
+                errors = []
+                self.assertEqual(D11.console_asset_moves(self.root, rows, errors), {})
+                self.assertTrue(errors)
+
+        manifest.write_text(json.dumps({original: rebuilt}))
+        errors = []
+        self.assertEqual(D11.console_asset_moves(self.root, [{"id": "D11-103", "current_paths": [certified]}], errors), {})
+        self.assertTrue(errors)
+
     def test_pending_pr_and_row_status_do_not_establish_final_disposition(self):
         self.current["rows"][0].update(establishing_pr="pending draft", status="pending")
         errors = self.errors()

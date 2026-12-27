@@ -13,6 +13,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -46,44 +47,89 @@ setTimeout(function(){
 },2200);
 })();</script>`
 
-func (p *Policy) handleBrowserSignal(w http.ResponseWriter, r *http.Request) bool {
-	if r.TLS == nil || !p.cfg.Probe && !p.cfg.Decoy {
-		return false
+type signalKind byte
+
+const (
+	probeSignal signalKind = 1
+	decoySignal signalKind = 2
+)
+
+type signalKey struct{}
+
+// browserSignal recognizes only requests that the local callback will consume.
+// An unrelated request carrying a token still needs the ordinary policy path.
+func (p *Policy) browserSignal(r *http.Request, now time.Time) signalKind {
+	if r.TLS == nil || !p.cfg.Probe && !p.cfg.Decoy ||
+		!strings.Contains(r.URL.RawQuery, signalParameter+"=") {
+		return 0
 	}
-	token := r.URL.Query().Get(signalParameter)
-	if token == "" {
-		return false
+	query := r.URL.Query()
+	tokens := query[signalParameter]
+	if len(query) != 1 || len(tokens) != 1 {
+		return 0
 	}
-	now := time.Now()
-	flags, valid := p.open(r, "signal", token, now)
+	flags, valid := p.open(r, "signal", tokens[0], now)
 	if !valid {
+		return 0
+	}
+	kind := signalKind(flags)
+	switch {
+	case kind == probeSignal && p.cfg.Probe && r.Method == http.MethodPost &&
+		r.ContentLength == 1 && len(r.TransferEncoding) == 0 &&
+		r.Header.Get("Sec-Fetch-Site") == "same-origin" && sameBrowserOrigin(r):
+		return probeSignal
+	case kind == decoySignal && p.cfg.Decoy && r.Method == http.MethodGet &&
+		r.ContentLength == 0 && len(r.TransferEncoding) == 0:
+		return decoySignal
+	default:
+		return 0
+	}
+}
+
+func sameBrowserOrigin(r *http.Request) bool {
+	origin, err := url.Parse(r.Header.Get("Origin"))
+	if err != nil || origin.Scheme != "https" || origin.User != nil ||
+		origin.Path != "" || origin.Fragment != "" || origin.RawQuery != "" || origin.ForceQuery {
 		return false
 	}
-	var update byte
-	switch {
-	case flags == 1 && p.cfg.Probe && r.Method == http.MethodPost &&
-		r.Header.Get("Sec-Fetch-Site") == "same-origin" && r.Header.Get("Origin") == "https://"+r.Host:
+	return normalizedAuthority(origin.Host, "https") == normalizedAuthority(r.Host, "https")
+}
+
+// handleBrowserSignal is terminal after route authentication, quotas and WAF.
+// It never dispatches an accepted callback to the application, including on an
+// invalid body or if a middleware altered the request after recognition.
+func (p *Policy) handleBrowserSignal(w http.ResponseWriter, r *http.Request, kind signalKind) {
+	now := time.Now()
+	update := p.browserFlags(r, now)
+	w.Header().Set("Cache-Control", "no-store")
+	if kind == probeSignal {
 		// The body is a three-boolean bit mask. No input values or device
 		// fingerprints are collected.
-		data, err := io.ReadAll(io.LimitReader(r.Body, 4))
-		number, parseErr := strconv.ParseUint(string(data), 10, 8)
-		if err != nil || parseErr != nil || number & ^uint64(probeAutomated|probeGraphics|probeInteraction) != 0 {
+		var data [1]byte
+		if r.Body == nil {
 			http.Error(w, "Invalid probe signal", http.StatusBadRequest)
-			return true
+			return
 		}
-		update = byte(number) | p.browserFlags(r, now)&decoyVisited
-	case flags == 2 && p.cfg.Decoy && r.Method == http.MethodGet:
-		update = p.browserFlags(r, now) | decoyVisited
-	default:
-		return false
+		if _, err := io.ReadFull(r.Body, data[:]); err != nil || data[0] < '0' || data[0] > '7' {
+			http.Error(w, "Invalid probe signal", http.StatusBadRequest)
+			return
+		}
+		update = data[0] - '0' | update&decoyVisited
+	} else {
+		// Browser speculative navigation is not a traversal by the user or
+		// agent. Consume the callback without adding browser evidence.
+		if strings.Contains(strings.ToLower(r.Header.Get("Sec-Purpose")), "prefetch") ||
+			strings.EqualFold(strings.TrimSpace(r.Header.Get("Purpose")), "prefetch") {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		update |= decoyVisited
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: p.cookieName(r), Value: p.seal(r, "cookie", update, now.Add(15*time.Minute)),
 		Path: "/", MaxAge: 15 * 60, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 	})
-	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNoContent)
-	return true
 }
 
 func (p *Policy) browserFlags(r *http.Request, now time.Time) byte {
@@ -150,16 +196,16 @@ func (p *Policy) serveHTML(next http.Handler, w http.ResponseWriter, r *http.Req
 	}
 	body := writer.body.Bytes()
 	pos := insertionPoint(body)
-	if pos >= 0 {
+	if pos >= 0 && strconv.Itoa(len(body)) == w.Header().Get("Content-Length") && eligibleHTML(w.Header()) {
 		now := time.Now()
 		var additions strings.Builder
 		if p.cfg.Probe {
-			token := p.seal(r, "signal", 1, now.Add(5*time.Minute))
+			token := p.seal(r, "signal", byte(probeSignal), now.Add(5*time.Minute))
 			additions.WriteString(strings.Replace(probeScript, "__JUL_TOKEN__", token, 1))
 		}
 		if p.cfg.Decoy {
-			token := p.seal(r, "signal", 2, now.Add(5*time.Minute))
-			additions.WriteString(`<a hidden inert aria-hidden="true" tabindex="-1" rel="nofollow" href="?` + signalParameter + "=" + token + `">Additional navigation</a>`)
+			token := p.seal(r, "signal", byte(decoySignal), now.Add(5*time.Minute))
+			additions.WriteString(`<a hidden inert aria-hidden="true" tabindex="-1" rel="nofollow noreferrer" href="?` + signalParameter + "=" + token + `">Additional navigation</a>`)
 		}
 		modified := make([]byte, 0, len(body)+additions.Len())
 		modified = append(modified, body[:pos]...)
@@ -239,6 +285,11 @@ func eligibleHTML(h http.Header) bool {
 		h.Get("Content-Encoding") != "" || h.Get("Content-Security-Policy") != "" ||
 		h.Get("Content-Security-Policy-Report-Only") != "" || h.Get("Signature") != "" || h.Get("Trailer") != "" {
 		return false
+	}
+	for _, field := range h.Values("Cache-Control") {
+		if strings.ContainsRune(field, '"') {
+			return false
+		}
 	}
 	for _, field := range h.Values("Cache-Control") {
 		for _, part := range strings.Split(field, ",") {

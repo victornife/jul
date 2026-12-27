@@ -36,7 +36,7 @@ const (
 	maxNetworkEntries = 32768
 )
 
-type Counter func(class, verdict, action, network string)
+type Counter func(class, verdict, reason, action, network string)
 type HealthCounter func(source, state string)
 
 type Manager struct {
@@ -65,14 +65,18 @@ type refreshObservation struct {
 }
 
 type source struct {
-	policy  string
-	ordinal int
-	last    *atomic.Pointer[refreshObservation]
-	url     string
-	kind    string
-	limit   int64
-	publish func([]byte, time.Time) error
-	status  func(time.Time) string
+	keyDirectory *signer
+	networkFeed  *networkSource
+	feedFormat   string
+	feedASNs     []uint32
+	policy       string
+	ordinal      int
+	last         *atomic.Pointer[refreshObservation]
+	url          string
+	kind         string
+	limit        int64
+	publish      func([]byte, time.Time) error
+	status       func(time.Time) string
 }
 
 type signerSnapshot struct {
@@ -161,6 +165,37 @@ func (m *Manager) addSource(policy string, ordinal int, src source) {
 	m.sources = append(m.sources, src)
 }
 
+// CarryForward seeds an unpublished manager from the immediately preceding
+// generation. Call it only when their guarded egress policy is identical.
+// Reusing immutable snapshots preserves expiry and cannot restore a remote
+// source that was removed from the live configuration.
+func (m *Manager) CarryForward(previous *Manager) {
+	if m == nil || previous == nil {
+		return
+	}
+	for name, next := range m.policies {
+		if old := previous.policies[name]; old != nil &&
+			old.cfg.Probe == next.cfg.Probe && old.cfg.Decoy == next.cfg.Decoy {
+			next.secret = old.secret
+		}
+	}
+	for _, next := range m.sources {
+		for _, old := range previous.sources {
+			if next.policy != old.policy || next.url != old.url || next.kind != old.kind ||
+				next.feedFormat != old.feedFormat || !slices.Equal(next.feedASNs, old.feedASNs) {
+				continue
+			}
+			if next.keyDirectory != nil {
+				next.keyDirectory.current.Store(old.keyDirectory.current.Load())
+			} else {
+				next.networkFeed.current.Store(old.networkFeed.current.Load())
+			}
+			next.last.Store(old.last.Load())
+			break
+		}
+	}
+}
+
 // SourceHealth is safe while a refresh or reload is in progress.
 func (m *Manager) SourceHealth() []SourceHealth {
 	if m == nil || len(m.sources) == 0 {
@@ -200,10 +235,24 @@ func (m *Manager) Start() {
 	})
 }
 
-func (m *Manager) Close() error {
+// Stop stops future refreshes at the generation swap without invalidating
+// immutable snapshots used by requests already draining on this generation.
+func (m *Manager) Stop() {
 	if m != nil && m.cancel != nil {
 		m.cancel()
+	}
+}
+
+func (m *Manager) Close() error {
+	if m == nil {
+		return nil
+	}
+	m.Stop()
+	if m.done != nil {
 		<-m.done
+	}
+	if m.client != nil {
+		m.client.CloseIdleConnections()
 	}
 	return nil
 }
@@ -264,7 +313,7 @@ func (m *Manager) refresh(ctx context.Context, src source) {
 }
 
 func signerSource(directory string, store *signer) source {
-	return source{url: directory, kind: "directory", limit: maxDirectoryBytes,
+	return source{url: directory, kind: "directory", limit: maxDirectoryBytes, keyDirectory: store,
 		publish: func(payload []byte, now time.Time) error {
 			keys, err := parseDirectory(payload)
 			if err != nil {
@@ -285,7 +334,10 @@ func signerSource(directory string, store *signer) source {
 
 func parseDirectory(data []byte) (publicKeys, error) {
 	var jwks struct {
-		Keys *[]struct{ Kty, Crv, X, Kid, Alg, Use string } `json:"keys"`
+		Keys *[]struct {
+			Kty, Crv, X, Kid, Alg, Use string
+			KeyOps                     []string `json:"key_ops"`
+		} `json:"keys"`
 	}
 	if err := json.Unmarshal(data, &jwks); err != nil || jwks.Keys == nil || len(*jwks.Keys) > 32 {
 		return nil, errors.New("invalid or oversized agent key directory")
@@ -295,7 +347,7 @@ func parseDirectory(data []byte) (publicKeys, error) {
 		if key.Kty != "OKP" || key.Crv != "Ed25519" {
 			continue
 		}
-		if key.Use != "" && key.Use != "sig" || key.Alg != "" && key.Alg != "EdDSA" {
+		if key.Use != "" && key.Use != "sig" || key.Alg != "" && key.Alg != "EdDSA" || key.KeyOps != nil && !slices.Contains(key.KeyOps, "verify") {
 			continue
 		}
 		public, err := base64.RawURLEncoding.Strict().DecodeString(key.X)
@@ -315,6 +367,7 @@ func parseDirectory(data []byte) (publicKeys, error) {
 
 func feedSource(cfg config.AgentTrafficFeed, store *networkSource) source {
 	return source{url: cfg.URL, kind: "network_feed", limit: maxFeedBytes,
+		networkFeed: store, feedFormat: cfg.Format, feedASNs: slices.Clone(cfg.ASNs),
 		publish: func(payload []byte, now time.Time) error {
 			networks, err := parseNetworkSource(payload, cfg)
 			if err != nil {

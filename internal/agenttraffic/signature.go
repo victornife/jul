@@ -31,7 +31,10 @@ const (
 
 const maxSignatureHeaders = 8192
 
-type receivedTarget struct{ url url.URL }
+type receivedTarget struct {
+	url        url.URL
+	requestURI string
+}
 type receivedTargetKey struct{}
 
 // PreserveTarget saves the received request target before route normalization.
@@ -40,7 +43,7 @@ func PreserveTarget(r *http.Request) *http.Request {
 	if !hasSignatureAgent(r.Header) {
 		return r
 	}
-	return r.WithContext(context.WithValue(r.Context(), receivedTargetKey{}, receivedTarget{*r.URL}))
+	return r.WithContext(context.WithValue(r.Context(), receivedTargetKey{}, receivedTarget{url: *r.URL, requestURI: r.RequestURI}))
 }
 
 func hasSignatureAgent(h http.Header) bool {
@@ -265,22 +268,15 @@ func signatureBase(r *http.Request, label string, spec httpsfv.InnerList, signer
 }
 
 func componentValue(r *http.Request, name string) (string, error) {
-	original := r.URL
+	original, requestURI := r.URL, r.RequestURI
 	if target, ok := r.Context().Value(receivedTargetKey{}).(receivedTarget); ok {
-		original = &target.url
+		original, requestURI = &target.url, target.requestURI
 	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	authority := strings.ToLower(r.Host)
-	if host, port, err := net.SplitHostPort(authority); err == nil &&
-		(scheme == "https" && port == "443" || scheme == "http" && port == "80") {
-		authority = host
-		if strings.Contains(host, ":") {
-			authority = "[" + host + "]"
-		}
-	}
+	authority := normalizedAuthority(r.Host, scheme)
 	path := original.EscapedPath()
 	if path == "" {
 		path = "/"
@@ -297,6 +293,9 @@ func componentValue(r *http.Request, name string) (string, error) {
 	case "@query":
 		return "?" + original.RawQuery, nil
 	case "@request-target":
+		if requestURI != "" {
+			return requestURI, nil
+		}
 		return path + querySuffix(original), nil
 	case "@target-uri":
 		return scheme + "://" + authority + path + querySuffix(original), nil
@@ -327,4 +326,16 @@ func querySuffix(target *url.URL) string {
 		return "?" + target.RawQuery
 	}
 	return ""
+}
+
+func normalizedAuthority(host, scheme string) string {
+	authority := strings.ToLower(host)
+	if name, port, err := net.SplitHostPort(authority); err == nil &&
+		(scheme == "https" && port == "443" || scheme == "http" && port == "80") {
+		if strings.Contains(name, ":") {
+			return "[" + name + "]"
+		}
+		return name
+	}
+	return authority
 }
