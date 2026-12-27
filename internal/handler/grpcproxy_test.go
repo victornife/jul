@@ -162,7 +162,8 @@ func TestNativeGRPCProxyRetainsCompletedStatus(t *testing.T) {
 	go func() { _ = srv.Serve(backend) }()
 	t.Cleanup(srv.Stop)
 	records := make(chan middleware.AccessRecord, 3)
-	addr, _ := startGRPCProxyFront(t, backend.Addr().String(), sinkFunc(func(r middleware.AccessRecord) { records <- r }))
+	sink := sinkFunc(func(r middleware.AccessRecord) { records <- r })
+	addr, _ := startGRPCProxyFront(t, backend.Addr().String(), sink)
 	conn := dialGRPC(t, addr)
 	for _, step := range []struct {
 		method, outcome, code string
@@ -173,13 +174,19 @@ func TestNativeGRPCProxyRetainsCompletedStatus(t *testing.T) {
 		{"Offline", "transport_failure", "", codes.Unknown},
 	} {
 		t.Run(step.method, func(t *testing.T) {
+			client := conn
 			if step.method == "Offline" {
+				// Start the front while the backend still holds its port.
+				// A fresh proxy dials after Stop instead of racing shutdown
+				// on the HTTP/2 connection used by the earlier calls.
+				offlineFront, _ := startGRPCProxyFront(t, backend.Addr().String(), sink)
 				srv.Stop()
+				client = dialGRPC(t, offlineFront)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			var reply []byte
-			err := conn.Invoke(ctx, "/echo.EchoService/"+step.method, []byte("ping"), &reply)
+			err := client.Invoke(ctx, "/echo.EchoService/"+step.method, []byte("ping"), &reply)
 			if step.outcome != "transport_failure" && status.Code(err) != step.client || step.outcome == "transport_failure" && err == nil {
 				t.Fatalf("client call returned %v, expected %s", err, step.client)
 			}

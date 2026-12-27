@@ -25,6 +25,12 @@ on:
       - 'CHANGELOG.md'
       - '.github/workflows/issue160-quality.yml'
 
+# Superseded PR commits release their runners. Pushes and manual runs keep
+# independent groups so their evidence can finish.
+concurrency:
+  group: issue160-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -102,7 +108,11 @@ jobs:
           PY
       - name: Vet
         run: go vet -tags "${FULL_TAGS}" ./internal/admin ./internal/app ./internal/server ./internal/config ./internal/lifecycle ./internal/observability
+      - name: Check whether CI already covers this tree
+        id: shared-go
+        run: bash scripts/ci-shared-go-tests.sh
       - name: Full-tag targeted tests
+        if: steps.shared-go.outputs.reuse != 'true'
         run: go test -count=1 -tags "${FULL_TAGS}" ./internal/admin ./internal/app ./internal/server ./internal/config ./internal/lifecycle ./internal/observability
       - name: Race
         run: go test -race -count=1 -p 2 -tags "console" ./internal/admin ./internal/app ./internal/server ./internal/config ./internal/lifecycle ./internal/observability
