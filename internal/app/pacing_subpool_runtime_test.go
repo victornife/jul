@@ -1656,6 +1656,7 @@ type staticPacingDeadlineWriter struct{ *httptest.ResponseRecorder }
 func (staticPacingDeadlineWriter) SetWriteDeadline(time.Time) error { return nil }
 
 func TestStaticDownloadTransitionRecordsLocalDelivery(t *testing.T) {
+	root := t.TempDir()
 	f, cleanup := minimalFactory(t)
 	t.Cleanup(cleanup)
 	f.DownloadSubpools = pacingTestSubpoolManager(t)
@@ -1667,7 +1668,7 @@ func TestStaticDownloadTransitionRecordsLocalDelivery(t *testing.T) {
 	}
 	cfg.Servers[0].Locations = []config.LocationConfig{{
 		Match: config.MatchConfig{Type: "exact", Path: "/asset.txt"},
-		Root:  t.TempDir(), DownloadPacingSubpool: "bulk",
+		Root:  root, DownloadPacingSubpool: "bulk",
 	}}
 	selected, resume := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(resume) })
@@ -1750,6 +1751,7 @@ func TestStaticDownloadTransitionRecordsLocalDelivery(t *testing.T) {
 }
 
 func TestNamedDownloadSaturationKeepsRequestAttribution(t *testing.T) {
+	root := t.TempDir()
 	f, cleanup := minimalFactory(t)
 	t.Cleanup(cleanup)
 	f.DownloadSubpools = pacingTestSubpoolManager(t)
@@ -1774,7 +1776,7 @@ func TestNamedDownloadSaturationKeepsRequestAttribution(t *testing.T) {
 	staticRouteID := "saturated-static"
 	cfg.Servers[0].Locations = append(cfg.Servers[0].Locations, config.LocationConfig{
 		Match: config.MatchConfig{Type: "exact", Path: "/asset.txt"},
-		Root:  t.TempDir(), DownloadPacingSubpool: "bulk", RouteID: &staticRouteID,
+		Root:  root, DownloadPacingSubpool: "bulk", RouteID: &staticRouteID,
 	})
 	handlers, _, err := f.Build(context.Background(), cfg, true)
 	if err != nil {

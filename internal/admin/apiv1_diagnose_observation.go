@@ -337,7 +337,7 @@ func (s *Server) classifyTrafficRecord(live server.LiveSnapshot, d adminapi.Diag
 				}
 			case "unsupported_request":
 				flatUpload := direction == "upload" && record.PacingPool == "" && record.PacingTier == ""
-				if record.Status != http.StatusServiceUnavailable && !(flatUpload && record.Status == http.StatusBadRequest) {
+				if record.Status != http.StatusServiceUnavailable && (!flatUpload || record.Status != http.StatusBadRequest) {
 					continue
 				}
 			case "unsupported_method":

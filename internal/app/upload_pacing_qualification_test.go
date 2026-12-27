@@ -659,9 +659,10 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 	c := config.ProxyTarget("http://direct", ":0")
 	for _, name := range []string{"exports", "media", "direct", "interactive"} {
 		active := 1
-		if name == "media" || name == "direct" {
+		switch name {
+		case "media", "direct":
 			active = competitors
-		} else if name == "exports" {
+		case "exports":
 			active = exportTransfers
 		}
 		c.Upstreams = append(c.Upstreams, config.UpstreamConfig{
@@ -1363,9 +1364,10 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 	}
 	for _, pool := range pools.LiveSubpoolSnapshots() {
 		poolWant := uint64(len(payload))
-		if pool.Name == "media" {
+		switch pool.Name {
+		case "media":
 			poolWant *= uint64(competitors)
-		} else if pool.Name == "exports" {
+		case "exports":
 			if blocked {
 				poolWant *= uint64(exportTransfers)
 			} else {

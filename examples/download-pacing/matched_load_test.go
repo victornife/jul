@@ -448,7 +448,7 @@ func testMatchedPacingCaps(t *testing.T, transfer func(int, string, []byte) erro
 			elapsed := scrapeEnd.Sub(start)
 			for i := range charged {
 				charged[i] -= before[i]
-				if limit := pacingCapEnvelope(rates[i], elapsed, 0); charged[i] > limit && !(bypass && i == 2) {
+				if limit := pacingCapEnvelope(rates[i], elapsed, 0); charged[i] > limit && (!bypass || i != 2) {
 					t.Fatalf("classes=%v counter=%s exceeded its envelope: duration=%v bytes=%d limit=%d",
 						classes, metrics[i], elapsed, charged[i], limit)
 				}
