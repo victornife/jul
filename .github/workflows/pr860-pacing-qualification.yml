@@ -1,0 +1,138 @@
+name: PR 860 isolated pacing qualification
+
+on:
+  push:
+    branches: [codex/pr860-qualification-14e10f6]
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CANDIDATE_SHA: 14e10f6a485bc569db0f23e9b75d771902e9c20e
+      BASELINE_SHA: 8a0a851f16f84ebd2af3064b709ff8bf9143c48f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 14e10f6a485bc569db0f23e9b75d771902e9c20e
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11.8.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: internal/admin/ui/package.json
+          cache: pnpm
+          cache-dependency-path: internal/admin/ui/pnpm-lock.yaml
+
+      - name: Build exact-head and pinned-main binaries
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/pacing-evidence"
+          mkdir -p "$evidence"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/jul-baseline" "$BASELINE_SHA"
+          {
+            git rev-parse HEAD
+            git -C "$RUNNER_TEMP/jul-baseline" rev-parse HEAD
+            go version
+            lscpu
+            free -h
+          } > "$evidence/environment.txt"
+          CGO_ENABLED=0 go build -buildvcs=true -tags http3 -o "$RUNNER_TEMP/jul-candidate" ./cmd/jul
+          (
+            cd "$RUNNER_TEMP/jul-baseline"
+            CGO_ENABLED=0 go build -buildvcs=true -tags http3 -o "$RUNNER_TEMP/jul-main" ./cmd/jul
+          )
+          sha256sum "$RUNNER_TEMP/jul-candidate" "$RUNNER_TEMP/jul-main" > "$evidence/binary-sha256.txt"
+          go test -c -tags http3 -o "$RUNNER_TEMP/pr860-reference.test" ./internal/app
+          go test -c -o "$RUNNER_TEMP/pr860-matched.test" ./examples/download-pacing
+
+      - name: Sustained reclaim at 100 MB/s
+        if: always() && steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd internal/app
+          JUL_TEST_PACING_REFERENCE_RATE=1 "$RUNNER_TEMP/pr860-reference.test" \
+            -test.run '^TestPacingSubpoolReferenceRateReclaimHTTP123$' -test.v -test.count=1 -test.timeout=7m \
+            | tee "$RUNNER_TEMP/pacing-evidence/reference-reclaim.log"
+
+      - name: Browser prerequisites
+        id: browser
+        if: always() && steps.build.outcome == 'success'
+        working-directory: internal/admin/ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+
+      - name: Console off-switch and rollback at 100 MB/s
+        if: always() && steps.browser.outcome == 'success'
+        working-directory: internal/admin/ui
+        shell: bash
+        run: |
+          set -euo pipefail
+          JUL_TEST_PACING_REFERENCE_RATE=1 pnpm exec playwright test \
+            --project=real-server issue82-phase5.spec.ts -g 'Reference-rate' --retries=0 \
+            | tee "$RUNNER_TEMP/pacing-evidence/reference-rollback.log"
+
+      - name: Matched serving costs in a private network namespace
+        if: always() && steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$RUNNER_TEMP/pr860-matched.sh"
+          cat >"$script" <<'MATCHED'
+          set -euo pipefail
+          root="$1"
+          temporary="$2"
+          evidence="$temporary/pacing-evidence"
+          cd "$root/examples/download-pacing"
+          status=0
+          for direction in upload download; do
+            for traffic in solo mixed; do
+              for repeat in 1 2 3; do
+                for mode in disabled flat hard lend; do
+                  baseline=flat
+                  if [[ "$mode" == disabled ]]; then baseline=disabled; fi
+                  for revision in main candidate; do
+                    policy="$mode"
+                    if [[ "$revision" == main ]]; then policy="$baseline"; fi
+                    cell="$direction-$traffic-$mode-$repeat-$revision"
+                    printf 'Running %s\n' "$cell"
+                    if ! JUL_PACING_LOAD_BINARY="$temporary/jul-$revision" JUL_PACING_LOAD_MODE="$policy" \
+                      JUL_PACING_LOAD_TRAFFIC="$traffic" JUL_PACING_LOAD_DIRECTION="$direction" \
+                      "$temporary/pr860-matched.test" -test.run '^TestMatchedPacingLoad$' -test.v -test.count=1 -test.timeout=60s \
+                      > "$evidence/$cell.log" 2>&1; then
+                      status=1
+                      tail -20 "$evidence/$cell.log"
+                    fi
+                  done
+                done
+              done
+            done
+          done
+          exit "$status"
+          MATCHED
+          sudo unshare --net -- bash -euc \
+            'ip link set lo up; exec runuser -u "$1" -- bash "$2" "$3" "$4"' \
+            _ "$(id -un)" "$script" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Retain qualification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pr860-pacing-qualification
+          path: ${{ runner.temp }}/pacing-evidence
+          if-no-files-found: warn
+          retention-days: 7
