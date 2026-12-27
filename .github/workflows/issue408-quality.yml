@@ -40,6 +40,12 @@ on:
       - 'go.sum'
       - '.github/workflows/issue408-quality.yml'
 
+# Superseded PR commits release their runners. Pushes and manual runs keep
+# independent groups so their evidence can finish.
+concurrency:
+  group: issue408-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -114,9 +120,14 @@ jobs:
           go test -count=1 ./internal/adminclient -run 'TestOutcomeExitMatrix'
           go test -count=1 ./internal/observability -run 'TestNoChangeReloadMetrics'
           go test -count=1 ./cmd/jul -run 'TestNoChangeTerminalCopy'
+      - name: Check whether CI already covers this tree
+        id: shared-go
+        run: bash scripts/ci-shared-go-tests.sh
       - name: Full configured-neighbor matrix
+        if: steps.shared-go.outputs.reuse != 'true'
         run: go test -count=1 -tags "${FULL_TAGS}" ./internal/server ./internal/app ./internal/admin ./internal/adminapi ./internal/adminclient ./internal/apicontract ./internal/config ./internal/lifecycle ./internal/observability ./internal/redact ./cmd/jul
       - name: Race
+        if: steps.shared-go.outputs.reuse != 'true'
         run: go test -race -count=1 -p 2 -timeout 20m -tags "${FULL_TAGS}" ./internal/server ./internal/app ./internal/admin ./internal/adminapi ./internal/adminclient ./internal/config ./internal/lifecycle ./internal/observability ./internal/redact
       - name: Added Go production statements >= 90%
         shell: bash
