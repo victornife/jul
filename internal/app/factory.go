@@ -1182,7 +1182,8 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		if policy := agentManager.Policy(loc.AgentTraffic); policy != nil {
 			agent = policy.Dispatcher(loc.AgentTraffic, f.RLStore, f.Metrics.ObserveAgentTrafficDecision, loc.Expires == nil && !config.AgentTrafficManagedHeaders(loc.ResponseHeaders))
 		}
-		if agent == nil && au == nil && rl == nil && qm == nil && cc == nil && wf == nil && sibling == nil && pf == nil && len(pluginMW) == 0 && ab == nil && up == nil {
+		reserveAgentHeader := len(c.AgentTraffic) != 0
+		if !reserveAgentHeader && au == nil && rl == nil && qm == nil && cc == nil && wf == nil && sibling == nil && pf == nil && len(pluginMW) == 0 && ab == nil && up == nil {
 			return nil
 		}
 		return func(next http.Handler) http.Handler {
@@ -1236,6 +1237,12 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			}
 			if agent != nil {
 				h = agent.Observe(h)
+			} else if reserveAgentHeader {
+				next := h
+				h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					r.Header.Del(config.AgentClassHeader)
+					next.ServeHTTP(w, r)
+				})
 			}
 			if ab != nil {
 				// Keep the low-cost guard outermost so saturated public

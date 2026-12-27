@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// AgentClassHeader is gateway-owned when a location enables propagation.
+// AgentClassHeader is gateway-owned when agent traffic policies are configured.
 const AgentClassHeader = "X-Jul-Client-Class"
 
 func validateAgentURL(value string) bool {
@@ -122,6 +122,11 @@ func validateAgentTraffic(c *Config, upstreamNames map[string]int) []error {
 				}
 			}
 			if loc.AgentTraffic == "" {
+				for name := range loc.Headers {
+					if len(c.AgentTraffic) != 0 && strings.EqualFold(name, AgentClassHeader) {
+						errs = append(errs, fmt.Errorf("%s is reserved when agent_traffic policies are configured", AgentClassHeader))
+					}
+				}
 				continue
 			}
 			policy, ok := c.AgentTraffic[loc.AgentTraffic]

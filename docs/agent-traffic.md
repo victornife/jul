@@ -127,8 +127,10 @@ baseline controls.
 ## Propagation, limits and alternate upstreams
 
 With `forward_class = true` on an enforced HTTP reverse-proxy policy, Jul
-supplies `X-Jul-Client-Class` at the upstream boundary. The gateway replaces
-inbound and proxy-override values on attached routes. Only trust it over an
+supplies `X-Jul-Client-Class` at the upstream boundary. When any agent
+traffic policy is configured, Jul reserves the header across its routes.
+It replaces inbound and proxy-override values on attached routes and
+strips client values from unattached routes. Only trust it over an
 authenticated, operator-controlled ingress. The Wasm v2
 [request API](abi.md) exposes the read-only request class in enforce mode.
 

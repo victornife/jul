@@ -68,6 +68,9 @@ func TestAgentTrafficServingSignatureAuthenticationAndAlternate(t *testing.T) {
 				ProxyPass: main.URL, AgentTraffic: "browser",
 				Auth:    &config.AuthConfig{Basic: &config.BasicAuthConfig{File: authFile}},
 				Headers: map[string]string{config.AgentClassHeader: "untrusted"},
+			}, {
+				Match:     config.MatchConfig{Type: "exact", Path: "/ordinary"},
+				ProxyPass: main.URL,
 			}},
 		}},
 	}
@@ -119,7 +122,22 @@ func TestAgentTrafficServingSignatureAuthenticationAndAlternate(t *testing.T) {
 	if status, class, _ := request(false, true, "POST", strings.NewReader("body")); status != http.StatusOK || class != "unknown" {
 		t.Fatalf("body request must use primary and strip reserved header: %d %q", status, class)
 	}
-	if normalCalls.Load() != 2 || alternateCalls.Load() != 1 {
+	ordinary, err := http.NewRequest(http.MethodGet, server.URL+"/ordinary", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary.Host = "app.example"
+	ordinary.Header.Set(config.AgentClassHeader, "verified_agent")
+	response, err := server.Client().Do(ordinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	class, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK || len(class) != 0 {
+		t.Fatalf("unattached sibling must strip a supplied class: %d %q %v", response.StatusCode, class, err)
+	}
+	if normalCalls.Load() != 3 || alternateCalls.Load() != 1 {
 		t.Fatalf("dispatch count mismatch: main %d, alternate %d", normalCalls.Load(), alternateCalls.Load())
 	}
 }
