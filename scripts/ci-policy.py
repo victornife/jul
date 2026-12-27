@@ -19,7 +19,7 @@ EDITORIAL_PATHS = {
 }
 REQUIRED_CHECKS = {("coverage gate", 15368), ("codecov/patch", 254)}
 ALWAYS_RUN = {
-    "license-check", "format", "full-tags-sync", "docs-check",
+    "ci-plan", "license-check", "format", "full-tags-sync", "docs-check",
     "console", "console-e2e", "console-frontend",
 }
 
@@ -85,7 +85,7 @@ def plan():
 
 
 def check_results(results):
-    mode = results.get("license-check", {}).get("outputs", {}).get("mode")
+    mode = results.get("ci-plan", {}).get("outputs", {}).get("mode")
     if mode not in {"editorial", "full"}:
         return ["CI did not publish a valid check plan"]
     if missing := ALWAYS_RUN - results.keys():

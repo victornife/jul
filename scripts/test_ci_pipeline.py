@@ -102,21 +102,54 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(gate["name"], "coverage gate")
         self.assertEqual(gate["if"], "${{ always() }}")
         for job in all_jobs - policy.ALWAYS_RUN:
-            self.assertIn("needs.license-check.outputs.mode == 'full'", jobs[job]["if"])
+            self.assertIn("needs.ci-plan.outputs.mode == 'full'", jobs[job]["if"])
         for job in policy.ALWAYS_RUN:
             self.assertNotIn("if", jobs[job])
 
         for mode in ("full", "editorial"):
             results = {job: {"result": "success" if job in policy.ALWAYS_RUN or mode == "full" else "skipped"}
                        for job in all_jobs}
-            results["license-check"]["outputs"] = {"mode": mode}
+            results["ci-plan"]["outputs"] = {"mode": mode}
             self.assertEqual(policy.check_results(results), [])
             for invalid in ("failure", "cancelled", "skipped"):
                 self.assertTrue(policy.check_results(results | {"console": {"result": invalid}}))
-            self.assertTrue(policy.check_results(results | {"license-check": {"result": "success"}}))
+            self.assertTrue(policy.check_results(results | {"ci-plan": {"result": "success"}}))
+            if mode == "full":
+                for macos_job in ("test-macos", "test-macos-lean", "askjul"):
+                    self.assertTrue(policy.check_results(results | {macos_job: {"result": "failure"}}))
         for missing in policy.ALWAYS_RUN:
             reduced = {job: data for job, data in results.items() if job != missing}
             self.assertTrue(policy.check_results(reduced))
+
+
+    def test_native_macos_accounts_for_both_profiles_independently(self):
+        workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        jobs = workflow["jobs"]
+        plan = jobs["ci-plan"]
+        native, lean = jobs["test-macos"], jobs["test-macos-lean"]
+        self.assertEqual(plan["runs-on"], "ubuntu-slim")
+        self.assertEqual(native["needs"], "ci-plan")
+        self.assertNotIn("needs", jobs["license-check"])
+        self.assertEqual(native["runs-on"], "macos-latest")
+        self.assertEqual(native["name"], "test-macos (full)")
+        self.assertEqual(lean["name"], "test-macos (lean)")
+        self.assertEqual(lean["needs"], ["ci-plan", "test-macos"])
+        self.assertEqual(native["outputs"]["lean"], "${{ steps.lean.outcome }}")
+
+        lean_step = next(step for step in native["steps"] if step.get("id") == "lean")
+        self.assertIn("!cancelled()", lean_step["if"])
+        self.assertEqual(lean_step["continue-on-error"], "true")
+        self.assertIn("!cancelled()", lean["if"])
+
+        verdict = lean["steps"][0]
+        self.assertEqual(verdict["env"]["NATIVE_LEAN_RESULT"], "${{ needs.test-macos.outputs.lean }}")
+        for outcome in ("success", "failure", "skipped", "cancelled", ""):
+            with self.subTest(outcome=outcome):
+                check = subprocess.run(
+                    ["bash", "-c", verdict["run"]], env={"NATIVE_LEAN_RESULT": outcome},
+                    capture_output=True, check=False,
+                )
+                self.assertEqual(check.returncode, 0 if outcome == "success" else 1)
 
 
 class TimingTest(unittest.TestCase):
@@ -145,6 +178,7 @@ class TimingTest(unittest.TestCase):
         patch_status = {"conclusion": "success", "completed_at": "2026-07-12T10:13:00Z"}
         row = timing.summarize(run, jobs, patch_status)
         self.assertEqual(row["profile"], "editorial fast path")
+        self.assertEqual(timing.summarize(run, [jobs[0] | {"name": "CI plan"}, *jobs[1:]], patch_status), row)
         self.assertEqual(row["time_to_ci_and_patch_green_seconds"], 780)
         self.assertEqual(row["time_to_coverage_gate_seconds"], 680)
         self.assertEqual(row["longest_runner_wait_seconds"], 179)
