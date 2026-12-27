@@ -120,6 +120,17 @@ Both comparisons trace acquisition and settlement on the real route-selected
 budget and check byte conservation and body integrity. The body I/O barrier
 keeps an Exports grant outstanding; it is not used as the first-grant timestamp.
 
+Each interactive probe must finish within 250 ms in both controls. The test
+logs the slowest probe and breaks down failures by client connection, Jul
+handler, and Jul-to-origin phases. To replay the isolated HTTP/1.1
+held-borrower case without another workload on the qualification host:
+
+```sh
+GOMAXPROCS=4 go test -race -tags 'http3 waf' ./internal/app \
+  -run '^TestPacingSubpoolSustainedReclaimHTTP123$/^HTTP$/^1$/^upload=(true|false)$/^serving-with-blocked-borrower$' \
+  -count=3 -v
+```
+
 On a host with headroom for a 100 MB/s parent, repeat the held-borrower
 comparison at the reference 60/40 MB/s reservations and 1 MiB parent burst.
 The workload uses eight 30 MiB transfers per competing class, with separate

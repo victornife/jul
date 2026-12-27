@@ -522,6 +522,40 @@ type grantTiming struct {
 	bytes        int64
 }
 
+type interactiveProbeTrace struct {
+	start  time.Time
+	mu     sync.Mutex
+	events []string
+}
+
+func (p *interactiveProbeTrace) record(phase string) {
+	at := time.Since(p.start)
+	p.mu.Lock()
+	p.events = append(p.events, fmt.Sprintf("%s=%s", phase, at))
+	p.mu.Unlock()
+}
+
+func (p *interactiveProbeTrace) describe() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return strings.Join(p.events, ", ")
+}
+
+func (p *interactiveProbeTrace) instrument(ctx context.Context, hop string) context.Context {
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { p.record(hop + " getting connection") },
+		GotConn: func(info httptrace.GotConnInfo) {
+			if info.Reused {
+				p.record(hop + " reused connection")
+			} else {
+				p.record(hop + " opened connection")
+			}
+		},
+		WroteRequest:         func(httptrace.WroteRequestInfo) { p.record(hop + " wrote request") },
+		GotFirstResponseByte: func() { p.record(hop + " received first byte") },
+	})
+}
+
 func reclaimGlobalGrantPause(events []grantTiming, started, end time.Time, minimum time.Duration) (lastGrant, pause time.Time) {
 	for _, event := range events {
 		if !event.issue.After(end) && event.issue.After(lastGrant) {
@@ -828,7 +862,15 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 			close(directFirst)
 		}
 	}
+	var activeProbe atomic.Pointer[interactiveProbeTrace]
 	frontend := startQualificationFrontend(t, protocol, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/interactive" {
+			if trace := activeProbe.Load(); trace != nil {
+				trace.record("frontend accepted")
+				defer trace.record("frontend returned")
+				r = r.WithContext(trace.instrument(r.Context(), "origin hop"))
+			}
+		}
 		if done := settled[r.URL.Path]; done != nil {
 			count := remaining[r.URL.Path]
 			defer func() {
@@ -919,8 +961,8 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 	for range exportTransfers - 1 {
 		companionExports = append(companionExports, independentClient())
 	}
-	do := func(client *http.Client, method, path string, body io.Reader) error {
-		request, err := http.NewRequestWithContext(ctx, method, frontend.base+path, body)
+	do := func(requestContext context.Context, client *http.Client, method, path string, body io.Reader) error {
+		request, err := http.NewRequestWithContext(requestContext, method, frontend.base+path, body)
 		if err != nil {
 			return err
 		}
@@ -955,9 +997,11 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 		return nil
 	}
 	// POST on this route is unpaced in both directions.
-	probe := func() error { return do(probeClient, http.MethodPost, "/interactive", nil) }
+	probe := func(probeContext context.Context) error {
+		return do(probeContext, probeClient, http.MethodPost, "/interactive", nil)
+	}
 	probeStart := time.Now()
-	if err := probe(); err != nil {
+	if err := probe(ctx); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("API-only probe: %s (includes the initial handshake)", time.Since(probeStart))
@@ -966,7 +1010,7 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 		// must not serialize the start of Media's competing streams.
 		for _, clients := range [][]*http.Client{directClients, mediaClients, companionExports} {
 			for _, client := range clients {
-				if err := do(client, http.MethodPost, "/interactive", nil); err != nil {
+				if err := do(ctx, client, http.MethodPost, "/interactive", nil); err != nil {
 					t.Fatalf("warm competing transport: %v", err)
 				}
 			}
@@ -990,7 +1034,7 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 			}()
 		}
 		exports = make(chan error, 1)
-		go func() { exports <- do(frontend.client, method, "/exports", body) }()
+		go func() { exports <- do(ctx, frontend.client, method, "/exports", body) }()
 		select {
 		case <-entered:
 		case err := <-exports:
@@ -1013,7 +1057,7 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 					if upload {
 						body = bytes.NewReader(payload)
 					}
-					errs <- do(client, method, path, body)
+					errs <- do(ctx, client, method, path, body)
 				}()
 			}
 			var err error
@@ -1060,6 +1104,7 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 		start time.Time
 		delay time.Duration
 		err   error
+		trace *interactiveProbeTrace
 	}
 	firstProbe, stopProbe := make(chan struct{}), make(chan struct{})
 	probeDone := make(chan []probeSample, 1)
@@ -1073,8 +1118,12 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 			if len(samples) == 0 {
 				close(firstProbe)
 			}
-			err := probe()
-			samples = append(samples, probeSample{start: at, delay: time.Since(at), err: err})
+			trace := &interactiveProbeTrace{start: at}
+			activeProbe.Store(trace)
+			err := probe(trace.instrument(ctx, "client"))
+			delay := time.Since(at)
+			activeProbe.Store(nil)
+			samples = append(samples, probeSample{start: at, delay: delay, err: err, trace: trace})
 			if err != nil {
 				return
 			}
@@ -1207,14 +1256,21 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 	}
 	stopProbes()
 	latencies := make([]time.Duration, 0, len(samples))
+	var slowest probeSample
 	for _, sample := range samples {
 		if sample.err != nil {
-			t.Fatal(sample.err)
+			t.Fatalf("interactive probe failed after %s (lending=%v): %v; %s", sample.delay, lend, sample.err, sample.trace.describe())
 		}
 		if sample.delay > 250*time.Millisecond {
-			t.Errorf("interactive probe took %s, want at most 250ms", sample.delay)
+			t.Errorf("interactive probe took %s, want at most 250ms (lending=%v): %s", sample.delay, lend, sample.trace.describe())
+		}
+		if sample.delay > slowest.delay {
+			slowest = sample
 		}
 		latencies = append(latencies, sample.delay)
+	}
+	if slowest.trace != nil {
+		t.Logf("Interactive peak: %s (lending=%v): %s", slowest.delay, lend, slowest.trace.describe())
 	}
 	t.Logf("Ready bulk traffic completed in %s with %d successful interactive probes", time.Since(started), len(samples))
 	if blocked && measurement == nil {
