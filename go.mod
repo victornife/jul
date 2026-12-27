@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/andybalholm/brotli v1.3.0
 	github.com/corazawaf/coraza-coreruleset/v4 v4.25.0
-	github.com/corazawaf/coraza/v3 v3.8.2
+	github.com/corazawaf/coraza/v3 v3.9.0
 	github.com/dunglas/httpsfv v1.1.2
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/golang-jwt/jwt/v5 v5.4.0
@@ -16,9 +16,9 @@ require (
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
-	github.com/prometheus/common v0.74.0
+	github.com/prometheus/common v0.75.0
 	github.com/quic-go/qpack v0.6.0
-	github.com/quic-go/quic-go v0.66.0
+	github.com/quic-go/quic-go v0.67.0
 	github.com/tetratelabs/wazero v1.12.0
 	github.com/tufanbarisyildirim/gonginx v0.0.0-20260220081509-8e17ce617db3
 	github.com/yookoala/gofast v0.8.0

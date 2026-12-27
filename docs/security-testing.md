@@ -194,7 +194,7 @@ reported as stale. Entries marked `temporary` additionally fail if a case
 passes, disappears from the run, or the tested dependency/tool identities
 change; review the owner issue and remove or reverify them.
 
-HTTP/3 currently has seven exact temporary dependency exceptions under
+HTTP/3 currently has five exact temporary dependency exceptions under
 [#569](https://github.com/victornife/jul/issues/569). On 2026-10-18, Jul and a
 plain upstream server both reproduce **42/49** with quic-go **v0.64.0**, qpack
 v0.6.0 and Go 1.27.2. The same seven case IDs failed on the previous v0.63.0
@@ -211,6 +211,16 @@ tool's skipped 0-RTT warning. An accepted verdict is not a claim of complete
 RFC conformance. See the [quic-go upgrade review](reviews/2026-10-18-quic-go-v0.64.0.md)
 for the earlier wire evidence and the [Go upgrade review](reviews/2026-10-10-go-1.27.2.md)
 for the historical upstream dispositions.
+
+On 2026-12-27, the [#862 conformance job](https://github.com/victornife/jul/actions/runs/52081934836/job/161040528565)
+reported **44/49** with quic-go **v0.67.0**, qpack v0.6.0, Go 1.27.5 and the
+same pinned h3spec hash. The PATH_CHALLENGE case recovered in v0.66.0; the
+reserved HTTP/2 SETTINGS case now passes and its exception is removed.
+The remaining five exact failures are the missing initial SETTINGS,
+request-stream CANCEL_PUSH and three QPACK cases tracked in #569. No
+unexpected failure was reported. The 0-RTT warning remains; this is not full
+RFC conformance. The earlier plain-upstream and native wire probes are
+historical evidence, not a claim that they were rerun for v0.67.0.
 
 | Suite | Tool | Target |
 | --- | --- | --- |

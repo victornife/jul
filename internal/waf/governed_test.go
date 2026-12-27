@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/corazawaf/coraza/v3"
+	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/types"
 
 	"jul/internal/config"
@@ -943,16 +944,44 @@ func TestGovernedWAFAuditsUploadedFiles(t *testing.T) {
 }
 
 func TestGovernedWAFDropsAuditRecordOverBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  config.WAFConfig
+	}{
+		{"always", config.WAFConfig{InlineRules: auditRules}},
+		{"relevant-by-rule-with-unmatched-status", config.WAFConfig{
+			InlineRules: auditRules + "\nSecAuditEngine RelevantOnly\nSecAuditLogRelevantStatus \"^5\"",
+		}},
+		{"relevant-by-detection-only-status", config.WAFConfig{
+			Mode: "detect",
+			InlineRules: `SecAuditEngine RelevantOnly
+SecAuditLogRelevantStatus "^403$"
+SecAuditLogParts ABCFHKZ
+SecRule ARGS:attack "@streq yes" "id:4100,phase:2,deny,status:403,nolog,noauditlog"`,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testGovernedWAFDropsAuditRecordOverBudget(t, tc.cfg) })
+	}
+}
+
+func testGovernedWAFDropsAuditRecordOverBudget(t *testing.T, cfg config.WAFConfig) {
+	t.Helper()
 	limits := governedLimits(inspection.Enforce)
 	limits.MaxBytes = 256 << 20
 	limits.MaxResponseHeaderBytes = 2 << 20
 	var drops []string
-	g, err := inspection.New(limits, inspection.Hooks{OnAuditDrop: func(reason string) { drops = append(drops, reason) }})
+	var auditBytesAtDrop uint64
+	var g *inspection.Governor
+	g, err := inspection.New(limits, inspection.Hooks{OnAuditDrop: func(reason string) {
+		drops = append(drops, reason)
+		auditBytesAtDrop = g.Snapshot().Usage[inspection.AuditBytes]
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(t.TempDir(), "audit.log")
-	fw := governedFirewall(t, config.WAFConfig{InlineRules: auditRules + "\nSecAuditLog " + target}, g, Hooks{})
+	cfg.InlineRules += "\nSecAuditLog " + target
+	fw := governedFirewall(t, cfg, g, Hooks{})
 	filler, _, _, err := g.AcquireLease(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -980,11 +1009,118 @@ func TestGovernedWAFDropsAuditRecordOverBudget(t *testing.T) {
 	if len(drops) != 1 || drops[0] != inspection.AuditDropBudget {
 		t.Fatalf("drops = %v, want [%s]", drops, inspection.AuditDropBudget)
 	}
+	if auditBytesAtDrop != inspection.WAFR5FixedBytes {
+		t.Errorf("audit drop left %d bytes charged, want only the fixed phase-5 reservation (%d)", auditBytesAtDrop, inspection.WAFR5FixedBytes)
+	}
 	if out, _ := os.ReadFile(target); len(out) != 0 {
 		t.Fatalf("dropped record was written: %q", out)
 	}
 	_ = filler.Close()
 	assertDrained(t, g)
+}
+
+func TestGovernedWAFAuditsPhase5OnlyMatch(t *testing.T) {
+	const ruleID = "4100"
+	const marker = "phase-5-only"
+	for _, tc := range []struct {
+		name      string
+		match     bool
+		exhaust   bool
+		wantCalls int
+	}{
+		{name: "unmatched"},
+		{name: "writes", match: true, wantCalls: 1},
+		{name: "drops-before-formatting", match: true, exhaust: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dropReason string
+			limits := governedLimits(inspection.Enforce)
+			g, err := inspection.New(limits, inspection.Hooks{OnAuditDrop: func(reason string) { dropReason = reason }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease, ctx, _, err := g.AcquireLease(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lease.Close() })
+
+			target := filepath.Join(t.TempDir(), "audit.log")
+			cfg := config.WAFConfig{InlineRules: `SecAuditEngine RelevantOnly
+SecAuditLogRelevantStatus "^5"
+SecAuditLogParts AHKZ
+SecRule REQUEST_HEADERS:X-Audit-Test "@streq yes" "id:` + ruleID + `,phase:5,pass,log,auditlog,msg:'` + marker + `'"
+SecAuditLog ` + target}
+			var matched bool
+			fw := governedFirewall(t, cfg, g, Hooks{OnEvent: func(_, id string) {
+				if id != ruleID {
+					return
+				}
+				matched = true
+				before := g.Snapshot()
+				if got := before.Usage[inspection.AuditBytes]; got != inspection.WAFR5FixedBytes {
+					t.Errorf("before phase-5 record construction: audit bytes = %d, want only the fixed reservation", got)
+				}
+				if tc.exhaust {
+					// Exhaust the budget after the precheck and before Coraza constructs the record.
+					var used uint64
+					for _, n := range before.Usage {
+						used += n
+					}
+					if _, err := lease.Charge(inspection.BufferBytes, limits.MaxBytes-used); err != nil {
+						t.Errorf("exhausting the budget: %v", err)
+					}
+				}
+			}})
+			formatter := &auditFormatterProbe{AuditLogFormatter: fw.audit.writer.formatter}
+			fw.audit.writer.formatter = formatter
+			req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+			if tc.match {
+				req.Header.Set("X-Audit-Test", "yes")
+			}
+			rr := httptest.NewRecorder()
+			fw.Middleware()(newOKHandler()).ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK || rr.Body.String() != "reached-action" {
+				t.Fatalf("response = %d %q, want the unchanged upstream response", rr.Code, rr.Body.String())
+			}
+
+			out, err := os.ReadFile(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if matched != tc.match || formatter.calls != tc.wantCalls ||
+				(tc.wantCalls == 1 && !strings.Contains(string(out), marker)) ||
+				(tc.wantCalls == 0 && len(out) != 0) {
+				t.Fatalf("phase-5 rule matched=%v, formatter calls=%d, audit=%q", matched, formatter.calls, out)
+			}
+			after := g.Snapshot()
+			if tc.exhaust {
+				if dropReason != inspection.AuditDropBudget || after.AuditOutput.Drops != 1 ||
+					after.CommittedOverruns != 1 || after.Rejections[inspection.RejectAudit][0] != 1 {
+					t.Fatalf("want one committed construction overrun and one formatting refusal: drop=%q snapshot=%+v", dropReason, after)
+				}
+			} else if after.AuditOutput.Drops != 0 || after.CommittedOverruns != 0 {
+				t.Fatalf("unexpected audit drop or overrun: %+v", after)
+			}
+			if after.ActiveLeases != 1 || after.Usage[inspection.AuditBytes] != 0 || after.ActiveEvaluations != 0 {
+				t.Fatalf("audit charges or slots outlived the transaction on a shared lease: %+v", after)
+			}
+			if err := lease.Close(); err != nil {
+				t.Fatal(err)
+			}
+			assertDrained(t, g)
+		})
+	}
+}
+
+type auditFormatterProbe struct {
+	plugintypes.AuditLogFormatter
+	calls int
+}
+
+func (p *auditFormatterProbe) Format(record plugintypes.AuditLog) ([]byte, error) {
+	p.calls++
+	return p.AuditLogFormatter.Format(record)
 }
 
 type blockingWriter struct {

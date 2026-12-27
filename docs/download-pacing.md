@@ -24,9 +24,9 @@ serving traffic during maintenance.
 
 ### Download pool setup and evidence
 
-Define a named child under `[download_pacing.subpools.NAME]` with a maximum
-`rate_bytes_per_second` and `burst_bytes`, and bind a route with
-`download_pacing_subpool`. An eligible unbound route uses the parent directly.
+Set a child's caps (`rate_bytes_per_second`, `burst_bytes`) under
+`[download_pacing.subpools.NAME]`. Bind routes with `download_pacing_subpool`.
+Eligible unbound routes use the parent directly.
 With `lend_unused_capacity = true`, `reserved_rate_bytes_per_second` sets the
 child's share under contention. Direct-global traffic has no reservation and
 can lose borrowed capacity when reserved owners become ready. A readiness event

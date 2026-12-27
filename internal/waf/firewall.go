@@ -53,7 +53,7 @@ var argumentLimitGuardRule = fmt.Sprintf(
 	config.WAFArgumentLimitGuardRuleID)
 
 var requestBodyErrorGuardRule = fmt.Sprintf(
-	`SecRule REQBODY_ERROR "@eq 1" "id:%d,phase:2,pass,log,t:none,msg:'Jul detected request body processing failure',tag:'jul/request-body-processing-error'"`,
+	`SecRule REQBODY_PROCESSOR_ERROR "@eq 1" "id:%d,phase:2,pass,log,t:none,msg:'Jul detected request body processing failure',tag:'jul/request-body-processing-error'"`,
 	config.WAFRequestBodyErrorRuleID)
 
 // Firewall wraps a configured Coraza engine and exposes it as a middleware.
@@ -378,8 +378,8 @@ func canonicalPolicyBytes(cfg config.WAFConfig, info PolicyInfo, rawExternalSum 
 	writeFramed("detection_paranoia", strconv.Itoa(info.DetectionParanoia))
 	writeFramed("request_body_limit", strconv.FormatInt(info.RequestBodyLimitBytes, 10))
 	writeFramed("response_body_inspection", strconv.FormatBool(info.ResponseBodyInspection))
-	// Version 4 makes request-body failure handling independent of rule execution.
-	writeFramed("generated_directives", "4")
+	// Version 5 separates argument overflow from request-body processing errors.
+	writeFramed("generated_directives", "5")
 	writeFramed("response_body_mime_types", strings.Join(info.ResponseBodyMimeTypes, " "))
 	writeFramed("argument_limit", strconv.Itoa(info.ArgumentLimit))
 	writeFramed("argument_limit_guard", strconv.FormatBool(info.ArgumentLimitGuard))
@@ -510,6 +510,9 @@ func buildDirectives(cfg config.WAFConfig) (string, error) {
 
 	if cfg.CRSEnabled {
 		b.WriteString("Include @coraza.conf-recommended\n")
+		// Coraza 3.9 also sets REQBODY_ERROR for argument overflow. Leave
+		// overflow to Jul's guard without changing the parser-error rule's ID.
+		b.WriteString("SecRuleUpdateTargetById 200002 \"!REQBODY_ERROR|REQBODY_PROCESSOR_ERROR\"\n")
 		b.WriteString("Include @crs-setup.conf.example\n")
 		blocking, detection, isDefault := effectiveCRSParanoia(cfg)
 		if !isDefault {

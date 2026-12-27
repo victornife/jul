@@ -360,47 +360,44 @@ function selectDiagnostic(question: string) {
 }
 
 describe("diagnose panel", () => {
-  const formFields = {
-    route: "Intended target (optional)",
-    triage: "Triage scope",
-    lifecycle: "Request ID (X-Request-ID)",
-    auth: "Stable authentication route ID",
-    traffic: "Request ID (X-Request-ID)",
-    pacing_pool: "Pacing pool",
-    waf: "WAF event ID",
-    waf_verify: "Signed WAF review JSON",
-    upstream: "Upstream pool",
-    discovery: "Upstream pool",
-    cache: "Host (with port when not 80/443)",
-    admission: "Configured listener address",
-    http3: "Serving host (optional)",
-    tls: "TLS server name (SNI)",
-    backend_tls: "Backend TLS route ID",
-    pressure: "Expected boot_id (optional)",
-    grpc: "Request ID (X-Request-ID)",
-    grpc_stream: "Jul-Stream-Reference",
-    stream: "L4 transport",
-    reload: "Exact managed apply ID",
-    change: "Stable affected route ID",
-    disk: "Expected serving_version (optional)",
-  };
-  it.each(diagnosticTools)(
-    "opens $label directly from expanded autocomplete without submitting",
-    (tool) => {
-      const send = vi.fn();
-      globalThis.fetch = send;
-      renderDiagnosePanel();
-      fireEvent.click(screen.getByRole("button", { name: "Change diagnostic" }));
-      const search = screen.getByRole("combobox", { name: "Find a diagnostic" });
-      fireEvent.change(search, { target: { value: "" } });
-      fireEvent.change(search, { target: { value: "e" } });
-      fireEvent.click(screen.getByRole("button", { name: "Show all matching tools" }));
-      fireEvent.click(screen.getByRole("option", { name: new RegExp(`^${tool.label}`) }));
-      expect(screen.getByRole("heading", { name: tool.label })).toBeVisible();
-      expect(screen.getByLabelText(formFields[tool.id], { exact: true })).toBeVisible();
-      expect(send).not.toHaveBeenCalled();
-    },
-  );
+  it.each(diagnosticTools)("opens $label directly from expanded autocomplete without submitting", (tool) => {
+    const send = vi.fn();
+    globalThis.fetch = send;
+    renderDiagnosePanel();
+    const formFields = {
+      route: "Intended target (optional)",
+      triage: "Triage scope",
+      lifecycle: "Request ID (X-Request-ID)",
+      auth: "Stable authentication route ID",
+      traffic: "Request ID (X-Request-ID)",
+      pacing_pool: "Pacing pool",
+      waf: "WAF event ID",
+      waf_verify: "Signed WAF review JSON",
+      upstream: "Upstream pool",
+      discovery: "Upstream pool",
+      cache: "Host (with port when not 80/443)",
+      admission: "Configured listener address",
+      http3: "Serving host (optional)",
+      tls: "TLS server name (SNI)",
+      backend_tls: "Backend TLS route ID",
+      pressure: "Expected boot_id (optional)",
+      grpc: "Request ID (X-Request-ID)",
+      grpc_stream: "Jul-Stream-Reference",
+      stream: "L4 transport",
+      reload: "Exact managed apply ID",
+      change: "Stable affected route ID",
+      disk: "Expected serving_version (optional)",
+    };
+    fireEvent.click(screen.getByRole("button", { name: "Change diagnostic" }));
+    const search = screen.getByRole("combobox", { name: "Find a diagnostic" });
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.change(search, { target: { value: "e" } });
+    fireEvent.click(screen.getByRole("button", { name: "Show all matching tools" }));
+    fireEvent.click(screen.getByRole("option", { name: new RegExp(`^${tool.label}`) }));
+    expect(screen.getByRole("heading", { name: tool.label })).toBeVisible();
+    expect(screen.getByLabelText(formFields[tool.id], { exact: true })).toBeVisible();
+    expect(send).not.toHaveBeenCalled();
+  });
 
   it("preserves the form and finding when the picker is closed or the same tool is selected", async () => {
     globalThis.fetch = vi.fn(() => Promise.resolve(json(finding())));

@@ -72,7 +72,7 @@ jobs:
       - name: Real-admin fake-provider browser flow
         run: pnpm --dir internal/admin/ui exec playwright test --config=playwright.oidc.config.ts
       - name: Upload Console coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32
         with:
           files: internal/admin/ui/coverage/lcov.info
           disable_search: true
