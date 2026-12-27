@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"jul/internal/admin"
+	"jul/internal/agenttraffic"
 	"jul/internal/auth"
 	"jul/internal/backendtls"
 	"jul/internal/cache"
@@ -547,6 +548,20 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		accessSet = middleware.NewAccessSinkSet(accessSinks...)
 	}
 
+	var agentClient *http.Client
+	if egressGeneration != nil && egressGeneration.Enabled() && len(c.AgentTraffic) != 0 {
+		agentClient = egressGeneration.For(egress.SubsystemAgentTraffic).Client(4 * time.Second)
+	}
+	agentManager, err := agenttraffic.New(c.AgentTraffic, agentClient, f.Metrics.ObserveAgentTrafficSource)
+	if err != nil {
+		return nil, err
+	}
+	gen.publishAgentHealth = func() { f.Metrics.SetAgentTrafficHealth(agentManager.SourceHealth) }
+	if agentManager != nil {
+		gen.agentTraffic = agentManager
+		gen.Stage(agentManager)
+	}
+
 	// Build this generation's WASM plugin set. A lean build (or a malformed
 	// module) fails here, rejecting the reload. The set owns per-plugin wazero
 	// runtimes; register it for generational teardown so the previous set is
@@ -719,7 +734,33 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			if err := recordHandlerInput(h, routeID, loc); err != nil {
 				return nil, err
 			}
-			return withCache(srv, loc, h, router.ActionProxy), nil
+			primary := withCache(srv, loc, h, router.ActionProxy)
+			configured, exists := c.AgentTraffic[loc.AgentTraffic]
+			if !exists || configured.Mode != "enforce" {
+				return primary, nil
+			}
+			alternates := make(map[string]http.Handler)
+			for _, action := range configured.Actions {
+				if action.Alternate == "" {
+					continue
+				}
+				retryOn := []string{}
+				alternateLoc := config.LocationConfig{
+					ProxyPass: action.Alternate, AgentTraffic: loc.AgentTraffic,
+					ProxyConnectTimeout: loc.ProxyConnectTimeout,
+					ProxyReadTimeout:    loc.ProxyReadTimeout, ProxySendTimeout: loc.ProxySendTimeout,
+					Resilience: &config.LocationResilienceConfig{RetryAttempts: 1, RetryOn: &retryOn},
+				}
+				alternate, err := handler.NewProxy(ctx, srv, alternateLoc, upstreams, f.PoolReg, f.Log, f.Metrics.ObserveHTTPDialFailure)
+				if err != nil {
+					return nil, err
+				}
+				if closer, ok := alternate.(io.Closer); ok {
+					gen.Stage(closer)
+				}
+				alternates[action.Class] = alternate
+			}
+			return agenttraffic.Alternate(primary, alternates), nil
 		},
 		router.ActionFastCGI: func(srv config.ServerConfig, loc config.LocationConfig) (http.Handler, error) {
 			h, err := handler.NewFastCGI(ctx, srv, loc, upstreams, f.PoolReg, f.Log)
@@ -1134,11 +1175,18 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		if f.UploadBudget != nil {
 			up = uploadPacingMiddleware(c, srv, loc, f.Metrics)
 		}
-		if au == nil && rl == nil && qm == nil && cc == nil && wf == nil && sibling == nil && pf == nil && len(pluginMW) == 0 && ab == nil && up == nil {
+		var agent *agenttraffic.Dispatcher
+		if policy := agentManager.Policy(loc.AgentTraffic); policy != nil {
+			agent = policy.Dispatcher(loc.AgentTraffic, f.RLStore, f.Metrics.ObserveAgentTrafficDecision, loc.Expires == nil && !config.AgentTrafficManagedHeaders(loc.ResponseHeaders))
+		}
+		if agent == nil && au == nil && rl == nil && qm == nil && cc == nil && wf == nil && sibling == nil && pf == nil && len(pluginMW) == 0 && ab == nil && up == nil {
 			return nil
 		}
 		return func(next http.Handler) http.Handler {
 			h := next
+			if agent != nil {
+				h = agent.Handle(h)
+			}
 			if respPoint != nil {
 				h = respPoint(h)
 			}
@@ -1182,6 +1230,9 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			// outermost (server plugins before location plugins).
 			for i := len(pluginMW) - 1; i >= 0; i-- {
 				h = pluginMW[i](h)
+			}
+			if agent != nil {
+				h = agent.Observe(h)
 			}
 			if ab != nil {
 				// Keep the low-cost guard outermost so saturated public

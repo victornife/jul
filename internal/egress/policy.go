@@ -39,11 +39,12 @@ import (
 // Subsystem names for scoped guards and bounded metric labels. Call sites use
 // these constants instead of free-form strings.
 const (
-	SubsystemAuth      = "auth"      // JWKS retrieval and forward-auth subrequests
-	SubsystemDiscovery = "discovery" // Consul and Kubernetes service discovery
-	SubsystemACME      = "acme"      // ACME directory/order/challenge calls
-	SubsystemOCSP      = "ocsp"      // OCSP responder retrieval
-	SubsystemPlugin    = "plugin"    // WASM plugin fetch capability
+	SubsystemAuth         = "auth"          // JWKS retrieval and forward-auth subrequests
+	SubsystemDiscovery    = "discovery"     // Consul and Kubernetes service discovery
+	SubsystemACME         = "acme"          // ACME directory/order/challenge calls
+	SubsystemOCSP         = "ocsp"          // OCSP responder retrieval
+	SubsystemAgentTraffic = "agent_traffic" // configured agent directories and network feeds
+	SubsystemPlugin       = "plugin"        // WASM plugin fetch capability
 )
 
 // DialFunc matches net.Dialer.DialContext. Subsystems accept a value of this

@@ -339,6 +339,7 @@ invocation there.
 | `subscribe_response` | `(mode) -> i32` | request | `OK`; `INVALID` unknown mode; `UNSUPPORTED` handler plugin or no `handle_response` export |
 | `set_request_state` | `(ptr, len) -> i32` | request | `OK`; `TOO_LARGE` over 4096 bytes |
 | `get_request_state` | `(buf, limit) -> i32` | both | full length (caller-allocates) |
+| `get_agent_class` | `(buf, limit) -> i32` | both | Read-only enforced [gateway classification](agent-traffic.md), empty when unavailable |
 
 **Response functions** (`WRONG_PHASE` from `handle_request`)
 

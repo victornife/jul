@@ -22,6 +22,7 @@ subsystems:
   acme: "Automatic certificate management (ACME) for a TLS listener."
   admin: "The admin/observability listener and its startup-owned resources."
   admission: "Pre-authentication request-attempt budgets and class-isolated in-flight capacity."
+  agent_traffic: "Browser-agent verification, classification and policy"
   auth: "Per-location credential checks (CIDR, Basic, JWT, forward-auth)."
   backend_tls: "Outbound TLS trust for backend connections: roots, client certificate, verified name and peer identities."
   cache: "The two-tier response cache backend."
@@ -81,12 +82,12 @@ subsystems:
   worker_threads: "The GOMAXPROCS cap applied to the process."
 
 counts:
-  schema_paths: 568
-  schema_leaves: 475
-  registry_entries: 475
+  schema_paths: 590
+  schema_leaves: 492
+  registry_entries: 492
   startup_consumed: 49
   by_class:
-    hot_reload: 413
+    hot_reload: 430
     restart_required: 49
     new_listener_only: 7
     ignored_deprecated: 4
@@ -366,6 +367,70 @@ fields:
     class: hot_reload
     subsystem: admission
     reason: "the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state"
+  - path: "agent_traffic.*.actions.*.alternate"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.actions.*.burst"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.actions.*.class"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.actions.*.rate"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.decoy"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.feeds.*.asns"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.feeds.*.format"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.feeds.*.url"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.forward_class"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.mode"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.networks.*.asn"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.networks.*.cidr"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.probe"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.signers.*.directory"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.signers.*.public_keys"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
+  - path: "agent_traffic.*.signers.*.refresh"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
   - path: "cache.decision_samples"
     class: hot_reload
     subsystem: cache
@@ -905,6 +970,10 @@ fields:
     class: hot_reload
     subsystem: admission
     reason: "the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state"
+  - path: "servers.*.locations.*.agent_traffic"
+    class: hot_reload
+    subsystem: agent_traffic
+    reason: "the handler tree is rebuilt from the effective config on each successful reload"
   - path: "servers.*.locations.*.allow_hidden"
     class: hot_reload
     subsystem: static_files

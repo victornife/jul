@@ -5,6 +5,7 @@ package app
 
 import (
 	"io"
+	"jul/internal/agenttraffic"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -69,10 +70,12 @@ func NewGenerationResources(pools PoolStager) *GenerationResources {
 // Abort; Abort is idempotent and a no-op once Commit has run, so the caller can
 // `defer gen.Abort()` unconditionally and still Commit on the success path.
 type Generation struct {
-	parent    *GenerationResources
-	staged    []io.Closer
-	committed bool
-	aborted   bool
+	agentTraffic       *agenttraffic.Manager
+	publishAgentHealth func()
+	parent             *GenerationResources
+	staged             []io.Closer
+	committed          bool
+	aborted            bool
 	// pluginModules is the content identity of the plugin set built into
 	// this generation (#429).
 	pluginModules     map[string]plugins.ModuleIdentity
@@ -167,6 +170,10 @@ func (g *Generation) Commit() func() {
 	prev := g.parent.live
 	g.parent.live = g.staged
 	g.committed = true
+	if g.publishAgentHealth != nil {
+		g.publishAgentHealth()
+	}
+	g.agentTraffic.Start()
 	var once sync.Once
 	return func() {
 		once.Do(func() {

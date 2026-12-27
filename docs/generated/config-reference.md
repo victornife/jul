@@ -21,7 +21,7 @@ it. Conceptual explanations, operating guidance and examples stay in
 > may pass `jul check` while `jul lint` reports an error-severity finding —
 > lint policy is never converted into structural invalidity.
 
-Coverage: 475 configurable leaves.
+Coverage: 492 configurable leaves.
 
 ## `admin.audit_log_file` {#admin-audit_log_file}
 
@@ -818,6 +818,212 @@ MaxCallers bounds each class's early-attempt caller store.
 | Constraint | 1..4096 callers per class; combined class caller stores are capped at 16384 entries per policy |
 | Zero/empty semantics | required; zero is invalid |
 | Active when | admission policy is configured |
+
+## `agent_traffic.*.actions.*.alternate` {#agent_traffic-x-actions-x-alternate}
+
+Alternate is a named HTTP(S) upstream for safe requests.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+
+## `agent_traffic.*.actions.*.burst` {#agent_traffic-x-actions-x-burst}
+
+Burst is the per-client request burst limit.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+| Constraint | 1..1000000 requests when rate is configured |
+| Zero/empty semantics | omit both rate and burst for an alternate-only action |
+| Active when | an agent class uses an additional rate limit |
+
+## `agent_traffic.*.actions.*.class` {#agent_traffic-x-actions-x-class}
+
+Class is the gateway class to which this action applies.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+| Allowed values | `verified_agent`, `suspected_agent`, `bot`, `unknown` |
+| Constraint | exact lowercase enum, at most one action per class |
+| Zero/empty semantics | required for every configured action |
+| Active when | an agent class action is configured |
+
+## `agent_traffic.*.actions.*.rate` {#agent_traffic-x-actions-x-rate}
+
+Rate is the per-client sustained request limit in requests per second.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+| Constraint | 1..1000000 requests per second when burst is configured |
+| Zero/empty semantics | omit both rate and burst for an alternate-only action |
+| Active when | an agent class uses an additional rate limit |
+
+## `agent_traffic.*.decoy` {#agent_traffic-x-decoy}
+
+Decoy enables hidden navigation links on eligible HTML.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+
+## `agent_traffic.*.feeds.*.asns` {#agent_traffic-x-feeds-x-asns}
+
+ASNs filters a CIDR/ASN feed to the specified origin ASNs.
+
+| | |
+| --- | --- |
+| Type | list of `integer` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+
+## `agent_traffic.*.feeds.*.format` {#agent_traffic-x-feeds-x-format}
+
+Format is cidr_asn (default), aws or google.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+| Allowed values | `cidr_asn`, `aws`, `google` |
+| Constraint | exact lowercase enum |
+| Zero/empty semantics | omitted defaults to cidr_asn |
+| Active when | an agent network feed is configured |
+
+## `agent_traffic.*.feeds.*.url` {#agent_traffic-x-feeds-x-url}
+
+URL is the operator-approved HTTPS source of the network snapshot.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+
+## `agent_traffic.*.forward_class` {#agent_traffic-x-forward_class}
+
+ForwardClass sends the gateway-owned classification to the proxy upstream in enforce mode.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+
+## `agent_traffic.*.mode` {#agent_traffic-x-mode}
+
+Mode controls whether class actions are applied or only counted.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+| Allowed values | `observe`, `enforce` |
+| Constraint | exact lowercase enum |
+| Zero/empty semantics | omitted defaults to observe |
+| Active when | an agent traffic policy is configured |
+
+## `agent_traffic.*.networks.*.asn` {#agent_traffic-x-networks-x-asn}
+
+ASN is the optional origin autonomous system number.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+
+## `agent_traffic.*.networks.*.cidr` {#agent_traffic-x-networks-x-cidr}
+
+CIDR is the canonical IPv4 or IPv6 prefix.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+
+## `agent_traffic.*.probe` {#agent_traffic-x-probe}
+
+Probe enables the opt-in browser probe for eligible HTML.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+
+## `agent_traffic.*.signers.*.directory` {#agent_traffic-x-signers-x-directory}
+
+Directory is the exact HTTPS URL asserted in Signature-Agent.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+
+## `agent_traffic.*.signers.*.public_keys` {#agent_traffic-x-signers-x-public_keys}
+
+PublicKeys supplies base64url Ed25519 public keys.
+
+| | |
+| --- | --- |
+| Type | list of `string` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
+
+## `agent_traffic.*.signers.*.refresh` {#agent_traffic-x-signers-x-refresh}
+
+Refresh enables scheduled guarded JWKS retrieval.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
 
 ## `cache.decision_samples` {#cache-decision_samples}
 
@@ -2564,6 +2770,18 @@ AdmissionPolicy opts this location into an early attempt and in-flight policy.
 | Lifecycle | `hot_reload` |
 | Subsystem | `admission` |
 | Why | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+
+## `servers.*.locations.*.agent_traffic` {#servers-x-locations-x-agent_traffic}
+
+AgentTraffic optionally attaches a named browser-agent traffic policy.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `agent_traffic` |
+| Why | the handler tree is rebuilt from the effective config on each successful reload |
 
 ## `servers.*.locations.*.allow_hidden` {#servers-x-locations-x-allow_hidden}
 

@@ -42,7 +42,9 @@ type Config struct {
 	// Routes opt in explicitly; omission leaves the existing request pipeline
 	// unchanged.
 	AdmissionPolicies map[string]AdmissionPolicyConfig `toml:"admission_policies,omitempty"`
-	Observability     ObservabilityConfig              `toml:"observability"`
+	// AgentTraffic declares named policies for signed and suspected browser automation.
+	AgentTraffic  map[string]AgentTrafficPolicy `toml:"agent_traffic,omitempty"`
+	Observability ObservabilityConfig           `toml:"observability"`
 
 	// Egress is the optional outbound-destination allow-list ([egress]). When
 	// enabled it constrains the server's config-driven auxiliary fetches (JWKS,
@@ -74,6 +76,70 @@ type Config struct {
 	secretsResolved bool
 	redaction       StateAlias
 	sourceSHA256    string
+}
+
+// AgentTrafficPolicy applies only to locations that name it. An omitted mode
+// observes signatures, signals and policy decisions without enforcing actions.
+type AgentTrafficPolicy struct {
+	// Mode controls whether class actions are applied or only counted.
+	Mode string `toml:"mode,omitempty"`
+	// Signers declares trusted Web Bot Auth directories and associated keys.
+	Signers []AgentTrafficSigner `toml:"signers,omitempty"`
+	// Networks declares local network prefixes.
+	Networks []AgentTrafficNetwork `toml:"networks,omitempty"`
+	// Feeds declares bounded HTTPS network snapshots.
+	Feeds []AgentTrafficFeed `toml:"feeds,omitempty"`
+	// Probe enables the opt-in browser probe for eligible HTML.
+	Probe bool `toml:"probe,omitempty"`
+	// Decoy enables hidden navigation links on eligible HTML.
+	Decoy bool `toml:"decoy,omitempty"`
+	// ForwardClass sends the gateway-owned classification to the proxy upstream in enforce mode.
+	ForwardClass bool `toml:"forward_class,omitempty"`
+	// Actions declares per-class limits and alternate upstreams.
+	Actions []AgentTrafficAction `toml:"actions,omitempty"`
+}
+
+// AgentTrafficSigner binds an exact Web Bot Auth directory URL to locally
+// provisioned Ed25519 public keys or a periodically refreshed JWKS.
+type AgentTrafficSigner struct {
+	// Directory is the exact HTTPS URL asserted in Signature-Agent.
+	Directory string `toml:"directory"`
+	// PublicKeys supplies base64url Ed25519 public keys.
+	PublicKeys []string `toml:"public_keys,omitempty"`
+	// Refresh enables scheduled guarded JWKS retrieval.
+	Refresh bool `toml:"refresh,omitempty"`
+}
+
+// AgentTrafficNetwork describes an explicitly identified IPv4 or IPv6 range.
+// The network identifier is informational and supplies one weak signal.
+type AgentTrafficNetwork struct {
+	// CIDR is the canonical IPv4 or IPv6 prefix.
+	CIDR string `toml:"cidr"`
+	// ASN is the optional origin autonomous system number.
+	ASN uint32 `toml:"asn,omitempty"`
+}
+
+// AgentTrafficFeed is an HTTPS snapshot of line-oriented CIDR or CIDR/ASN records.
+type AgentTrafficFeed struct {
+	// URL is the operator-approved HTTPS source of the network snapshot.
+	URL string `toml:"url"`
+	// Format is cidr_asn (default), aws or google.
+	Format string `toml:"format,omitempty"`
+	// ASNs filters a CIDR/ASN feed to the specified origin ASNs.
+	ASNs []uint32 `toml:"asns,omitempty"`
+}
+
+// AgentTrafficAction tightens the existing rate policy and optionally selects
+// a named HTTP(S) upstream for safe requests.
+type AgentTrafficAction struct {
+	// Class is the gateway class to which this action applies.
+	Class string `toml:"class"`
+	// Rate is the per-client sustained request limit in requests per second.
+	Rate int `toml:"rate,omitempty"`
+	// Burst is the per-client request burst limit.
+	Burst int `toml:"burst,omitempty"`
+	// Alternate is a named HTTP(S) upstream for safe requests.
+	Alternate string `toml:"alternate,omitempty"`
 }
 
 // StreamServer is one L4 (TCP or UDP) reverse-proxy listener ([[stream]]). It
@@ -590,7 +656,9 @@ type CORSConfig struct {
 // LocationConfig describes how to handle requests matching Match. Exactly one
 // action (root/proxy_pass/fastcgi_pass/redirect/return) should be set.
 type LocationConfig struct {
-	Match MatchConfig `toml:"match"`
+	// AgentTraffic optionally attaches a named browser-agent traffic policy.
+	AgentTraffic string      `toml:"agent_traffic,omitempty"`
+	Match        MatchConfig `toml:"match"`
 
 	// RouteID is an optional, durable identifier for this location (ADR 0019
 	// §4). It survives edits to Match, the action, and reordering, and is

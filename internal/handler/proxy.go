@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jul/internal/agenttraffic"
 	"jul/internal/backendtls"
 	"jul/internal/cache"
 	"jul/internal/clientaddr"
@@ -128,6 +129,12 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 			vars := proxyVarContext{in: pr.In}
 			setCanonicalXForwardedWithVars(pr, &vars)
 			applyCompiledProxyHeaders(pr, compiledHeaders, &vars)
+			if loc.AgentTraffic != "" {
+				pr.Out.Header.Del(config.AgentClassHeader)
+				if class := agenttraffic.ProxyClass(pr.In.Context()); class != "" {
+					pr.Out.Header.Set(config.AgentClassHeader, class)
+				}
+			}
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			// The transport may have retained a backend response (for example

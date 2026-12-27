@@ -446,6 +446,25 @@ export const StatsSnapshotSchema = z.object({
   methods: z.record(z.string(), z.number()).optional(),
   rateLimited: z.record(z.string(), z.number()).optional(),
   quotaDecisions: z.record(z.string(), z.record(z.string(), z.number())).optional(),
+  agentTraffic: z.array(z.object({
+    network: z.string(),
+    class: z.string(),
+    verification: z.string(),
+    action: z.string(),
+    count: z.number().nonnegative(),
+  })).optional(),
+  agentTrafficHealth: z.array(z.object({
+    policy: z.string(),
+    kind: z.string(),
+    ordinal: z.number(),
+    state: z.string(),
+    lastSuccess: z.string().optional(),
+  })).optional(),
+  agentTrafficSources: z.array(z.object({
+    source: z.string(),
+    state: z.string(),
+    count: z.number().nonnegative(),
+  })).optional(),
   quotaCapacity: z
     .record(
       z.string(),
@@ -1552,6 +1571,13 @@ export const TrafficControlsSchema = z.object({
     .optional(),
   quota_policies: z.array(QuotaPolicyProjectionSchema).optional(),
   admission_policies: z.array(AdmissionPolicyProjectionSchema).optional(),
+  agent_traffic: z.array(z.object({
+    name: z.string(),
+    mode: z.string(),
+    routes: z.number(),
+    signers: z.number(),
+    feeds: z.number(),
+  })).optional(),
   cache: CacheProjectionSchema.optional(),
   servers: z.array(ServerLimitsProjectionSchema).default([]),
   tracing: TracingProjectionSchema.optional(),

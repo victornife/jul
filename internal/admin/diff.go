@@ -204,6 +204,7 @@ func diffConfigs(before, after *config.Config, cutoverModes ...string) ConfigDif
 	diffDownloadPacing(before, after, &d)
 	diffUploadPacing(before, after, &d)
 	diffQuotaPolicies(before, after, &d)
+	diffAgentTraffic(before, after, &d)
 	diffGlobalWAF(before, after, &d)
 	diffGlobalTracing(before, after, &d)
 	diffGlobalPlugins(before, after, &d)

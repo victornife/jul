@@ -442,6 +442,141 @@
       },
       "type": "object"
     },
+    "agent_traffic": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "alternate": {
+                  "description": "Alternate is a named HTTP(S) upstream for safe requests",
+                  "type": "string"
+                },
+                "burst": {
+                  "description": "Burst is the per-client request burst limit",
+                  "type": "integer",
+                  "x-jul-constraint": "1..1000000 requests when rate is configured"
+                },
+                "class": {
+                  "description": "Class is the gateway class to which this action applies",
+                  "enum": [
+                    "verified_agent",
+                    "suspected_agent",
+                    "bot",
+                    "unknown"
+                  ],
+                  "type": "string",
+                  "x-jul-constraint": "exact lowercase enum, at most one action per class"
+                },
+                "rate": {
+                  "description": "Rate is the per-client sustained request limit in requests per second",
+                  "type": "integer",
+                  "x-jul-constraint": "1..1000000 requests per second when burst is configured"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "decoy": {
+            "description": "Decoy enables hidden navigation links on eligible HTML",
+            "type": "boolean"
+          },
+          "feeds": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "asns": {
+                  "description": "ASNs filters a CIDR/ASN feed to the specified origin ASNs",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "format": {
+                  "description": "Format is cidr_asn (default), aws or google",
+                  "enum": [
+                    "cidr_asn",
+                    "aws",
+                    "google"
+                  ],
+                  "type": "string",
+                  "x-jul-constraint": "exact lowercase enum"
+                },
+                "url": {
+                  "description": "URL is the operator-approved HTTPS source of the network snapshot",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "forward_class": {
+            "description": "ForwardClass sends the gateway-owned classification to the proxy upstream in enforce mode",
+            "type": "boolean"
+          },
+          "mode": {
+            "description": "Mode controls whether class actions are applied or only counted",
+            "enum": [
+              "observe",
+              "enforce"
+            ],
+            "type": "string",
+            "x-jul-constraint": "exact lowercase enum"
+          },
+          "networks": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "asn": {
+                  "description": "ASN is the optional origin autonomous system number",
+                  "type": "integer"
+                },
+                "cidr": {
+                  "description": "CIDR is the canonical IPv4 or IPv6 prefix",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "probe": {
+            "description": "Probe enables the opt-in browser probe for eligible HTML",
+            "type": "boolean"
+          },
+          "signers": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "directory": {
+                  "description": "Directory is the exact HTTPS URL asserted in Signature-Agent",
+                  "type": "string"
+                },
+                "public_keys": {
+                  "description": "PublicKeys supplies base64url Ed25519 public keys",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "refresh": {
+                  "description": "Refresh enables scheduled guarded JWKS retrieval",
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "type": "object"
+    },
     "cache": {
       "additionalProperties": false,
       "properties": {
@@ -1479,6 +1614,10 @@
               "properties": {
                 "admission_policy": {
                   "description": "AdmissionPolicy opts this location into an early attempt and in-flight policy",
+                  "type": "string"
+                },
+                "agent_traffic": {
+                  "description": "AgentTraffic optionally attaches a named browser-agent traffic policy",
                   "type": "string"
                 },
                 "allow_hidden": {
