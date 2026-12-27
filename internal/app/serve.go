@@ -375,15 +375,16 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	}
 	defer downloadSubpools.Close()
 	pacingSnapshot := func() observability.DownloadPacingMetricsSnapshot {
-		snapshot := downloadSubpools.Snapshot()
+		runtime := downloadSubpools.RuntimeSnapshot()
+		snapshot := runtime.Parent
 		return observability.DownloadPacingMetricsSnapshot{
-			Enabled: downloadSubpools.Enabled(), RateBytesPerSecond: snapshot.Policy.Rate, BurstBytes: snapshot.Policy.Burst,
-			LendUnusedCapacity: downloadSubpools.Enabled() && downloadSubpools.LendingEnabled(),
+			Enabled: runtime.Enabled, RateBytesPerSecond: snapshot.Policy.Rate, BurstBytes: snapshot.Policy.Burst,
+			LendUnusedCapacity: runtime.LendUnused,
 			Waiters:            snapshot.Waiters, Outstanding: snapshot.Outstanding,
 			ReservedBytes: snapshot.ReservedBytes, ChargedBytes: snapshot.ChargedBytes,
 			Waits: snapshot.Waits, QueueRejected: snapshot.QueueRejected,
 			AvailableBytes: snapshot.AvailableBytes, PostAdmissionRefusals: metrics.DownloadPostAdmissionRefusalCount(),
-			Subpools: downloadSubpools.LiveSubpoolSnapshots(),
+			Subpools: runtime.Subpools,
 		}
 	}
 	metrics.SetDownloadPacingSource(pacingSnapshot)
@@ -559,6 +560,16 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	deps := BuildAdminDeps(productName, version, src, subsystems)
 	deps.DownloadPacingSnapshot = pacingSnapshot
 	deps.UploadPacingSnapshot = uploadSnapshot
+	deps.PacingRetiringPools = func(direction string) []string {
+		switch direction {
+		case "download":
+			return downloadSubpools.RetiringNames()
+		case "upload":
+			return uploadSubpools.RetiringNames()
+		default:
+			return nil
+		}
+	}
 	deps.InspectionPluginGuestCapacity = inspectionPluginGuestCapacitySource(pluginMgr)
 	// Defer the candidate-injecting reload until after the server is created.
 	// For now wire the no-candidate fallback used by the admin /reload button.

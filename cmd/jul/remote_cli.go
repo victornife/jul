@@ -992,6 +992,13 @@ func renderRawSuccess(common remoteCommon, command string, r adminclient.RawResp
 			if summary, ok := diff["summary"].(string); ok && summary != "" {
 				fmt.Fprintf(stdout, "diff: %s\n", summary)
 			}
+			if warnings, ok := diff["warnings"].([]any); ok {
+				for _, warning := range warnings {
+					if message, ok := warning.(string); ok && message != "" {
+						fmt.Fprintf(stdout, "warning: %s\n", message)
+					}
+				}
+			}
 			if affected, ok := diff["affected"].([]any); ok && len(affected) > 0 {
 				const visibleAffectedLimit = 20
 				visible := affected

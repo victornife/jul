@@ -10,21 +10,29 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"os"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
 	"jul/internal/config"
 	"jul/internal/downloadbudget"
 	"jul/internal/reqdeadline"
+	"jul/internal/waf"
 )
 
 type uploadFrontend struct {
@@ -33,8 +41,229 @@ type uploadFrontend struct {
 	close  func()
 }
 
+func TestNamedUploadCORSPreflightOverHTTP23(t *testing.T) {
+	f, cleanup := minimalFactory(t)
+	t.Cleanup(cleanup)
+	f.UploadSubpools = pacingTestSubpoolManager(t)
+	f.UploadBudget = enabledPacingManager(t, 1_000_000, downloadbudget.MaxChunk)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("preflight reached the origin")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer origin.Close()
+	cfg := config.ProxyTarget(origin.URL, ":0")
+	cfg.UploadPacing = &config.UploadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 1_000_000, BurstBytes: downloadbudget.MaxChunk,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"bulk": {RateBytesPerSecond: 500_000, BurstBytes: downloadbudget.MaxChunk},
+		},
+	}
+	if waf.Compiled {
+		cfg.WAF = config.WAFConfig{
+			Enabled: true, Mode: "block", BlockStatus: http.StatusForbidden, RequestBodyLimit: 128 << 10,
+			InlineRules: `SecRequestBodyAccess On
+SecRule REQUEST_HEADERS:X-Fixture "@streq denied" "id:111423,phase:1,deny,status:403,log"`,
+		}
+	}
+	loc := &cfg.Servers[0].Locations[0]
+	loc.UploadPacingSubpool = "bulk"
+	loc.UploadPacingMethods = []string{http.MethodPut}
+	loc.CORS = &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"*"}, AllowedMethods: []string{http.MethodPut}}
+	handlers, _, err := f.Build(t.Context(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, protocol := range []int{2, 3} {
+		t.Run(fmt.Sprint(protocol), func(t *testing.T) {
+			frontend := startUploadFrontend(t, protocol, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if protocol == 3 && r.ContentLength == 0 {
+					t.Error("fixture did not exercise absent or nonzero Content-Length")
+				}
+				if length := r.Header.Get("X-Fixture-Length"); length != "" {
+					// Model the fields the HTTP/2 decoder supplies for
+					// either an explicit zero or an unparseable value.
+					r.Header.Set("Content-Length", length)
+					r.ContentLength = 0
+				}
+				r.Body = preflightNoPayloadReader{r.Body, t, protocol == 2}
+				handlers[":0"].ServeHTTP(w, r)
+			}))
+			defer frontend.close()
+			frontend.client.Timeout = 2 * time.Second
+			type testCase struct {
+				data           io.Reader
+				length, header string
+				want           int
+				stalled        bool
+			}
+			cases := []testCase{
+				{data: nil, want: http.StatusNoContent},
+				{data: strings.NewReader("declared body"), want: http.StatusMethodNotAllowed},
+				{data: io.NopCloser(strings.NewReader("undeclared body")), want: http.StatusMethodNotAllowed},
+				{stalled: true, want: http.StatusMethodNotAllowed},
+			}
+			if protocol == 2 {
+				cases = append(cases,
+					testCase{stalled: true, length: "0", want: http.StatusNoContent},
+					testCase{stalled: true, length: "invalid", want: http.StatusMethodNotAllowed},
+				)
+				if waf.Compiled {
+					cases = append(cases, testCase{stalled: true, length: "0", header: "denied", want: http.StatusForbidden})
+				}
+			}
+			for _, tc := range cases {
+				data := tc.data
+				if tc.stalled {
+					reader, writer := io.Pipe()
+					defer writer.Close()
+					data = reader
+				}
+				var continued atomic.Bool
+				ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{Got100Continue: func() { continued.Store(true) }})
+				req, err := http.NewRequestWithContext(ctx, http.MethodOptions, frontend.base, data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Origin", "https://example.test")
+				req.Header.Set("Access-Control-Request-Method", http.MethodPut)
+				if tc.length != "" {
+					req.Header.Set("X-Fixture-Length", tc.length)
+				}
+				if tc.header != "" {
+					req.Header.Set("X-Fixture", tc.header)
+				}
+				if protocol == 2 && tc.stalled {
+					req.Header.Set("Expect", "100-continue")
+				}
+				res, err := frontend.client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = res.Body.Close()
+				want := tc.want
+				if res.ProtoMajor != protocol || res.StatusCode != want || continued.Load() {
+					t.Fatalf("protocol=%s status=%d continue=%t, want HTTP/%d status %d without 100 Continue",
+						res.Proto, res.StatusCode, continued.Load(), protocol, want)
+				}
+			}
+		})
+	}
+}
+
+type preflightNoPayloadReader struct {
+	io.ReadCloser
+	t       *testing.T
+	noReads bool
+}
+
+func (r preflightNoPayloadReader) Read(p []byte) (int, error) {
+	if len(p) != 0 || r.noReads {
+		r.t.Error("named preflight attempted to read the transport body")
+	}
+	return r.ReadCloser.Read(p)
+}
+
+func TestReturningDownloadOwnerWithFullReferenceTableHTTP23(t *testing.T) {
+	f, cleanup := minimalFactory(t)
+	t.Cleanup(cleanup)
+	f.DownloadSubpools = pacingTestSubpoolManager(t)
+	parent := downloadbudget.Policy{Rate: 1_000_000, Burst: downloadbudget.MaxChunk}
+	children := []downloadbudget.SubpoolPolicy{
+		{Name: "bulk", Policy: parent, ReservedRateBytesPerSecond: parent.Rate},
+		{Name: "other", Policy: parent},
+	}
+	if err := f.DownloadSubpools.ConfigureWithLending(parent, children, true); err != nil {
+		t.Fatal(err)
+	}
+	f.DownloadBudget = enabledPacingManager(t, parent.Rate, parent.Burst)
+	const payload = "returning reserved owner"
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, payload)
+	}))
+	t.Cleanup(origin.Close)
+	cfg := config.ProxyTarget(origin.URL, ":0")
+	cfg.DownloadPacing = &config.DownloadPacingConfig{
+		Enabled: true, RateBytesPerSecond: parent.Rate, BurstBytes: parent.Burst, LendUnusedCapacity: true,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"bulk":  {RateBytesPerSecond: parent.Rate, BurstBytes: parent.Burst, ReservedRateBytesPerSecond: parent.Rate},
+			"other": {RateBytesPerSecond: parent.Rate, BurstBytes: parent.Burst},
+		},
+	}
+	cfg.Servers[0].Locations[0].DownloadPacingSubpool = "bulk"
+	cfg.Servers[0].Locations[0].Auth = pacingTestBasicAuth(t)
+	handlers, _, err := f.Build(context.Background(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := f.DownloadSubpools.Select("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range downloadbudget.MaxSubpoolReferences {
+		lease, err := other.ProtectMinimumBurst(downloadbudget.MaxChunk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lease.Release()
+	}
+	for _, protocol := range []int{2, 3} {
+		t.Run(fmt.Sprint(protocol), func(t *testing.T) {
+			frontend := startUploadFrontend(t, protocol, handlers[":0"])
+			defer frontend.close()
+			frontend.client.Timeout = 2 * time.Second
+			for _, tc := range []struct {
+				authorized bool
+				holdFirst  bool
+				status     int
+			}{
+				{false, false, http.StatusUnauthorized},
+				{true, false, http.StatusOK},
+				{false, true, http.StatusUnauthorized},
+				{true, true, http.StatusTooManyRequests},
+			} {
+				var release func()
+				if tc.holdFirst {
+					_, release, err = f.DownloadSubpools.SelectResponse("bulk")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer release()
+				}
+				req, err := http.NewRequest(http.MethodGet, frontend.base, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.authorized {
+					req.SetBasicAuth("alice", "pw")
+				}
+				resp, err := frontend.client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if err != nil || resp.ProtoMajor != protocol || resp.StatusCode != tc.status || (tc.status == http.StatusOK && string(body) != payload) {
+					t.Fatalf("case=%+v status=%d protocol=%s body=%q err=%v", tc, resp.StatusCode, resp.Proto, body, err)
+				}
+				if tc.status == http.StatusTooManyRequests && resp.Header.Get("Retry-After") != "1" {
+					t.Fatal("named selection saturation did not give retry guidance")
+				}
+				if release != nil {
+					release()
+				}
+			}
+		})
+	}
+}
+
 func startUploadFrontend(t *testing.T, protocol int, h http.Handler) uploadFrontend {
 	t.Helper()
+	return startQualificationFrontend(t, protocol, h, false)
+}
+
+func startQualificationFrontend(t *testing.T, protocol int, h http.Handler, receiveHeadroom bool) uploadFrontend {
+	t.Helper()
+	const streamWindow = 1 << 20
 	switch protocol {
 	case 1, 2:
 		s := httptest.NewUnstartedServer(h)
@@ -48,6 +277,9 @@ func startUploadFrontend(t *testing.T, protocol int, h http.Handler) uploadFront
 			}}
 		}
 		s.EnableHTTP2 = true
+		if receiveHeadroom {
+			s.Config.HTTP2 = &http.HTTP2Config{MaxReceiveBufferPerConnection: 3 * streamWindow, MaxReceiveBufferPerStream: streamWindow}
+		}
 		s.StartTLS()
 		client := s.Client()
 		client.Timeout = 30 * time.Second
@@ -63,6 +295,14 @@ func startUploadFrontend(t *testing.T, protocol int, h http.Handler) uploadFront
 			t.Fatal(err)
 		}
 		server := &http3.Server{TLSConfig: certs.TLS, Handler: h}
+		if receiveHeadroom {
+			server.QUICConfig = &quic.Config{
+				InitialStreamReceiveWindow:     streamWindow,
+				MaxStreamReceiveWindow:         streamWindow,
+				InitialConnectionReceiveWindow: 4 * streamWindow,
+				MaxConnectionReceiveWindow:     4 * streamWindow,
+			}
+		}
 		done := make(chan struct{})
 		go func() { defer close(done); _ = server.Serve(packet) }()
 		transport := &http3.Transport{
@@ -138,6 +378,185 @@ func TestPacingSubpoolNoisyNeighborWithHeadroomHTTP123(t *testing.T) {
 	t.Run("lending", func(t *testing.T) { testPacingSubpoolNeighbors(t, parent, 1<<14, true) })
 }
 
+func TestPacingSubpoolSustainedReclaimHTTP123(t *testing.T) {
+	testPacingSubpoolSustainedReclaim(t, downloadbudget.Policy{Rate: 4_000_000, Burst: downloadbudget.MaxChunk}, 1<<18, 1)
+}
+
+func TestPacingSubpoolReferenceRateReclaimHTTP123(t *testing.T) {
+	if os.Getenv("JUL_TEST_PACING_REFERENCE_RATE") != "1" {
+		t.Skip("requires a dedicated host with headroom for a 100 MB/s parent; set JUL_TEST_PACING_REFERENCE_RATE=1")
+	}
+	testPacingSubpoolSustainedReclaim(t, downloadbudget.Policy{Rate: 100_000_000, Burst: 1 << 20}, 5<<18, 8)
+}
+
+func testPacingSubpoolSustainedReclaim(t *testing.T, parent downloadbudget.Policy, repeats, competitors int) {
+	t.Helper()
+	payload := bytes.Repeat([]byte("qualified-pacing-payload"), repeats)
+	digest := sha256.Sum256(payload)
+	bulk := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			hash := sha256.New()
+			n, err := io.Copy(hash, r.Body)
+			if err != nil || n != int64(len(payload)) {
+				http.Error(w, "upload did not complete", http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("X-Body-SHA256", hex.EncodeToString(hash.Sum(nil)))
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+		_, _ = w.Write(payload)
+	})
+	origins := make(map[string]string, 4)
+	for _, name := range []string{"exports", "media", "direct", "interactive"} {
+		handler := bulk
+		if name == "interactive" {
+			handler = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+		}
+		origin := httptest.NewServer(handler)
+		t.Cleanup(origin.Close)
+		origins[name] = origin.Listener.Addr().String()
+	}
+	for _, protocol := range []int{1, 2, 3} {
+		for _, upload := range []bool{false, true} {
+			t.Run(fmt.Sprintf("HTTP/%d/upload=%t", protocol, upload), func(t *testing.T) {
+				t.Run("serving-with-returning-borrower", func(t *testing.T) {
+					baseline := reclaimMeasurements{competitors: competitors}
+					lending := reclaimMeasurements{competitors: competitors}
+					testBlockedPacingBorrower(t, protocol, upload, true, false, parent, origins, payload, digest, &baseline)
+					testBlockedPacingBorrower(t, protocol, upload, true, true, parent, origins, payload, digest, &lending)
+					if lending.firstGrant > baseline.firstGrant+100*time.Millisecond ||
+						(baseline.rateRecovery != 0 && lending.rateRecovery > baseline.rateRecovery+500*time.Millisecond) {
+						t.Fatalf("lending materially lagged hard-cap baseline: lending=%+v baseline=%+v", lending, baseline)
+					}
+				})
+				t.Run("serving-with-blocked-borrower", func(t *testing.T) {
+					baseline := reclaimMeasurements{keepBlocked: true, competitors: competitors}
+					lending := reclaimMeasurements{keepBlocked: true, competitors: competitors}
+					testBlockedPacingBorrower(t, protocol, upload, true, false, parent, origins, payload, digest, &baseline)
+					testBlockedPacingBorrower(t, protocol, upload, true, true, parent, origins, payload, digest, &lending)
+					if lending.firstGrant > baseline.firstGrant+100*time.Millisecond ||
+						(baseline.rateRecovery != 0 && lending.rateRecovery > baseline.rateRecovery+500*time.Millisecond) {
+						t.Fatalf("serving path lagged the blocked hard-cap baseline: lending=%+v baseline=%+v", lending, baseline)
+					}
+					t.Logf("while Exports remained blocked: first grant hard cap=%s lending=%s; settled-rate recovery hard cap=%s lending=%s",
+						baseline.firstGrant, lending.firstGrant, baseline.rateRecovery, lending.rateRecovery)
+				})
+			})
+		}
+	}
+}
+
+type reclaimMeasurements struct {
+	firstGrant, rateRecovery          time.Duration
+	globalPause, confirmed            time.Duration
+	exportsBound, exportsConfirmation time.Duration
+	keepBlocked                       bool
+	competitors                       int
+}
+
+type grantTiming struct {
+	start, issue time.Time
+	bytes        int64
+}
+
+func reclaimGrantWindows(events []grantTiming, start, overlapEnd time.Time, rate, locality int64, interval time.Duration) (fullWindows []int64, lastBoundary, lastExcess time.Time) {
+	lastBoundary = start
+	i := 0
+	for i < len(events) && events[i].issue.Before(start) {
+		i++
+	}
+	for begin := start; begin.Before(overlapEnd); begin = begin.Add(interval) {
+		end := begin.Add(interval)
+		full := !end.After(overlapEnd)
+		if !full {
+			end = overlapEnd
+		}
+		limit := int64(end.Sub(begin))*rate/int64(time.Second) + locality
+		var total int64
+		for i < len(events) && events[i].issue.Before(end) {
+			total += events[i].bytes
+			if total > limit {
+				lastExcess = events[i].issue
+				lastBoundary = end
+			}
+			i++
+		}
+		if full {
+			fullWindows = append(fullWindows, total)
+		}
+	}
+	return fullWindows, lastBoundary, lastExcess
+}
+
+func reclaimShareRecovery(windows []int64, start, lastExcessBoundary time.Time, interval time.Duration, minimum, maximum int64) (confirmed, underService time.Time) {
+	matching := 0
+	for i, granted := range windows {
+		begin := start.Add(time.Duration(i) * interval)
+		if begin.Before(lastExcessBoundary) {
+			continue
+		}
+		if granted < minimum || granted > maximum {
+			if !confirmed.IsZero() {
+				return confirmed, begin
+			}
+			matching = 0
+			continue
+		}
+		matching++
+		if matching == 2 {
+			confirmed = begin.Add(interval)
+		}
+	}
+	return confirmed, time.Time{}
+}
+
+func TestReclaimShareRecoveryDetectsLaterUnderService(t *testing.T) {
+	start := time.Unix(0, 0)
+	interval := 500 * time.Millisecond
+	confirmed, under := reclaimShareRecovery([]int64{20, 20, 1, 20, 20}, start, start, interval, 19, 21)
+	if !confirmed.Equal(start.Add(time.Second)) || !under.Equal(confirmed) {
+		t.Fatalf("recovery=%v under-service=%v", confirmed, under)
+	}
+}
+
+type tracedReclaimBudget struct {
+	downloadbudget.PacingBudget
+	record func(time.Time, time.Time, int64)
+}
+
+func (b tracedReclaimBudget) PacingReserveTransfer() (downloadbudget.PacingTransferSlot, error) {
+	slot, err := b.PacingBudget.PacingReserveTransfer()
+	if err != nil {
+		return nil, err
+	}
+	return tracedReclaimSlot{slot, b.record}, nil
+}
+
+type tracedReclaimSlot struct {
+	downloadbudget.PacingTransferSlot
+	record func(time.Time, time.Time, int64)
+}
+
+func (s tracedReclaimSlot) Acquire(ctx context.Context, want int64) (downloadbudget.PacingGrant, error) {
+	start := time.Now()
+	grant, err := s.PacingTransferSlot.Acquire(ctx, want)
+	if err == nil {
+		s.record(start, time.Now(), grant.Size())
+	}
+	return grant, err
+}
+
+func (s tracedReclaimSlot) AcquireAtLeast(ctx context.Context, want, minimum int64) (downloadbudget.PacingGrant, error) {
+	start := time.Now()
+	grant, err := s.PacingTransferSlot.AcquireAtLeast(ctx, want, minimum)
+	if err == nil {
+		s.record(start, time.Now(), grant.Size())
+	}
+	return grant, err
+}
+
 func testPacingSubpoolNeighbors(t *testing.T, parent downloadbudget.Policy, repeats int, lend bool) {
 	t.Helper()
 	payload := bytes.Repeat([]byte("qualified-pacing-payload"), repeats)
@@ -178,8 +597,23 @@ func testPacingSubpoolNeighbors(t *testing.T, parent downloadbudget.Policy, repe
 	}
 }
 
-func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend bool, parent downloadbudget.Policy, origins map[string]string, payload []byte, digest [sha256.Size]byte) {
+func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend bool, parent downloadbudget.Policy, origins map[string]string, payload []byte, digest [sha256.Size]byte, observations ...*reclaimMeasurements) {
 	t.Helper()
+	var measurement *reclaimMeasurements
+	if len(observations) != 0 {
+		measurement = observations[0]
+	}
+	keepBlocked := measurement != nil && measurement.keepBlocked
+	competitors := 1
+	if measurement != nil {
+		competitors = max(1, measurement.competitors)
+	}
+	exportTransfers := 1
+	if !keepBlocked {
+		exportTransfers = competitors
+	}
+	traceGrants := measurement != nil
+	grantEvents := map[string]chan grantTiming{}
 	names := []string{"exports", "media"}
 	children := map[string]config.PacingSubpoolConfig{}
 	policies := make([]downloadbudget.SubpoolPolicy, 0, len(names))
@@ -204,11 +638,35 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 	}
 	f, cleanup := minimalFactory(t)
 	t.Cleanup(cleanup)
+	if measurement != nil {
+		for _, path := range []string{"/exports", "/media", "/direct"} {
+			grantEvents[path] = make(chan grantTiming, max(8192, competitors*len(payload)/4096))
+		}
+		f.wrapPacingBudget = func(r *http.Request, budget downloadbudget.PacingBudget) downloadbudget.PacingBudget {
+			events := grantEvents[r.URL.Path]
+			if events == nil {
+				return budget
+			}
+			return tracedReclaimBudget{budget, func(start, issue time.Time, bytes int64) {
+				select {
+				case events <- grantTiming{start, issue, bytes}:
+				default:
+					t.Error("grant trace capacity exceeded")
+				}
+			}}
+		}
+	}
 	c := config.ProxyTarget("http://direct", ":0")
 	for _, name := range []string{"exports", "media", "direct", "interactive"} {
+		active := 1
+		if name == "media" || name == "direct" {
+			active = competitors
+		} else if name == "exports" {
+			active = exportTransfers
+		}
 		c.Upstreams = append(c.Upstreams, config.UpstreamConfig{
 			Name: name, Servers: []config.UpstreamServer{{Address: origins[name], Weight: 1}},
-			Resilience: &config.ResilienceConfig{MaxActiveRequests: 1},
+			Resilience: &config.ResilienceConfig{MaxActiveRequests: active},
 		})
 	}
 	method := http.MethodGet
@@ -232,7 +690,7 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 		loc := config.LocationConfig{Match: config.MatchConfig{Type: "exact", Path: "/" + name}, ProxyPass: "http://" + name}
 		if upload {
 			loc.UploadPacingMethods = []string{method}
-			loc.ClientMaxBodySize = 8 << 20
+			loc.ClientMaxBodySize = config.Size(len(payload))
 			if name != "direct" {
 				loc.UploadPacingSubpool = name
 			}
@@ -254,24 +712,53 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 	settled := map[string]chan struct{}{
 		"/media": make(chan struct{}), "/exports": make(chan struct{}), "/direct": make(chan struct{}),
 	}
-	frontend := startUploadFrontend(t, protocol, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	remaining := map[string]*atomic.Int32{"/media": {}, "/exports": {}, "/direct": {}}
+	remaining["/media"].Store(int32(competitors))
+	remaining["/direct"].Store(int32(competitors))
+	remaining["/exports"].Store(int32(exportTransfers))
+	halfFinished := map[string]*atomic.Pointer[time.Time]{"/media": {}, "/direct": {}, "/exports": {}}
+	directFirst := make(chan struct{})
+	reportMedia := sync.OnceFunc(func() { mediaFirst <- time.Now() })
+	var directStarted atomic.Int32
+	reportDirect := func() {
+		if directStarted.Add(1) == int32(competitors) {
+			close(directFirst)
+		}
+	}
+	frontend := startQualificationFrontend(t, protocol, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if done := settled[r.URL.Path]; done != nil {
-			defer close(done)
+			count := remaining[r.URL.Path]
+			defer func() {
+				left := count.Add(-1)
+				if completion := halfFinished[r.URL.Path]; competitors > 1 && completion != nil && left == int32(competitors/2-1) {
+					now := time.Now()
+					completion.Store(&now)
+				}
+				if left == 0 {
+					close(done)
+				}
+			}()
 		}
 		var before func()
 		switch r.URL.Path {
 		case "/exports":
-			before = func() {
-				entered <- time.Now()
-				if !upload {
-					select {
-					case <-release:
-					case <-r.Context().Done():
+			if r.Header.Get("X-Jul-Qualification-Hold") == "1" {
+				before = func() {
+					entered <- time.Now()
+					if !upload {
+						select {
+						case <-release:
+						case <-r.Context().Done():
+						}
 					}
 				}
 			}
 		case "/media":
-			before = func() { mediaFirst <- time.Now() }
+			before = reportMedia
+		case "/direct":
+			if measurement != nil {
+				before = reportDirect
+			}
 		}
 		if before != nil {
 			if upload {
@@ -287,18 +774,57 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 		owner := reqdeadline.NewForRequest(w, r)
 		defer owner.End()
 		handlers[":0"].ServeHTTP(w, r.WithContext(reqdeadline.With(ctx, owner)))
-	}))
+	}), measurement != nil && upload)
 	defer frontend.close()
 	defer unblock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	timeout := 5 * time.Second
+	if measurement != nil {
+		timeout = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	do := func(method, path string, body io.Reader) error {
+	independentClient := func() *http.Client {
+		var transport http.RoundTripper
+		switch bulk := frontend.client.Transport.(type) {
+		case *http.Transport:
+			transport = bulk.Clone()
+		case *http3.Transport:
+			quicTransport := &http3.Transport{TLSClientConfig: bulk.TLSClientConfig.Clone(), DisableCompression: true}
+			t.Cleanup(func() { _ = quicTransport.Close() })
+			transport = quicTransport
+		default:
+			t.Fatalf("unexpected qualification transport %T", bulk)
+		}
+		client := &http.Client{Transport: transport, Timeout: frontend.client.Timeout}
+		t.Cleanup(client.CloseIdleConnections)
+		return client
+	}
+	probeClient := frontend.client
+	if measurement != nil {
+		// Measure application isolation separately from connection flow control.
+		probeClient = independentClient()
+	}
+	directClients, mediaClients := []*http.Client{frontend.client}, []*http.Client{frontend.client}
+	var companionExports []*http.Client
+	if competitors > 1 {
+		directClients, mediaClients = make([]*http.Client, competitors), make([]*http.Client, competitors)
+		for i := range directClients {
+			directClients[i], mediaClients[i] = independentClient(), independentClient()
+		}
+	}
+	for range exportTransfers - 1 {
+		companionExports = append(companionExports, independentClient())
+	}
+	do := func(client *http.Client, method, path string, body io.Reader) error {
 		request, err := http.NewRequestWithContext(ctx, method, frontend.base+path, body)
 		if err != nil {
 			return err
 		}
-		response, err := frontend.client.Do(request)
+		if path == "/exports" && client == frontend.client {
+			request.Header.Set("X-Jul-Qualification-Hold", "1")
+		}
+		response, err := client.Do(request)
 		if err != nil {
 			return err
 		}
@@ -326,12 +852,23 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 		return nil
 	}
 	// POST on this route is unpaced in both directions.
-	probe := func() error { return do(http.MethodPost, "/interactive", nil) }
+	probe := func() error { return do(probeClient, http.MethodPost, "/interactive", nil) }
 	probeStart := time.Now()
 	if err := probe(); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("API-only probe: %s (includes the initial handshake)", time.Since(probeStart))
+	if competitors > 1 {
+		// Measure returning demand on established connections. Handshakes
+		// must not serialize the start of Media's competing streams.
+		for _, clients := range [][]*http.Client{directClients, mediaClients, companionExports} {
+			for _, client := range clients {
+				if err := do(client, http.MethodPost, "/interactive", nil); err != nil {
+					t.Fatalf("warm competing transport: %v", err)
+				}
+			}
+		}
+	}
 	var exports chan error
 	if blocked {
 		var body io.Reader
@@ -350,7 +887,7 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 			}()
 		}
 		exports = make(chan error, 1)
-		go func() { exports <- do(method, "/exports", body) }()
+		go func() { exports <- do(frontend.client, method, "/exports", body) }()
 		select {
 		case <-entered:
 		case err := <-exports:
@@ -362,41 +899,187 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 			t.Fatalf("Exports did not hold an unsettled parent grant at the barrier: %+v", accounting)
 		}
 	}
-	started := time.Now()
-	var mediaBody io.Reader
-	if upload {
-		mediaBody = bytes.NewReader(payload)
+	var direct <-chan error
+	startBulk := func(path string, clients []*http.Client) <-chan error {
+		result := make(chan error, 1)
+		go func() {
+			errs := make(chan error, len(clients))
+			for _, client := range clients {
+				go func() {
+					var body io.Reader
+					if upload {
+						body = bytes.NewReader(payload)
+					}
+					errs <- do(client, method, path, body)
+				}()
+			}
+			var err error
+			for range clients {
+				err = errors.Join(err, <-errs)
+			}
+			result <- err
+		}()
+		return result
 	}
-	media := make(chan error, 1)
-	go func() { media <- do(method, "/media", mediaBody) }()
+	if blocked && len(companionExports) > 0 {
+		companions := startBulk("/exports", companionExports)
+		primary := exports
+		exports = make(chan error, 1)
+		joined := exports
+		go func() { joined <- errors.Join(<-primary, <-companions) }()
+		pool, err := pools.Select("exports")
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := pool.Snapshot().ChargedBytes
+		start := time.Now()
+		time.Sleep(500 * time.Millisecond)
+		elapsed := time.Since(start)
+		charged := pool.Snapshot().ChargedBytes - before
+		limit := float64(pool.Snapshot().Policy.Burst) + float64(parent.Rate*4/10)*elapsed.Seconds()
+		t.Logf("Exports with Media idle: lending=%t settled=%d B in %v, no-borrow envelope %.0f B", lend, charged, elapsed, limit)
+		if (float64(charged) > limit) != lend {
+			t.Fatalf("Exports idle borrowing did not match lending=%t: settled=%d B, no-borrow envelope %.0f B", lend, charged, limit)
+		}
+	}
+	if measurement != nil {
+		direct = startBulk("/direct", directClients)
+		select {
+		case <-directFirst:
+		case err := <-direct:
+			t.Fatalf("direct-global completed before the warmup barrier: %v", err)
+		case <-ctx.Done():
+			t.Fatal("direct-global could not enter body I/O before the owner")
+		}
+	}
+	started := time.Now()
+	type probeSample struct {
+		start time.Time
+		delay time.Duration
+		err   error
+	}
+	firstProbe, stopProbe := make(chan struct{}), make(chan struct{})
+	probeDone := make(chan []probeSample, 1)
+	go func() {
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		var samples []probeSample
+		defer func() { probeDone <- samples }()
+		for {
+			at := time.Now()
+			if len(samples) == 0 {
+				close(firstProbe)
+			}
+			err := probe()
+			samples = append(samples, probeSample{start: at, delay: time.Since(at), err: err})
+			if err != nil {
+				return
+			}
+			select {
+			case <-stopProbe:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	var samples []probeSample
+	stopProbes := sync.OnceFunc(func() {
+		close(stopProbe)
+		samples = <-probeDone
+	})
+	defer func() {
+		cancel()
+		stopProbes()
+	}()
+	<-firstProbe
+	media := startBulk("/media", mediaClients)
+	var firstMediaGrant time.Time
 	select {
 	case first := <-mediaFirst:
 		t.Logf("Media first body I/O: %s from request start (includes local transport and dispatch)", first.Sub(started))
+		if keepBlocked {
+			select {
+			case grant := <-grantEvents["/media"]:
+				firstMediaGrant = grant.issue
+				measurement.firstGrant = grant.issue.Sub(started)
+				if grant.issue.After(first) {
+					t.Fatal("Media entered body I/O before receiving its grant")
+				}
+			default:
+				t.Fatal("Media entered body I/O without a grant from its selected budget")
+			}
+		}
+		if traceGrants && !keepBlocked {
+			unblock()
+		}
 	case err := <-media:
 		t.Fatalf("Media ended before entering body I/O: %v", err)
 	case <-ctx.Done():
 		t.Fatal("Media could not reach body I/O")
 	}
-	var direct <-chan error
-	if blocked {
-		var directBody io.Reader
-		if upload {
-			directBody = bytes.NewReader(payload)
-		}
-		result := make(chan error, 1)
-		direct = result
-		go func() { result <- do(method, "/direct", directBody) }()
+	if blocked && measurement == nil {
+		direct = startBulk("/direct", directClients)
 	}
-	probes := 0
-	for media != nil || direct != nil {
-		probeStart := time.Now()
-		if err := probe(); err != nil {
-			t.Fatal(err)
+	mediaPool, err := pools.Select("media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	windowStart, previousMedia := started, uint64(0)
+	var matchingWindows int
+	var previousRateError float64
+	var ownerWindows []uint64
+	type settledWindow struct {
+		start, end time.Time
+		delta      float64
+		tolerance  float64
+	}
+	var ownerSettled []settledWindow
+	var readyExports <-chan error
+	if measurement != nil {
+		readyExports = exports
+	}
+	heldThroughOwner := false
+	var blockedUntil time.Time
+	for media != nil || direct != nil || readyExports != nil {
+		if keepBlocked && media == nil && direct == nil && !heldThroughOwner {
+			if accounting := pools.Snapshot(); accounting.Outstanding != 1 || accounting.ChargedBytes != 2*uint64(competitors)*uint64(len(payload)) {
+				t.Fatalf("Exports did not stay accounted through Media and direct-global completion: %+v", accounting)
+			}
+			blockedUntil = time.Now()
+			unblock()
+			heldThroughOwner = true
 		}
-		if elapsed := time.Since(probeStart); elapsed > 250*time.Millisecond {
-			t.Errorf("interactive probe took %s, want at most 250ms", elapsed)
+		if measurement != nil {
+			if now := time.Now(); media != nil && now.Sub(windowStart) >= 250*time.Millisecond {
+				charged := mediaPool.Snapshot().ChargedBytes
+				target := float64(parent.Rate) * .6 * now.Sub(windowStart).Seconds()
+				ownerWindows = append(ownerWindows, uint64(float64(charged-previousMedia)/now.Sub(windowStart).Seconds()))
+				// Independent transfers can each carry one issued grant
+				// across the settlement boundary; count that skew only once
+				// across the two-window observation.
+				tolerance := float64(2 * downloadbudget.MaxChunk)
+				if competitors > 1 {
+					tolerance += float64(int64(competitors) * downloadbudget.MaxChunk)
+				}
+				delta := float64(charged-previousMedia) - target
+				if competitors > 1 {
+					ownerSettled = append(ownerSettled, settledWindow{windowStart, now, delta, tolerance})
+				}
+				if delta >= -tolerance && (keepBlocked || delta <= tolerance) {
+					matchingWindows++
+					if matchingWindows >= 2 && measurement.rateRecovery == 0 &&
+						(competitors == 1 || delta+previousRateError >= -tolerance) {
+						measurement.rateRecovery = now.Sub(started)
+					}
+				} else {
+					matchingWindows = 0
+				}
+				previousRateError = delta
+				windowStart, previousMedia = now, charged
+			}
 		}
-		probes++
 		select {
 		case err := <-media:
 			if err != nil {
@@ -408,13 +1091,30 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 				t.Fatal(err)
 			}
 			direct = nil
+		case err := <-readyExports:
+			if err != nil {
+				t.Fatal(err)
+			}
+			readyExports = nil
 		case <-ctx.Done():
-			t.Fatal("Media or direct-global did not complete while Exports was blocked")
+			t.Fatalf("bulk transfers did not complete: media pending=%t, direct-global pending=%t, Exports pending=%t, parent=%+v, pools=%+v",
+				media != nil, direct != nil, readyExports != nil, pools.Snapshot(), pools.LiveSubpoolSnapshots())
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	t.Logf("Ready bulk traffic completed in %s with %d successful interactive probes", time.Since(started), probes)
-	if blocked {
+	stopProbes()
+	latencies := make([]time.Duration, 0, len(samples))
+	for _, sample := range samples {
+		if sample.err != nil {
+			t.Fatal(sample.err)
+		}
+		if sample.delay > 250*time.Millisecond {
+			t.Errorf("interactive probe took %s, want at most 250ms", sample.delay)
+		}
+		latencies = append(latencies, sample.delay)
+	}
+	t.Logf("Ready bulk traffic completed in %s with %d successful interactive probes", time.Since(started), len(samples))
+	if blocked && measurement == nil {
 		if accounting := pools.Snapshot(); accounting.Outstanding != 1 || accounting.ChargedBytes != 2*uint64(len(payload)) {
 			t.Fatalf("Exports did not stay accounted through Media and direct-global completion: %+v", accounting)
 		}
@@ -423,18 +1123,254 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 			t.Fatal(err)
 		}
 	}
+	// Hard-cap mode provides no reserved-rate guarantee; its measured recovery
+	// is only a comparison point when it reaches that rate.
+	if keepBlocked && (measurement.firstGrant <= 0 || measurement.firstGrant > 250*time.Millisecond ||
+		(lend && (measurement.rateRecovery == 0 || measurement.rateRecovery > 2*time.Second))) {
+		t.Errorf("serving path missed blocked-borrower limits: first grant=%v settled-rate recovery=%v; Media windows in B/s: %v",
+			measurement.firstGrant, measurement.rateRecovery, ownerWindows)
+	}
+	requireSteadyOwner := func(overlapEnd time.Time) {
+		recovered := started.Add(measurement.rateRecovery)
+		observed := 0
+		for _, window := range ownerSettled {
+			if window.start.Before(recovered) || window.end.After(overlapEnd) {
+				continue
+			}
+			observed++
+			if window.delta < -window.tolerance {
+				t.Errorf("Media fell %.0f bytes below its settled share in a %s window after recovery", -window.delta, window.end.Sub(window.start))
+			}
+		}
+		if observed == 0 {
+			t.Error("reference run did not observe Media's settled rate after recovery")
+		}
+	}
+	if keepBlocked {
+		const interval = 500 * time.Millisecond
+		locality := int64(2 * downloadbudget.MaxChunk)
+		if competitors > 1 {
+			locality += parent.Burst
+		}
+		lastMedia := firstMediaGrant
+		for len(grantEvents["/media"]) > 0 {
+			issue := (<-grantEvents["/media"]).issue
+			if issue.After(lastMedia) {
+				lastMedia = issue
+			}
+			if issue.Before(firstMediaGrant) {
+				firstMediaGrant = issue
+			}
+		}
+		if lastMedia.After(blockedUntil) {
+			t.Fatal("Media grants escaped the blocked-borrower observation window")
+		}
+		measurement.firstGrant = firstMediaGrant.Sub(started)
+		start := firstMediaGrant
+		expected := int64(interval) * (parent.Rate * 4 / 10) / int64(time.Second)
+		minimum, limit := expected-locality, expected+locality
+		var directIssues []grantTiming
+		for len(grantEvents["/direct"]) > 0 {
+			directIssues = append(directIssues, <-grantEvents["/direct"])
+		}
+		slices.SortFunc(directIssues, func(a, b grantTiming) int { return a.issue.Compare(b.issue) })
+		if len(directIssues) == 0 {
+			t.Fatal("direct-global recorded no competing grants")
+		}
+		overlapEnd := lastMedia
+		if lastDirect := directIssues[len(directIssues)-1].issue; lastDirect.Before(overlapEnd) {
+			overlapEnd = lastDirect
+		}
+		if competitors > 1 {
+			const observation = 3 * time.Second
+			end := start.Add(observation)
+			if overlapEnd.Before(end) {
+				t.Fatalf("reference grant overlap was %s, want %s", overlapEnd.Sub(start), observation)
+			}
+			for _, path := range []string{"/media", "/direct"} {
+				if completion := halfFinished[path].Load(); completion != nil && completion.Before(end) {
+					t.Fatalf("fewer than %d %s transfers remained active for the %s observation", competitors/2, path, observation)
+				}
+			}
+			overlapEnd = end
+			if lend {
+				requireSteadyOwner(overlapEnd)
+			}
+		}
+		lastIssue := start
+		for _, event := range directIssues {
+			if event.issue.Before(start) {
+				continue
+			}
+			if event.start.After(overlapEnd) {
+				break
+			}
+			if gap := event.start.Sub(lastIssue); gap >= interval {
+				t.Fatalf("Global was not offering sustained demand: %v between grant calls", gap)
+			}
+			lastIssue = event.issue
+		}
+		directWindows, lastExcessBoundary, lastExcessGrant := reclaimGrantWindows(directIssues, start, overlapEnd, parent.Rate*4/10, locality, interval)
+		confirmed, underService := reclaimShareRecovery(directWindows, start, lastExcessBoundary, interval, minimum, limit)
+		lastExcess := "none during overlap"
+		if !lastExcessGrant.IsZero() {
+			lastExcess = lastExcessGrant.Sub(started).String()
+		}
+		confirmation := "not confirmed"
+		if !confirmed.IsZero() {
+			confirmation = confirmed.Sub(started).String()
+		}
+		slices.Sort(latencies)
+		t.Logf("while Exports remained blocked: lending=%v, Global %v bytes per 500ms, target %d–%d, last excess grant %s (recovery %s, overlap ended at %v), interactive p95=%v p99=%v",
+			lend, directWindows, minimum, limit, lastExcess, confirmation, overlapEnd.Sub(started),
+			latencies[(95*len(latencies)-1)/100], latencies[(99*len(latencies)-1)/100])
+		if len(directWindows) < 3 || (lend && (confirmed.IsZero() || confirmed.Sub(started) > 2*time.Second)) {
+			t.Errorf("Global did not reach the idle reservation while Exports held a grant: lending=%v windows=%v target=%d–%d",
+				lend, directWindows, minimum, limit)
+		}
+		if lend && competitors > 1 && !underService.IsZero() {
+			t.Errorf("Global fell below its idle share after recovery at %s: windows=%v minimum=%d",
+				underService.Sub(started), directWindows, minimum)
+		}
+	}
+	if traceGrants && !keepBlocked {
+		overlapEnd := time.Time{}
+		lastGlobalGrant := time.Time{}
+		var exportIssues []grantTiming
+		for _, path := range []string{"/media", "/exports", "/direct"} {
+			events := grantEvents[path]
+			var waiting, between, maxBetween time.Duration
+			var last time.Time
+			var total int64
+			count := len(events)
+			if count == 0 {
+				t.Fatalf("%s did not record any usable grants", path)
+			}
+			issues := make([]grantTiming, 0, count)
+			for range count {
+				issues = append(issues, <-events)
+			}
+			slices.SortFunc(issues, func(a, b grantTiming) int { return a.issue.Compare(b.issue) })
+			if competitors > 1 && path == "/direct" {
+				end := started.Add(measurement.firstGrant).Add(3 * time.Second)
+				if overlapEnd.Before(end) {
+					t.Fatalf("reference owner and borrower overlapped for %s, want at least 3s", overlapEnd.Sub(started.Add(measurement.firstGrant)))
+				}
+				for _, active := range []string{"/media", "/exports"} {
+					if completion := halfFinished[active].Load(); completion != nil && completion.Before(end) {
+						t.Fatalf("fewer than %d %s transfers remained active during reference overlap", competitors/2, active)
+					}
+				}
+				overlapEnd = end
+			}
+			for _, event := range issues {
+				if path == "/exports" {
+					exportIssues = append(exportIssues, event)
+				}
+				if path == "/direct" && event.issue.Before(overlapEnd) {
+					lastGlobalGrant = event.issue
+				}
+				waiting += event.issue.Sub(event.start)
+				if !last.IsZero() {
+					gap := event.start.Sub(last)
+					between += gap
+					maxBetween = max(maxBetween, gap)
+					pauseStart := event.start
+					if pauseStart.Before(started) {
+						pauseStart = started
+					}
+					pauseEnd := event.issue
+					if pauseEnd.After(overlapEnd) {
+						pauseEnd = overlapEnd
+					}
+					if lend && path == "/direct" && !event.issue.Before(overlapEnd) &&
+						pauseEnd.Sub(pauseStart) >= 500*time.Millisecond {
+						measurement.globalPause = pauseStart.Sub(started)
+						measurement.confirmed = measurement.globalPause + 500*time.Millisecond
+					}
+				} else if path == "/media" {
+					measurement.firstGrant = event.issue.Sub(started)
+				}
+				last = event.issue
+				total += event.bytes
+			}
+			if path != "/direct" && (overlapEnd.IsZero() || last.Before(overlapEnd)) {
+				overlapEnd = last
+			}
+			if competitors == 1 {
+				t.Logf("%s grant trace: %d grants, %d bytes, %v obtaining grants, %v between grant calls (max %v)", path, count, total, waiting, between, maxBetween)
+			} else {
+				t.Logf("%s grant trace: %d grants, %d bytes, %v aggregate acquisition time across %d streams", path, count, total, waiting, competitors)
+			}
+		}
+		// Ignore the already-issued grant before Media arrived. During full
+		// overlap, allow burst locality of two quanta but not sustained excess.
+		const interval = 500 * time.Millisecond
+		start := started.Add(measurement.firstGrant)
+		exportRate := parent.Rate * 4 / 10
+		locality := int64(2 * downloadbudget.MaxChunk)
+		if competitors > 1 {
+			locality += parent.Burst
+		}
+		expected := int64(interval) * exportRate / int64(time.Second)
+		exportLimit := expected + locality
+		exportWindows, lastExcess, lastExcessGrant := reclaimGrantWindows(exportIssues, start, overlapEnd, exportRate, locality, interval)
+		if len(exportWindows) < 3 || lastExcess.Add(2*interval).After(overlapEnd) {
+			t.Fatalf("insufficient conforming overlap for Exports: %v bytes per window, limit %d, overlap=%s",
+				exportWindows, exportLimit, overlapEnd.Sub(start))
+		}
+		measurement.exportsBound = lastExcess.Sub(started)
+		measurement.exportsConfirmation = lastExcess.Add(2 * interval).Sub(started)
+		if competitors > 1 && lend {
+			confirmed, underService := reclaimShareRecovery(exportWindows, start, lastExcess, interval, expected-locality, exportLimit)
+			if confirmed.IsZero() || confirmed.Sub(started) > 2*time.Second || !underService.IsZero() {
+				t.Errorf("ready Exports did not sustain its reserved rate: last excess=%v, windows=%v", lastExcessGrant, exportWindows)
+			}
+			requireSteadyOwner(overlapEnd)
+		}
+		slices.Sort(latencies)
+		if measurement.firstGrant <= 0 || measurement.firstGrant > 250*time.Millisecond ||
+			(lend && (measurement.rateRecovery == 0 || measurement.rateRecovery > 2*time.Second ||
+				measurement.confirmed == 0 || measurement.confirmed > 2*time.Second ||
+				measurement.exportsConfirmation > 2*time.Second)) {
+			t.Fatalf("lending=%t did not reach the owner timing limits: %+v; last Global grant %s after Media dispatch; Media windows in B/s: %v",
+				lend, measurement, lastGlobalGrant.Sub(started), ownerWindows)
+		}
+		t.Logf("lending=%t first usable owner grant=%v; settled-rate recovery=%v; Global grant pause=%v (confirmed at %v); Exports within reserve plus two quanta from window boundary %v (confirmed at %v, windows %v B); interactive p95=%v p99=%v",
+			lend, measurement.firstGrant, measurement.rateRecovery, measurement.globalPause, measurement.confirmed,
+			measurement.exportsBound, measurement.exportsConfirmation, exportWindows,
+			latencies[(95*len(latencies)-1)/100], latencies[(99*len(latencies)-1)/100])
+		if !lastExcessGrant.IsZero() {
+			t.Logf("last Exports excess grant during named-owner overlap: %v after Media dispatch", lastExcessGrant.Sub(started))
+		}
+		if !lastGlobalGrant.IsZero() {
+			t.Logf("last Global grant during named-owner overlap: %v after Media dispatch", lastGlobalGrant.Sub(started))
+		}
+	}
+	if measurement != nil {
+		firstGrant := started.Add(measurement.firstGrant)
+		if len(samples) == 0 || samples[0].start.After(firstGrant) {
+			t.Fatalf("no interactive request was offered during the first-grant interval (%s)", measurement.firstGrant)
+		}
+	}
 	totals := pools.Snapshot()
 	want := uint64(len(payload))
 	if blocked {
-		want *= 3
+		want *= uint64(exportTransfers + 2*competitors)
 	}
 	if totals.Outstanding != 0 || totals.ReservedBytes != 0 || totals.ChargedBytes != want {
 		t.Fatalf("parent accounting after completion: %+v, want %d settled bytes", totals, want)
 	}
 	for _, pool := range pools.LiveSubpoolSnapshots() {
 		poolWant := uint64(len(payload))
-		if !blocked && pool.Name == "exports" {
-			poolWant = 0
+		if pool.Name == "media" {
+			poolWant *= uint64(competitors)
+		} else if pool.Name == "exports" {
+			if blocked {
+				poolWant *= uint64(exportTransfers)
+			} else {
+				poolWant = 0
+			}
 		}
 		if pool.Outstanding != 0 || pool.ReservedBytes != 0 || pool.ChargedBytes != poolWant {
 			t.Fatalf("child accounting after completion: %+v, want %d settled bytes", pool, poolWant)

@@ -191,6 +191,7 @@ type patchRequest struct {
 
 	DownloadPacing *downloadPacingPatch `json:"download_pacing,omitempty"`
 	SubpoolName    string               `json:"subpool_name,omitempty"`
+	NewSubpoolName string               `json:"new_subpool_name,omitempty"`
 	PacingSubpool  *pacingSubpoolPatch  `json:"subpool,omitempty"`
 
 	// upload_pacing_set payload: the global [upload_pacing] fields. Durations

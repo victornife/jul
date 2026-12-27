@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   ApiError,
   FORBIDDEN_EVENT,
@@ -36,7 +36,7 @@ import { usePermission } from "@/auth/usePermission.ts";
 import { AdmissionFinding, PressureFinding } from "./PressureFinding.tsx";
 import { HTTP3Finding } from "./HTTP3Finding.tsx";
 import { LongLivedFinding } from "./LongLivedFinding.tsx";
-import { useDiagnosisHandoff } from "@/features/operations/diagnosisHandoff.ts";
+import { findingContextForAskJul, useDiagnosisHandoff } from "@/features/operations/diagnosisHandoff.ts";
 import { setPendingDraft } from "@/lib/configDraftHandoff.ts";
 import { restoreRouteSelection } from "@/lib/routePatch.ts";
 import { previewPatchBatchDraft } from "@/lib/useRunPatchBatch.ts";
@@ -88,6 +88,27 @@ function EvidenceLine({
   readonly intent: string;
   readonly grpc?: boolean;
 }) {
+  if (ev.pacing_pool) {
+    const pool = ev.pacing_pool;
+    const rateReduction = pool.shared_rate_reduction_bytes_per_second;
+    const reducedAt = pool.last_share_reduction_at;
+    return (
+      <li>
+        {pool.direction} pool {pool.pool}, sampled at {ev.time}: lending{" "}
+        {pool.lend_unused_capacity ? "on" : "off"}; configured reservation{" "}
+        {pool.reserved_rate_bytes_per_second} B/s; {pool.reserved_demand_ready_events}{" "}
+        reserved-demand readiness events
+        {pool.last_reserved_demand_ready_at
+          ? `; last ready at ${pool.last_reserved_demand_ready_at}`
+          : ""}
+        {pool.share_reduction_freshness === "current" && rateReduction !== undefined && reducedAt
+          ? `; shared scheduler rate fell by ${String(rateReduction)} B/s at ${reducedAt}`
+          : pool.share_reduction_freshness && pool.share_reduction_window_seconds !== undefined
+            ? `; shared scheduler rate reduction evidence: ${pool.share_reduction_freshness === "stale" ? "stale" : "unavailable"} (${String(pool.share_reduction_window_seconds)}-second window)`
+            : ""}
+      </li>
+    );
+  }
   if (ev.traffic_decision) {
     const t = ev.traffic_decision;
     return (
@@ -281,7 +302,7 @@ function Finding({
   const poolQuestion = d.scope.question === "upstream";
   const reloadQuestion = d.scope.question === "reload";
   const diskQuestion = d.scope.question === "disk";
-  const requestQuestion = allowsDiagnosisHandoff(d.scope.question);
+  const requestQuestion = d.scope.question !== "traffic" && allowsDiagnosisHandoff(d.scope.question);
   const evidenceLabel = poolQuestion
     ? "Serving pool health"
     : reloadQuestion
@@ -292,6 +313,8 @@ function Finding({
           ? "WAF event"
           : d.scope.question === "traffic"
             ? "Traffic-control evidence"
+            : d.scope.question === "pacing_pool"
+              ? "Observed pool activity"
             : d.scope.question === "tls"
               ? "Installed listener evidence"
               : d.scope.question === "backend_tls"
@@ -1718,6 +1741,13 @@ function WAFEvaluationHandoff({
 export function DiagnosePanel() {
   const { has, identity } = usePermission();
   const navigate = useNavigate();
+  const location = useLocation();
+  const query = new URLSearchParams(location.search);
+  const linkedPool = query.get("pacing_pool") ?? "";
+  const linkedDirection = query.get("pacing_direction");
+  const linkedPacing =
+    /^[a-z][a-z0-9_-]{0,31}$/.test(linkedPool) &&
+    (linkedDirection === "upload" || linkedDirection === "download");
   const {
     diagnosis: handoffDiagnosis,
     clearDiagnosis,
@@ -1735,10 +1765,10 @@ export function DiagnosePanel() {
         ]);
   const previousIdentity = useRef(identityKey);
   const [question, setQuestion] = useState<DiagnoseQuestion>(
-    () => handoffDiagnosis?.scope.question ?? "route",
+    () => (linkedPacing ? "pacing_pool" : handoffDiagnosis?.scope.question ?? "route"),
   );
-  const [selected, setSelected] = useState(Boolean(handoffDiagnosis));
-  const [pickerOpen, setPickerOpen] = useState(!handoffDiagnosis);
+  const [selected, setSelected] = useState(linkedPacing || Boolean(handoffDiagnosis));
+  const [pickerOpen, setPickerOpen] = useState(!linkedPacing && !handoffDiagnosis);
   const changeButton = useRef<HTMLButtonElement>(null);
   const formHeading = useRef<HTMLHeadingElement>(null);
   const focusOnClose = useRef<"change" | "heading" | undefined>(undefined);
@@ -1758,6 +1788,10 @@ export function DiagnosePanel() {
   const [requestId, setRequestId] = useState(() => handoffDiagnosis?.scope.request_id ?? "");
   const [intended, setIntended] = useState(() => handoffDiagnosis?.scope.intended_target ?? "");
   const [pool, setPool] = useState("");
+  const [pacingPool, setPacingPool] = useState(linkedPacing ? linkedPool : "");
+  const [pacingDirection, setPacingDirection] = useState<"download" | "upload">(
+    linkedPacing && linkedDirection === "upload" ? "upload" : "download",
+  );
   const [nativeListen, setNativeListen] = useState("");
   const [nativeRoute, setNativeRoute] = useState("");
   const [nativePool, setNativePool] = useState("");
@@ -1791,7 +1825,7 @@ export function DiagnosePanel() {
   const [sentBoot, setSentBoot] = useState("");
   const [targetVersion, setTargetVersion] = useState("");
   const [targetBoot, setTargetBoot] = useState("");
-  const [finding, setFinding] = useState<Diagnosis | undefined>(() => handoffDiagnosis);
+  const [finding, setFinding] = useState<Diagnosis | undefined>(() => linkedPacing ? undefined : handoffDiagnosis);
   const [proposal, setProposal] = useState<RouteCorrectionProposal>();
   const [proposalIntent, setProposalIntent] = useState<ProposalIntent>();
   const [error, setError] = useState("");
@@ -1865,6 +1899,7 @@ export function DiagnosePanel() {
   }
 
   const poolQuestion = question === "upstream";
+  const pacingPoolQuestion = question === "pacing_pool";
   const wafQuestion = question === "waf";
   const wafVerifyQuestion = question === "waf_verify";
   const reloadQuestion = question === "reload";
@@ -1892,6 +1927,7 @@ export function DiagnosePanel() {
     authQuestion ||
     admissionQuestion ||
     pressureQuestion ||
+    pacingPoolQuestion ||
     discoveryQuestion ||
     http3Question ||
     longLived ||
@@ -1906,6 +1942,7 @@ export function DiagnosePanel() {
     !authQuestion &&
     !admissionQuestion &&
     !pressureQuestion &&
+    !pacingPoolQuestion &&
     !discoveryQuestion &&
     !http3Question &&
     !longLived &&
@@ -1920,6 +1957,7 @@ export function DiagnosePanel() {
       (traceId.trim() !== "" && !/^[0-9a-f]{32}$/.test(traceId.trim())));
   const invalid =
     invalidPool ||
+    (pacingPoolQuestion && !/^[a-z][a-z0-9_-]{0,31}$/.test(pacingPool.trim())) ||
     invalidWAF ||
     (authQuestion && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(authRoute.trim())) ||
     (backendTLSQuestion && (backendRouteId.trim() === "") === (backendPool.trim() === "")) ||
@@ -1972,6 +2010,7 @@ export function DiagnosePanel() {
       ...(wafInput ? { waf_verification: wafInput } : {}),
       ...(reloadQuestion || (changeQuestion && applyId.trim()) ? { apply_id: applyId.trim() } : {}),
       ...(expectedTarget && target ? { target } : {}),
+      ...(pacingPoolQuestion ? { pool: pacingPool.trim(), pacing_direction: pacingDirection } : {}),
       ...(longLived
         ? {
             ...(nativeListen.trim() ? { listen: nativeListen.trim() } : {}),
@@ -2053,8 +2092,13 @@ export function DiagnosePanel() {
           setError("Diagnosis unavailable: the response answered a different question.");
           return;
         }
+        if (pacingPoolQuestion && (d.scope.pool !== input.pool || d.scope.pacing_direction !== input.pacing_direction)) {
+          setError("Diagnosis unavailable: the response described a different pacing pool.");
+          return;
+        }
         setFinding(d);
-        if (allowsDiagnosisHandoff(question) && allowsDiagnosisHandoff(d.scope.question))
+        if (allowsDiagnosisHandoff(question) && allowsDiagnosisHandoff(d.scope.question) &&
+            (question !== "traffic" || findingContextForAskJul(d)))
           saveDiagnosis(d);
       }
     } catch (err) {
@@ -2370,6 +2414,28 @@ export function DiagnosePanel() {
                 ? "request ID."
                 : ""}
             </p>
+          ) : null}
+          {pacingPoolQuestion ? (
+            <>
+              <p className="col-span-2 text-xs text-jul-muted">
+                Select one named pool and direction. This check needs observability:read and
+                does not read request history.
+              </p>
+              {field("Pacing pool", "pacing-pool", pacingPool, setPacingPool)}
+              <label className="flex flex-col gap-1 text-xs text-jul-muted">
+                Pacing direction
+                <select
+                  value={pacingDirection}
+                  onChange={(e) => {
+                    setPacingDirection(e.target.value === "upload" ? "upload" : "download");
+                    resetFinding();
+                  }}
+                >
+                  <option value="download">Download</option>
+                  <option value="upload">Upload</option>
+                </select>
+              </label>
+            </>
           ) : null}
           {longLived ? (
             <>
@@ -2799,7 +2865,8 @@ export function DiagnosePanel() {
         ) : null}
         {finding &&
         allowsDiagnosisHandoff(question) &&
-        allowsDiagnosisHandoff(finding.scope.question) ? (
+        allowsDiagnosisHandoff(finding.scope.question) &&
+        (finding.scope.question !== "traffic" || findingContextForAskJul(finding)) ? (
           <button
             type="button"
             onClick={() => {

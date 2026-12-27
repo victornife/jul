@@ -100,6 +100,9 @@ func TestProjectDiagnosisCategorizesPacingTierWithoutRequestDetails(t *testing.T
 				Control: "download_pacing", Decision: "refused", Tier: "child",
 				Direction: "download", Pool: "private-pool", Reason: "download_admission_queue_full",
 			},
+		}, {
+			Type: "observed", Source: "pacing.runtime", Fact: "pool_sample", Time: "private-sample-time",
+			PacingPool: &DiagnosisPacingPool{Direction: "download", Pool: "private-pool", ReservedDemandReadyEvents: 18271},
 		}},
 	}
 	projected, err := ProjectDiagnosis(finding)
@@ -109,7 +112,13 @@ func TestProjectDiagnosisCategorizesPacingTierWithoutRequestDetails(t *testing.T
 	raw, err := json.Marshal(projected)
 	if err != nil || len(projected.Evidence) != 1 ||
 		projected.Evidence[0].FactCode != "pacing_child_refusal" ||
-		strings.Contains(string(raw), "private") || strings.Contains(string(raw), "download_admission_queue_full") {
+		strings.Contains(string(raw), "private") || strings.Contains(string(raw), "18271") ||
+		strings.Contains(string(raw), "download_admission_queue_full") {
 		t.Fatalf("projection retained details or lost tier: %s (%v)", raw, err)
+	}
+	decision := finding.Evidence[0].Traffic
+	decision.Reason, decision.Tier = "download_transition", "parent"
+	if projected, err := ProjectDiagnosis(finding); err == nil {
+		t.Fatalf("publication refusal was offered as a budget finding: %+v", projected)
 	}
 }

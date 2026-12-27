@@ -409,6 +409,13 @@ func validatePacingSubpoolBindings(c *Config, srv ServerConfig, loc LocationConf
 	if methods := NamedPacingMethods(c, loc); methods != nil && len(methods) == 0 {
 		errs = append(errs, fmt.Errorf("%s: no route method satisfies all enabled named pacing bindings", where))
 	}
+	if loc.DownloadPacingSubpool != "" || loc.UploadPacingSubpool != "" {
+		for i, rewrite := range loc.Rewrites {
+			if rewrite.Flag == "redirect" || rewrite.Flag == "permanent" {
+				errs = append(errs, fmt.Errorf("%s.rewrites[%d]: redirect rewrites are incompatible with named pacing bindings", where, i))
+			}
+		}
+	}
 	return errs
 }
 

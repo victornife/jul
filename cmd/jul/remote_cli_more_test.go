@@ -96,7 +96,7 @@ func TestRemotePatchPreviewsSparseOperationFile(t *testing.T) {
 			t.Errorf("request body = %s", body)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"ok":true,"base_version":"base-1","valid":true}`)
+		_, _ = io.WriteString(w, `{"ok":true,"base_version":"base-1","valid":true,"diff":{"warnings":["Download publication can temporarily return 503","Pool exports is still retiring"]}}`)
 	})
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
@@ -109,6 +109,16 @@ func TestRemotePatchPreviewsSparseOperationFile(t *testing.T) {
 			"patch", "--endpoint", ts.URL, "--ops", opsFile, "--base-version", "base-1", "--cache-cutover=invalidate", "--json",
 		})
 		if !handled || code != 0 || !json.Valid(out.Bytes()) {
+			t.Fatalf("handled=%t code=%d output=%s stderr=%s", handled, code, out, errOut)
+		}
+	})
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		handled, code := dispatchRemoteSubcommand([]string{
+			"patch", "--endpoint", ts.URL, "--ops", opsFile, "--base-version", "base-1", "--cache-cutover=invalidate",
+		})
+		if !handled || code != 0 ||
+			!strings.Contains(out.String(), "warning: Download publication can temporarily return 503") ||
+			!strings.Contains(out.String(), "warning: Pool exports is still retiring") {
 			t.Fatalf("handled=%t code=%d output=%s stderr=%s", handled, code, out, errOut)
 		}
 	})

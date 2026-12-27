@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -195,6 +196,29 @@ func TestPacingSubpoolValidation(t *testing.T) {
 	}
 }
 
+func TestNamedDownloadHEADRequiresGET(t *testing.T) {
+	for _, tc := range []struct {
+		match, want []string
+	}{
+		{[]string{"HEAD"}, nil},
+		{[]string{"HEAD", "POST"}, []string{"POST"}},
+		{[]string{"GET", "HEAD"}, []string{"GET", "HEAD"}},
+	} {
+		c := pacingSubpoolConfig()
+		c.DownloadPacing.Enabled = true
+		loc := &c.Servers[0].Locations[0]
+		loc.DownloadPacingSubpool = "api_v1"
+		loc.Match.Methods = tc.match
+		loc.DownloadPacingPost = slices.Contains(tc.match, "POST")
+		if err := Validate(c); (err == nil) != (len(tc.want) != 0) {
+			t.Fatalf("validate methods %v: %v", tc.match, err)
+		}
+		if got := NamedPacingMethods(c, *loc); !slices.Equal(got, tc.want) {
+			t.Fatalf("methods %v became %v, want %v", tc.match, got, tc.want)
+		}
+	}
+}
+
 func TestPacingSubpoolRouteBindings(t *testing.T) {
 	tests := []struct {
 		name string
@@ -253,6 +277,25 @@ func TestPacingSubpoolRouteBindings(t *testing.T) {
 				loc.GRPC = true
 			},
 			want: "requires a non-gRPC HTTP proxy_pass route",
+		},
+		{
+			name: "named download redirect rewrite",
+			edit: func(c *Config) {
+				loc := &c.Servers[0].Locations[0]
+				loc.DownloadPacingSubpool = "api_v1"
+				loc.Rewrites = []RewriteConfig{{Pattern: "^/old$", Replacement: "/new", Flag: "redirect"}}
+			},
+			want: "redirect rewrites are incompatible with named pacing bindings",
+		},
+		{
+			name: "named upload permanent rewrite",
+			edit: func(c *Config) {
+				loc := &c.Servers[0].Locations[0]
+				loc.UploadPacingSubpool = "uploads"
+				loc.UploadPacingMethods = []string{"PUT"}
+				loc.Rewrites = []RewriteConfig{{Pattern: "^/old$", Replacement: "/new", Flag: "permanent"}}
+			},
+			want: "redirect rewrites are incompatible with named pacing bindings",
 		},
 		{
 			name: "dual binding excludes every configured method",

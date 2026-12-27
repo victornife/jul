@@ -122,7 +122,7 @@ func (s *Server) handleV1HistoryDiff(w http.ResponseWriter, r *http.Request) {
 	if candidate, candidateErr := config.NewCandidateContext(r.Context(), after); candidateErr == nil {
 		afterEffective = candidate.Effective
 	}
-	diff := diffConfigsWithEffectiveCutover(state.Config, after, beforeEffective, afterEffective, config.CacheCutoverMode(r.Context()), observeCutoverModules(r.Context(), afterEffective, moduleDigests))
+	diff := s.runtimeConfigDiff(r.Context(), state.Config, after, beforeEffective, afterEffective, observeCutoverModules(r.Context(), afterEffective, moduleDigests))
 	if binding != nil {
 		current, currentErr := s.v1ConfigState()
 		if currentErr != nil {

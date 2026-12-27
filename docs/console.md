@@ -622,6 +622,11 @@ candidate, computes the human diff, and asks the closed-world lifecycle registry
 for the whole-candidate verdict. Preview never persists, reloads, publishes
 handlers, or mutates a loader-owned configuration pointer.
 
+To rename a pacing pool, send `download_pacing_subpool_rename` or
+`upload_pacing_subpool_rename` with `subpool_name`, `new_subpool_name` and
+the batch's current `base_version`. The candidate moves the policy and all
+its route bindings in that direction without sending route selectors.
+
 Full comparison previews require `config:raw` in addition to the authoring
 permission (`config:write`). Hidden-value equality is sensitive even when no
 plaintext is shown. The response contains the legacy
@@ -1611,7 +1616,10 @@ Each pacing card supports named hard-capped pools. In managed mode, add or
 tune a pool in **Traffic Controls**, then select the route in **Route
 bindings**. From a static or proxy route, **Open pacing pools in Traffic
 Controls** takes you to the same editor. Eligible unbound routes still use
-the parent directly.
+the parent directly. Route Details shows the serving pool and eligible body
+methods separately for each direction, or **No pacing**. If the displayed
+configuration revision is not serving, the serving policy is shown as
+unavailable rather than inferred from a saved binding.
 **Use idle reserved capacity** is independent for each direction. Preview the
 affected request methods and scheduling policy before applying. Turning the
 switch off keeps the caps and saves the reservations for later use. In
@@ -1619,10 +1627,12 @@ file-owned mode, the card and pool definitions are read-only and show the
 TOML handoff. The route's generated TOML shows its current binding.
 
 **Observed for named pools** shows aggregate scheduler evidence, including
-settled throughput and reclaim activity. These observations cannot identify
+settled throughput and reserved-demand readiness. These observations cannot identify
 the cause of a single request or establish wire throughput. Use the
 **Diagnose** link and supply the host, path, method and request ID to
-look for a recorded parent or child admission refusal.
+look for a recorded parent or child admission refusal. A confirmed named-pool
+refusal can also include a separately timestamped, current pool sample.
+Reserved-demand readiness is not a measurement of reclaimed capacity.
 
 Cache intentionally has no `cache_set`. The editor regenerates the complete
 seven-field `[cache]` table from the exact raw fetch and keeps the candidate and

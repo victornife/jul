@@ -118,21 +118,23 @@ type Record struct {
 	UpstreamNotAttempted string
 	Responder            string
 	RouteID              string
+	Route                middleware.ServingRouteCoordinates
 	GRPC                 middleware.GRPCRequestOutcome
 	Plugin               middleware.PluginInvocationOutcome
 	// ClientPath is the path the client sent when a location rewrite changed
 	// it to Path, or "". The request is correlated by the path it was sent to.
-	ClientPath      string
-	Traffic         middleware.TrafficDecision
-	RateDecision    *middleware.RateDecision
-	PacingReason    string
-	PacingDirection string
-	PacingTier      string
-	PacingPool      string
-	Listen          string
-	TLS             bool
-	CacheExchange   uint64
-	WAFEventID      string
+	ClientPath              string
+	Traffic                 middleware.TrafficDecision
+	RateDecision            *middleware.RateDecision
+	PacingReason            string
+	PacingDirection         string
+	PacingTier              string
+	PacingPool              string
+	DownloadDeliveryRefusal bool
+	Listen                  string
+	TLS                     bool
+	CacheExchange           uint64
+	WAFEventID              string
 }
 
 // sentTo is the path the client sent the recorded request to.
@@ -420,6 +422,10 @@ func terminalActionCheck(action string) (adminapi.DiagnosisNextCheck, bool) {
 		confirm = "Check the selected server block's redirect_https setting and send the request to its HTTPS endpoint."
 	case adminapi.DiagnosisActionWithdrawn:
 		confirm = "Check whether this location is intentionally withdrawn in the serving configuration."
+	case adminapi.DiagnosisActionPacingMethodRefusal:
+		check := next("Check the named download pacing method policy and any earlier route policy refusal.", statusCheck(), logsCheck())
+		check.Docs = "docs/download-pacing.md"
+		return check, true
 	default:
 		return adminapi.DiagnosisNextCheck{}, false
 	}
@@ -590,6 +596,8 @@ func describeSelection(sel *adminapi.DiagnosisSelection) string {
 		return s + ", which redirects through a matching rewrite before running its configured action"
 	case sel.Action == adminapi.DiagnosisActionWithdrawn:
 		return s + ", which is withdrawn and returns 403 before running its configured action"
+	case sel.Action == adminapi.DiagnosisActionPacingMethodRefusal:
+		return s + " for policy checks only; if those checks pass, HEAD receives 405 with Allow: POST without application dispatch"
 	case dest == "":
 		return s + " (" + sel.Action + ")"
 	case sel.Action == "redirect":

@@ -247,6 +247,19 @@ it("hands off pacing tier categories without the request, reason, or pool", () =
         },
         request_id: "private-request",
       },
+      {
+        type: "observed",
+        source: "pacing.runtime",
+        fact: "pool_sample",
+        time: "2026-01-01T00:00:00Z",
+        pacing_pool: {
+          direction: "download",
+          pool: "private-pool",
+          lend_unused_capacity: true,
+          reserved_rate_bytes_per_second: 9876,
+          reserved_demand_ready_events: 42,
+        },
+      },
     ],
   });
   expect(findingContextForAskJul(diagnosis)).toEqual({

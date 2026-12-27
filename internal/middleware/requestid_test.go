@@ -64,6 +64,31 @@ func TestRequestIDReplacesAmbiguousAndUnboundedClientValues(t *testing.T) {
 	}
 }
 
+func TestRequestIDReusesListenerNormalization(t *testing.T) {
+	req := NormalizeRequestID(httptest.NewRequest(http.MethodGet, "/", nil))
+	original := GeneratedRequestIDFrom(req.Context())
+	if original == "" {
+		t.Fatal("listener did not record the generated request ID")
+	}
+	serve := func() string {
+		rec := httptest.NewRecorder()
+		RequestID()(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			values := r.Header.Values(HeaderRequestID)
+			if len(values) != 1 || values[0] != GeneratedRequestIDFrom(r.Context()) {
+				t.Errorf("generated request ID did not agree with routing input: %v", values)
+			}
+		})).ServeHTTP(rec, req)
+		return rec.Header().Get(HeaderRequestID)
+	}
+	if got := serve(); got != original {
+		t.Fatalf("response ID %q differs from listener ID %q", got, original)
+	}
+	req.Header.Add(HeaderRequestID, "ambiguous")
+	if got := serve(); got == "" || got == original {
+		t.Fatalf("ambiguous ID was not replaced: %q", got)
+	}
+}
+
 func TestRequestIDInContext(t *testing.T) {
 	var captured string
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

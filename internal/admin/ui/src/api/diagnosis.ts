@@ -101,6 +101,7 @@ export const DiagnosisEvidenceSchema = z.object({
       "grpc_outcome",
       "plugin_outcome",
       "candidate_plugin_rejected",
+      "pool_sample",
     ])
     .optional(),
   against: z.string().optional(),
@@ -178,6 +179,15 @@ export const DiagnosisEvidenceSchema = z.object({
           "upload_admission_queue_full",
           "upload_admission_timeout",
           "upload_admission_unavailable",
+          "admission_rejected",
+          "download_transition",
+          "download_unavailable",
+          "download_unsupported_request",
+          "download_unsupported_method",
+          "upload_transition",
+          "upload_unavailable",
+          "upload_unsupported_request",
+          "upload_unsupported_method",
         ])
         .optional(),
       pool: z
@@ -185,6 +195,20 @@ export const DiagnosisEvidenceSchema = z.object({
         .regex(/^[a-z][a-z0-9_-]{0,31}$/)
         .optional(),
       freshness: z.literal("current").optional(),
+    })
+    .optional(),
+  pacing_pool: z
+    .object({
+      direction: z.enum(["download", "upload"]),
+      pool: z.string(),
+      lend_unused_capacity: z.boolean(),
+      reserved_rate_bytes_per_second: z.number().nonnegative(),
+      reserved_demand_ready_events: z.number().int().nonnegative(),
+      last_reserved_demand_ready_at: z.string().optional(),
+      share_reduction_freshness: z.enum(["current", "stale", "unavailable"]).optional(),
+      share_reduction_window_seconds: z.number().int().positive().optional(),
+      last_share_reduction_at: z.string().optional(),
+      shared_rate_reduction_bytes_per_second: z.number().positive().optional(),
     })
     .optional(),
   waf_event: z
@@ -641,6 +665,7 @@ export const DiagnosisSchema = z.object({
         "cache",
         "upstream",
         "traffic",
+        "pacing_pool",
         "waf",
         "waf_verify",
         "reload",
@@ -665,6 +690,7 @@ export const DiagnosisSchema = z.object({
     apply_id: z.string().optional(),
     pool: z.string().optional(),
     pool_scheme: z.enum(["http", "https"]).optional(),
+    pacing_direction: z.enum(["download", "upload"]).optional(),
     route_id: z.string().optional(),
     event_id: z.string().optional(),
     trace_id: z.string().optional(),

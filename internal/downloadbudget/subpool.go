@@ -6,6 +6,8 @@ package downloadbudget
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -16,12 +18,40 @@ const (
 	// MaxSubpoolObjects allows MaxTieredClasses live pools plus an equal
 	// bounded number of retiring pools during rename/rollover.
 	MaxSubpoolObjects = 2 * MaxTieredClasses
-	// MaxSubpoolReferences bounds unsettled subpool grants, active acquisitions,
-	// transfer slots and burst leases across the process-owned subpool manager.
+	// MaxSubpoolReferences is the ordinary reference limit; first-source
+	// progress can use at most two additional references per pool object.
 	MaxSubpoolReferences = MaxTieredWaiters
 )
 
 var ErrUnknownSubpool = errors.New("download budget: unknown subpool")
+
+// ErrGrantHeadroom means a pool publication would leave a protected source without
+// a physical grant slot. Retrying cannot revoke or duplicate issued credit.
+var ErrGrantHeadroom = errors.New("pacing pools require an available parent grant slot for each idle protected source; retry after existing grants settle")
+
+var errWaiterHeadroom = errors.New("pacing pools require parent scheduler lanes for protected sources; retry after existing waiters clear")
+
+func grantReservations(children []SubpoolPolicy) map[string]int64 {
+	reservations := make(map[string]int64, len(children))
+	for _, child := range children {
+		if child.ReservedRateBytesPerSecond > 0 {
+			reservations[child.Name] = child.ReservedRateBytesPerSecond
+		}
+	}
+	return reservations
+}
+
+func protectedGrantSources(children []SubpoolPolicy) map[string]struct{} {
+	if len(children) == 0 {
+		return nil
+	}
+	sources := make(map[string]struct{}, len(children)+1)
+	sources[globalParentSource] = struct{}{}
+	for _, child := range children {
+		sources[child.Name] = struct{}{}
+	}
+	return sources
+}
 
 // SubpoolPolicy is one canonical named child policy in a complete publication.
 // ReservedRateBytesPerSecond is a scheduler entitlement when lending is
@@ -48,6 +78,7 @@ type SubpoolManager struct {
 	pins          int
 	closed        bool
 	enabled       atomic.Bool
+	everEnabled   bool // guarded by publishMu
 	lendUnused    bool
 }
 
@@ -55,12 +86,25 @@ type SubpoolManager struct {
 // handle and credit bucket; removal retires it and prevents new acquisitions.
 // It must not be copied.
 type Subpool struct {
-	manager *SubpoolManager
-	name    string
-	class   *ClassBudget
-	refs    int
-	retired bool
+	manager   *SubpoolManager
+	name      string
+	identity  *poolIdentity
+	class     *ClassBudget
+	refs      int
+	transfers int
+	responses int
+	retired   bool
 }
+
+type poolIdentity struct{ _ byte }
+
+type subpoolReference uint8
+
+const (
+	ordinaryReference subpoolReference = iota
+	transferReference
+	responseReference
+)
 
 // NewSubpoolManager creates the one aggregate parent used for all future
 // publications. maxWaiters and maxOutstanding must each be at least three to
@@ -76,10 +120,12 @@ func newSubpoolManager(parent Policy, maxWaiters, maxOutstanding int, now func()
 	if err != nil {
 		return nil, err
 	}
-	return &SubpoolManager{
+	manager := &SubpoolManager{
 		budget: budget, live: make(map[string]*Subpool), objects: make(map[*Subpool]struct{}),
 		pending: make(map[string]struct{}),
-	}, nil
+	}
+	budget.parent.subpools = manager
+	return manager, nil
 }
 
 // Configure atomically tunes the shared parent and publishes a complete set of
@@ -90,13 +136,13 @@ func newSubpoolManager(parent Policy, maxWaiters, maxOutstanding int, now func()
 // new burst. The combined live and retiring object count is capped by
 // MaxSubpoolObjects.
 func (m *SubpoolManager) Configure(parent Policy, children []SubpoolPolicy) error {
-	return m.configureCandidateWithLending(parent, children, false, nil)
+	return m.configureCandidateWithLending(parent, children, false, nil, nil)
 }
 
 // ConfigureWithLending publishes a complete policy set and its lending mode.
 // Reservations remain dormant while lending is disabled.
 func (m *SubpoolManager) ConfigureWithLending(parent Policy, children []SubpoolPolicy, lendUnused bool) error {
-	return m.configureCandidateWithLending(parent, children, false, &lendUnused)
+	return m.configureCandidateWithLending(parent, children, false, &lendUnused, nil)
 }
 
 func validateSubpoolPolicies(parent Policy, children []SubpoolPolicy) (map[string]Policy, error) {
@@ -106,7 +152,7 @@ func validateSubpoolPolicies(parent Policy, children []SubpoolPolicy) (map[strin
 	candidate := make(map[string]Policy, len(children))
 	var reservedTotal int64
 	for _, child := range children {
-		if !validSubpoolName(child.Name) || !child.Policy.valid() ||
+		if !ValidSubpoolName(child.Name) || !child.Policy.valid() ||
 			child.ReservedRateBytesPerSecond < 0 ||
 			child.ReservedRateBytesPerSecond > child.Policy.Rate ||
 			child.ReservedRateBytesPerSecond > parent.Rate {
@@ -124,16 +170,41 @@ func validateSubpoolPolicies(parent Policy, children []SubpoolPolicy) (map[strin
 	return candidate, nil
 }
 
-func (m *SubpoolManager) reusesRetiringNameLocked(candidate map[string]Policy) bool {
-	for pool := range m.objects {
-		if _, exists := candidate[pool.name]; pool.retired && exists {
-			return true
-		}
-	}
-	return false
+// RetiringPoolError identifies a name that cannot be published until the
+// old pool's transfers and grants release their references.
+type RetiringPoolError struct{ Name string }
+
+func (e *RetiringPoolError) Error() string {
+	return fmt.Sprintf("pacing pool %q is still retiring; retry after its existing work finishes", e.Name)
 }
 
-func (m *SubpoolManager) configureCandidateWithLending(parent Policy, children []SubpoolPolicy, publicationLocked bool, lendUnused *bool) error {
+func (e *RetiringPoolError) Unwrap() error { return ErrTransition }
+
+func (m *SubpoolManager) retiringNameLocked(candidate map[string]Policy) string {
+	var name string
+	for pool := range m.objects {
+		if _, exists := candidate[pool.name]; pool.retired && exists && (name == "" || pool.name < name) {
+			name = pool.name
+		}
+	}
+	return name
+}
+
+// RetiringNames returns removed pools whose existing work has not drained.
+func (m *SubpoolManager) RetiringNames() []string {
+	m.mu.Lock()
+	var names []string
+	for pool := range m.objects {
+		if pool.retired {
+			names = append(names, pool.name)
+		}
+	}
+	m.mu.Unlock()
+	sort.Strings(names)
+	return names
+}
+
+func (m *SubpoolManager) configureCandidateWithLending(parent Policy, children []SubpoolPolicy, publicationLocked bool, lendUnused, enabled *bool) error {
 	candidate, err := validateSubpoolPolicies(parent, children)
 	if err != nil {
 		return err
@@ -159,9 +230,9 @@ func (m *SubpoolManager) configureCandidateWithLending(parent Policy, children [
 	if lendUnused != nil {
 		targetLending = *lendUnused
 	}
-	if m.reusesRetiringNameLocked(candidate) {
+	if name := m.retiringNameLocked(candidate); name != "" {
 		m.mu.Unlock()
-		return ErrTransition
+		return &RetiringPoolError{Name: name}
 	}
 	reclaim := 0
 	for name, pool := range m.live {
@@ -199,6 +270,18 @@ func (m *SubpoolManager) configureCandidateWithLending(parent Policy, children [
 		m.mu.Unlock()
 		return err
 	}
+	reservations := grantReservations(children)
+	grantOwners := protectedGrantSources(children)
+	if !m.budget.arbiter.canStageWaiterOwnersLocked(grantOwners) {
+		unlockBudgets()
+		m.mu.Unlock()
+		return errWaiterHeadroom
+	}
+	if m.budget.parent.maxOutstanding-m.budget.parent.outstanding < m.budget.arbiter.idleGrantOwnersLocked(grantOwners) {
+		unlockBudgets()
+		m.mu.Unlock()
+		return ErrGrantHeadroom
+	}
 	for _, name := range names {
 		if pool := m.live[name]; pool != nil {
 			if err := publicationCheck(pool.class.budget, candidate[name]); err != nil {
@@ -214,7 +297,7 @@ func (m *SubpoolManager) configureCandidateWithLending(parent Policy, children [
 		if m.live[name] != nil {
 			continue
 		}
-		child, err := newBudget(candidate[name], MaxClassWaiters, MaxClassOutstanding, m.budget.parent.now)
+		child, err := newChildBudget(candidate[name], m.budget.parent.now)
 		if err != nil {
 			unlockBudgets()
 			m.mu.Unlock()
@@ -223,17 +306,22 @@ func (m *SubpoolManager) configureCandidateWithLending(parent Policy, children [
 		child.credit = 0
 		child.recentCharges = &pacingChargeWindow{started: child.last}
 		newPools[name] = &Subpool{
-			manager: m, name: name,
+			manager: m, name: name, identity: new(poolIdentity),
 			class: &ClassBudget{hierarchy: m.budget, name: name, budget: child},
 		}
 	}
 
+	parentRateChanged := m.budget.parent.policy.Rate != parent.Rate
 	m.budget.parent.reconfigureLocked(parent)
-	reservations := make(map[string]int64, len(children))
-	for _, child := range children {
-		reservations[child.Name] = child.ReservedRateBytesPerSecond
+	if b := m.budget.parent; enabled != nil && *enabled && !m.everEnabled &&
+		b.chargedBytes == 0 && b.outstanding == 0 && b.waiterCount() == 0 && b.transfers == 0 {
+		b.credit = parent.Burst * scale
 	}
-	m.budget.arbiter.configureLocked(reservations, targetLending)
+	if publicationLocked {
+		m.budget.arbiter.stageOwnersLocked(nil)
+	}
+	m.budget.parent.hasSubpools.Store(len(children) != 0)
+	m.budget.arbiter.configureLocked(reservations, grantOwners, targetLending && len(children) != 0, parentRateChanged)
 	m.budget.parent.retainPriorityKeysLocked(reservationKeys(reservations))
 	m.lendUnused = targetLending
 	for _, name := range names {
@@ -257,6 +345,10 @@ func (m *SubpoolManager) configureCandidateWithLending(parent Policy, children [
 	for name, pool := range newPools {
 		m.live[name] = pool
 		m.objects[pool] = struct{}{}
+	}
+	if enabled != nil {
+		m.everEnabled = m.everEnabled || *enabled
+		m.enabled.Store(*enabled)
 	}
 	unlockBudgets()
 	m.mu.Unlock()
@@ -283,6 +375,7 @@ type SubpoolConfiguration struct {
 	pending       []string
 	protected     []*Budget
 	parentChanged bool
+	continuous    bool
 	enabled       *bool
 	lendUnused    *bool
 	committed     bool
@@ -313,9 +406,9 @@ func (m *SubpoolManager) prepareConfiguration(parent Policy, children []SubpoolP
 		m.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if m.reusesRetiringNameLocked(candidate) {
+	if name := m.retiringNameLocked(candidate); name != "" {
 		m.mu.Unlock()
-		return nil, ErrTransition
+		return nil, &RetiringPoolError{Name: name}
 	}
 	for name := range m.live {
 		_, retained := candidate[name]
@@ -336,9 +429,6 @@ func (m *SubpoolManager) prepareConfiguration(parent Policy, children []SubpoolP
 	}
 	reclaim := 0
 	for name, pool := range m.live {
-		if _, removed := candidate[name]; removed {
-			continue
-		}
 		if _, pending := pendingSet[name]; pending && pool.refs == 0 {
 			reclaim++
 		}
@@ -378,11 +468,24 @@ func (m *SubpoolManager) prepareConfiguration(parent Policy, children []SubpoolP
 		}
 	}
 	parentChanged := m.budget.parent.policy != parent
+	var grantGuard map[string]struct{}
+	if checkErr == nil && len(children) != 0 {
+		// The old policy still serves during preparation. Guard the union
+		// so a publication cannot consume a live source's last lane.
+		grantGuard = protectedGrantSources(children)
+		maps.Copy(grantGuard, m.budget.arbiter.grantOwners)
+		if !m.budget.arbiter.canStageWaiterOwnersLocked(grantGuard) {
+			checkErr = errWaiterHeadroom
+		} else if m.budget.parent.maxOutstanding-m.budget.parent.outstanding < m.budget.arbiter.idleGrantOwnersLocked(grantGuard) {
+			checkErr = ErrGrantHeadroom
+		}
+	}
 	if checkErr == nil {
 		if !m.publishMu.TryLock() {
 			checkErr = ErrTransition
 		} else {
 			m.budget.parent.pendingBurst = parent.Burst
+			m.budget.arbiter.stageOwnersLocked(grantGuard)
 			for _, name := range names {
 				if pool := m.live[name]; pool != nil {
 					pool.class.budget.pendingBurst = candidate[name].Burst
@@ -419,16 +522,13 @@ func (p *SubpoolConfiguration) CommitWith(publish func()) {
 	if p == nil || p.released || p.committed {
 		panic("download budget: invalid subpool configuration commit")
 	}
-	if p.parentChanged {
+	if p.parentChanged && !p.continuous {
 		p.manager.mu.Lock()
 		p.manager.parentPending = true
 		p.manager.mu.Unlock()
 	}
-	if err := p.manager.configureCandidateWithLending(p.parent, p.children, true, p.lendUnused); err != nil {
+	if err := p.manager.configureCandidateWithLending(p.parent, p.children, true, p.lendUnused, p.enabled); err != nil {
 		panic("download budget: prepared subpool configuration became invalid: " + err.Error())
-	}
-	if p.enabled != nil {
-		p.manager.enabled.Store(*p.enabled)
 	}
 	if publish != nil {
 		publish()
@@ -440,6 +540,15 @@ func (p *SubpoolConfiguration) CommitWith(publish func()) {
 	p.manager.parentPending = false
 	p.manager.mu.Unlock()
 	p.committed = true
+}
+
+// KeepAdmissionOpen allows in-place tuning to be observed by requests on
+// either side of publication when the enabled direction and routes are unchanged.
+func (p *SubpoolConfiguration) KeepAdmissionOpen() {
+	if p == nil || p.released || p.committed || len(p.pending) != 0 {
+		panic("download budget: invalid continuous subpool tuning")
+	}
+	p.continuous = true
 }
 
 // SetEnabled records whether the published generation uses this direction's
@@ -463,6 +572,11 @@ func (p *SubpoolConfiguration) Release() {
 	for _, budget := range p.protected {
 		budget.mu.Lock()
 		budget.pendingBurst = 0
+		if budget == m.budget.parent {
+			m.budget.arbiter.stageOwnersLocked(nil)
+			m.budget.arbiter.pumpLocked()
+			budget.wakeSelected()
+		}
 		budget.mu.Unlock()
 	}
 	for _, name := range p.pending {
@@ -490,11 +604,69 @@ func publicationCheck(b *Budget, policy Policy) error {
 // Select returns the current handle for an exact canonical name. A handle
 // selected before removal cannot start a new acquisition after that removal.
 func (m *SubpoolManager) Select(name string) (*Subpool, error) {
-	if !validSubpoolName(name) {
+	return m.SelectFromBindings(name, nil)
+}
+
+// PoolBindings captures pool identities, not ownership or mutable policies.
+type PoolBindings struct {
+	pools map[string]*poolIdentity
+}
+
+func (m *SubpoolManager) SnapshotBindings() *PoolBindings {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.live) == 0 {
+		return nil
+	}
+	identities := make(map[string]*poolIdentity, len(m.live))
+	for name, pool := range m.live {
+		identities[name] = pool.identity
+	}
+	return &PoolBindings{pools: identities}
+}
+
+// SelectFromBindings cannot resolve a retired name to a different object.
+// A nil snapshot is used by callers without a pinned serving generation.
+func (m *SubpoolManager) SelectFromBindings(name string, bindings *PoolBindings) (*Subpool, error) {
+	if !ValidSubpoolName(name) {
 		return nil, ErrInvalid
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.selectFromBindingsLocked(name, bindings)
+}
+
+func (m *SubpoolManager) selectFromBindingsLocked(name string, bindings *PoolBindings) (*Subpool, error) {
+	if bindings != nil {
+		if pool := m.live[name]; pool == nil || bindings.pools[name] != pool.identity {
+			return nil, ErrScopedTransition
+		}
+	}
+	return m.selectLocked(name)
+}
+
+type GenerationPoolBindings struct {
+	Download, Upload *PoolBindings
+}
+
+type generationPoolBindingsKey struct{}
+
+func WithGenerationPoolBindings(ctx context.Context, bindings GenerationPoolBindings) context.Context {
+	if bindings.Download == nil && bindings.Upload == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, generationPoolBindingsKey{}, bindings)
+}
+
+func GenerationPoolBindingsFrom(ctx context.Context) GenerationPoolBindings {
+	bindings, _ := ctx.Value(generationPoolBindingsKey{}).(GenerationPoolBindings)
+	return bindings
+}
+
+func (m *SubpoolManager) selectLocked(name string) (*Subpool, error) {
 	if m.closed {
 		return nil, ErrClosed
 	}
@@ -519,13 +691,14 @@ func (m *SubpoolManager) SelectGlobal() (PacingBudget, error) {
 	if m.parentPending {
 		return nil, ErrTransition
 	}
-	if len(m.live) == 0 && !m.lendUnused {
+	if len(m.live) == 0 {
 		return m.budget.parent, nil
 	}
 	return m, nil
 }
 
-func validSubpoolName(name string) bool {
+// ValidSubpoolName reports whether name is a canonical pacing pool selector.
+func ValidSubpoolName(name string) bool {
 	if len(name) == 0 || len(name) > maxClassNameBytes || name[0] < 'a' || name[0] > 'z' {
 		return false
 	}
@@ -544,7 +717,7 @@ func (p *Subpool) Snapshot() Snapshot { return p.class.budget.Snapshot() }
 
 // Acquire reserves the named child before the shared parent.
 func (p *Subpool) Acquire(ctx context.Context, want int64) (*SubpoolGrant, error) {
-	return p.acquire(ctx, want, 0)
+	return p.acquire(ctx, want, 0, false)
 }
 
 // AcquireAtLeast reserves at least minimum bytes at both tiers.
@@ -552,16 +725,16 @@ func (p *Subpool) AcquireAtLeast(ctx context.Context, want, minimum int64) (*Sub
 	if minimum <= 0 || minimum > want || minimum > MaxChunk {
 		return nil, ErrInvalid
 	}
-	return p.acquire(ctx, want, minimum)
+	return p.acquire(ctx, want, minimum, false)
 }
 
-func (p *Subpool) acquire(ctx context.Context, want, minimum int64) (*SubpoolGrant, error) {
-	if err := p.manager.pin(p, false); err != nil {
+func (p *Subpool) acquire(ctx context.Context, want, minimum int64, retained bool) (*SubpoolGrant, error) {
+	if err := p.manager.pin(p, retained, ordinaryReference); err != nil {
 		return nil, err
 	}
-	grant, err := p.manager.budget.acquire(ctx, p.class.budget, nil, nil, p.name, want, minimum, false)
+	grant, err := p.manager.budget.acquire(ctx, p.class.budget, nil, p.name, want, minimum, false)
 	if err != nil {
-		p.manager.unpin(p)
+		p.manager.unpin(p, ordinaryReference)
 		return nil, err
 	}
 	return &SubpoolGrant{pool: p, grant: grant}, nil
@@ -588,31 +761,37 @@ func (g *SubpoolGrant) Settle(actualBytes int64) error {
 		return err
 	}
 	g.settled = true
-	g.pool.manager.unpin(g.pool)
+	if g.pool != nil {
+		g.pool.manager.unpin(g.pool, ordinaryReference)
+	}
 	return nil
 }
 
 // ReserveTransfer reserves child and parent slots and retains the child object
 // until Release. A slot reserved before retirement may finish its transfer.
 func (p *Subpool) ReserveTransfer() (*SubpoolTransferSlot, error) {
-	if err := p.manager.pin(p, false); err != nil {
+	return p.reserveTransfer(false)
+}
+
+func (p *Subpool) reserveTransfer(retained bool) (*SubpoolTransferSlot, error) {
+	if err := p.manager.pin(p, retained, transferReference); err != nil {
 		return nil, err
 	}
 	slot, err := p.class.ReserveTransfer()
 	if err != nil {
-		p.manager.unpin(p)
+		p.manager.unpin(p, transferReference)
 		return nil, err
 	}
-	return &SubpoolTransferSlot{pool: p, slot: slot}, nil
+	// A busy slot releases its reference only after settlement, even if the
+	// caller closes the transfer in parallel with its final acquisition.
+	slot.onFree = func() { p.manager.unpin(p, transferReference) }
+	return &SubpoolTransferSlot{slot: slot}, nil
 }
 
 // SubpoolTransferSlot is a lifecycle-pinned tiered transfer slot. It must not
 // be copied.
 type SubpoolTransferSlot struct {
-	pool     *Subpool
-	slot     *TieredTransferSlot
-	mu       sync.Mutex
-	released bool
+	slot *TieredTransferSlot
 }
 
 func (s *SubpoolTransferSlot) Acquire(ctx context.Context, want int64) (*SubpoolGrant, error) {
@@ -627,44 +806,23 @@ func (s *SubpoolTransferSlot) AcquireAtLeast(ctx context.Context, want, minimum 
 }
 
 func (s *SubpoolTransferSlot) acquire(ctx context.Context, want, minimum int64) (*SubpoolGrant, error) {
-	s.mu.Lock()
-	if s.released {
-		s.mu.Unlock()
-		return nil, ErrSettled
-	}
-	if err := s.pool.manager.pin(s.pool, true); err != nil {
-		s.mu.Unlock()
-		return nil, err
-	}
-	s.mu.Unlock()
 	grant, err := s.slot.acquire(ctx, want, minimum)
 	if err != nil {
-		s.pool.manager.unpin(s.pool)
 		return nil, err
 	}
-	return &SubpoolGrant{pool: s.pool, grant: grant}, nil
+	return &SubpoolGrant{grant: grant}, nil
 }
 
-func (s *SubpoolTransferSlot) Release() {
-	s.mu.Lock()
-	if s.released {
-		s.mu.Unlock()
-		return
-	}
-	s.released = true
-	s.mu.Unlock()
-	s.slot.Release()
-	s.pool.manager.unpin(s.pool)
-}
+func (s *SubpoolTransferSlot) Release() { s.slot.Release() }
 
 // ProtectMinimumBurst keeps a removed child alive until the lease is released.
 func (p *Subpool) ProtectMinimumBurst(minimum int64) (*SubpoolBurstLease, error) {
-	if err := p.manager.pin(p, false); err != nil {
+	if err := p.manager.pin(p, false, ordinaryReference); err != nil {
 		return nil, err
 	}
 	lease, err := p.class.ProtectMinimumBurst(minimum)
 	if err != nil {
-		p.manager.unpin(p)
+		p.manager.unpin(p, ordinaryReference)
 		return nil, err
 	}
 	return &SubpoolBurstLease{pool: p, lease: lease}, nil
@@ -681,13 +839,17 @@ type SubpoolBurstLease struct {
 func (l *SubpoolBurstLease) Release() {
 	l.once.Do(func() {
 		l.lease.Release()
-		l.pool.manager.unpin(l.pool)
+		l.pool.manager.unpin(l.pool, ordinaryReference)
 	})
 }
 
-func (m *SubpoolManager) pin(pool *Subpool, allowRetired bool) error {
+func (m *SubpoolManager) pin(pool *Subpool, allowRetired bool, reference subpoolReference) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.pinLocked(pool, allowRetired, reference)
+}
+
+func (m *SubpoolManager) pinLocked(pool *Subpool, allowRetired bool, reference subpoolReference) error {
 	if m.closed {
 		return ErrClosed
 	}
@@ -705,17 +867,36 @@ func (m *SubpoolManager) pin(pool *Subpool, allowRetired bool) error {
 		return ErrClosed
 	}
 	if m.pins >= MaxSubpoolReferences {
-		return ErrQueueFull
+		firstTransfer := reference == transferReference && pool.transfers == 0
+		firstResponse := reference == responseReference && pool.responses == 0
+		if (!firstTransfer && !firstResponse) || m.pins >= MaxSubpoolReferences+2*MaxSubpoolObjects {
+			m.budget.parent.mu.Lock()
+			m.budget.parent.rejectQueueLocked()
+			m.budget.parent.mu.Unlock()
+			return &tierError{"parent", ErrQueueFull}
+		}
 	}
 	m.pins++
 	pool.refs++
+	switch reference {
+	case transferReference:
+		pool.transfers++
+	case responseReference:
+		pool.responses++
+	}
 	return nil
 }
 
-func (m *SubpoolManager) unpin(pool *Subpool) {
+func (m *SubpoolManager) unpin(pool *Subpool, reference subpoolReference) {
 	m.mu.Lock()
 	pool.refs--
 	m.pins--
+	switch reference {
+	case transferReference:
+		pool.transfers--
+	case responseReference:
+		pool.responses--
+	}
 	var closeBudget *Budget
 	if pool.retired && pool.refs == 0 {
 		delete(m.objects, pool)
@@ -770,16 +951,18 @@ func (m *SubpoolManager) ProtectMinimumBurst(minimum int64) (*TieredBurstLease, 
 
 func (m *SubpoolManager) Snapshot() Snapshot { return m.budget.Snapshot() }
 
-// SubpoolSnapshot reports accounting for one live named child. A reclaim
-// event means the owner became schedulable while another source held a
-// parent permit. It does not prove byte recovery or a request outcome.
+// SubpoolSnapshot reports accounting for one live named child.
+// ReservedDemandReadyEvents counts an owner becoming schedulable while
+// another source held a parent permit; it does not prove capacity was reclaimed.
 type SubpoolSnapshot struct {
 	Name string
 	Snapshot
-	ReservedRateBytesPerSecond int64
-	ReservedDemandReadyEvents  uint64
-	LastReservedDemandReady    time.Time
-	SettledBytesPerSecond      *uint64
+	ReservedRateBytesPerSecond       int64
+	ReservedDemandReadyEvents        uint64
+	LastReservedDemandReady          time.Time
+	LastShareReduction               time.Time
+	LastShareReductionBytesPerSecond int64
+	SettledBytesPerSecond            *uint64
 }
 
 // ThroughputWindowSeconds counts the most recent complete one-second buckets,
@@ -822,6 +1005,30 @@ func (w *pacingChargeWindow) rate(now time.Time) *uint64 {
 func (m *SubpoolManager) LiveSubpoolSnapshots() []SubpoolSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.liveSubpoolSnapshotsLocked()
+}
+
+// SubpoolRuntimeSnapshot describes one published policy. Accounting counters
+// are sampled from live budgets while the publication is pinned.
+type SubpoolRuntimeSnapshot struct {
+	Parent     Snapshot
+	Enabled    bool
+	LendUnused bool
+	Subpools   []SubpoolSnapshot
+}
+
+func (m *SubpoolManager) RuntimeSnapshot() SubpoolRuntimeSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	enabled := m.enabled.Load()
+	return SubpoolRuntimeSnapshot{
+		Parent: m.budget.Snapshot(), Enabled: enabled,
+		LendUnused: enabled && m.lendUnused && len(m.live) != 0,
+		Subpools:   m.liveSubpoolSnapshotsLocked(),
+	}
+}
+
+func (m *SubpoolManager) liveSubpoolSnapshotsLocked() []SubpoolSnapshot {
 	if len(m.live) == 0 {
 		return nil
 	}
@@ -838,6 +1045,7 @@ func (m *SubpoolManager) LiveSubpoolSnapshots() []SubpoolSnapshot {
 		out = append(out, SubpoolSnapshot{
 			Name: name, ReservedRateBytesPerSecond: arbiter.reservations[name],
 			ReservedDemandReadyEvents: evidence.events, LastReservedDemandReady: evidence.last,
+			LastShareReduction: evidence.lastShareReduction, LastShareReductionBytesPerSecond: evidence.lastRateReduction,
 		})
 	}
 	arbiter.parent.mu.Unlock()
@@ -857,7 +1065,7 @@ func (m *SubpoolManager) Enabled() bool { return m.enabled.Load() }
 func (m *SubpoolManager) LendingEnabled() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.lendUnused
+	return m.lendUnused && len(m.live) != 0
 }
 
 func (m *SubpoolManager) isClosed() bool {

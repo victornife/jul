@@ -21,7 +21,9 @@ export interface DiagnosisHandoffValue {
 export function findingContextForAskJul(diagnosis: Diagnosis): AskJulFindingContext | undefined {
   if (diagnosis.freshness.state !== "current" || diagnosis.code === "evidence.permission_denied")
     return undefined;
-  const evidence = diagnosis.evidence.slice(0, 8).map((item) => {
+  const evidence = diagnosis.evidence.filter((item) =>
+    !(diagnosis.scope.question === "traffic" && item.type === "observed" && item.source === "pacing.runtime" && item.fact === "pool_sample" && item.pacing_pool),
+  ).slice(0, 8).map((item) => {
     let factCode: string | undefined;
     if (item.type === "unavailable") factCode = "unavailable";
     else if (item.cache_policy) factCode = "cache_policy";
@@ -34,8 +36,14 @@ export function findingContextForAskJul(diagnosis: Diagnosis): AskJulFindingCont
       (item.traffic_decision.control === "download_pacing" ||
         item.traffic_decision.control === "upload_pacing")
     ) {
-      if (item.traffic_decision.tier === "parent") factCode = "pacing_parent_refusal";
-      else if (item.traffic_decision.tier === "child") factCode = "pacing_child_refusal";
+      const { control, reason, tier } = item.traffic_decision;
+      const direction = control === "download_pacing" ? "download" : "upload";
+      if (reason === `${direction}_admission_queue_full` ||
+          reason === `${direction}_admission_timeout` ||
+          reason === `${direction}_admission_unavailable`) {
+        if (tier === "parent") factCode = "pacing_parent_refusal";
+        else if (tier === "child") factCode = "pacing_child_refusal";
+      }
     } else if (item.type === "simulated" && item.selected) factCode = "route_selection";
     else if (item.type === "simulated") factCode = "route_unavailable";
     return { kind: item.type, source_id: item.source, fact_code: factCode };

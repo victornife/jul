@@ -28,27 +28,29 @@ type requestScopeKey struct{}
 // single allocation attached by RequestID's initial r.WithContext call, avoiding
 // repeated http.Request and context.valueCtx clones down the hot path.
 type requestScope struct {
-	requestID            string
-	labels               *HTTPMetricLabels
-	upstreamReason       *upstreamReasonHolder
-	pacingReason         *upstreamReasonHolder
-	pacingAttribution    *pacingAttributionHolder
-	traffic              *atomic.Uint32
-	rateDecision         *atomic.Pointer[RateDecision]
-	attempts             *upstreamAttemptsHolder
-	clientPath           *upstreamReasonHolder
-	policyWriter         *policyWriter
-	httpObservation      *HTTPObservation
-	labelsBuf            HTTPMetricLabels
-	reasonBuf            upstreamReasonHolder
-	pacingBuf            upstreamReasonHolder
-	pacingAttributionBuf pacingAttributionHolder
-	trafficBuf           atomic.Uint32
-	requestIDGenerated   bool
-	rateDecisionBuf      atomic.Pointer[RateDecision]
-	attemptsBuf          upstreamAttemptsHolder
-	clientPathBuf        upstreamReasonHolder
-	httpObservationBuf   HTTPObservation
+	requestID               string
+	labels                  *HTTPMetricLabels
+	upstreamReason          *upstreamReasonHolder
+	pacingReason            *upstreamReasonHolder
+	pacingAttribution       *pacingAttributionHolder
+	downloadDeliveryRefusal atomic.Bool
+	traffic                 *atomic.Uint32
+	rateDecision            *atomic.Pointer[RateDecision]
+	attempts                *upstreamAttemptsHolder
+	clientPath              *upstreamReasonHolder
+	policyWriter            *policyWriter
+	httpObservation         *HTTPObservation
+	labelsBuf               HTTPMetricLabels
+	reasonBuf               upstreamReasonHolder
+	pacingBuf               upstreamReasonHolder
+	pacingAttributionBuf    pacingAttributionHolder
+	trafficBuf              atomic.Uint32
+	requestIDGenerated      bool
+	requestIDNormalized     bool
+	rateDecisionBuf         atomic.Pointer[RateDecision]
+	attemptsBuf             upstreamAttemptsHolder
+	clientPathBuf           upstreamReasonHolder
+	httpObservationBuf      HTTPObservation
 }
 
 func requestScopeFrom(ctx context.Context) *requestScope {
@@ -59,18 +61,19 @@ func requestScopeFrom(ctx context.Context) *requestScope {
 func cloneRequestScope(ctx context.Context) *requestScope {
 	if prev := requestScopeFrom(ctx); prev != nil {
 		return &requestScope{
-			requestID:          prev.requestID,
-			labels:             prev.labels,
-			upstreamReason:     prev.upstreamReason,
-			pacingReason:       prev.pacingReason,
-			pacingAttribution:  prev.pacingAttribution,
-			traffic:            prev.traffic,
-			rateDecision:       prev.rateDecision,
-			attempts:           prev.attempts,
-			clientPath:         prev.clientPath,
-			policyWriter:       prev.policyWriter,
-			httpObservation:    prev.httpObservation,
-			requestIDGenerated: prev.requestIDGenerated,
+			requestID:           prev.requestID,
+			labels:              prev.labels,
+			upstreamReason:      prev.upstreamReason,
+			pacingReason:        prev.pacingReason,
+			pacingAttribution:   prev.pacingAttribution,
+			traffic:             prev.traffic,
+			rateDecision:        prev.rateDecision,
+			attempts:            prev.attempts,
+			clientPath:          prev.clientPath,
+			policyWriter:        prev.policyWriter,
+			httpObservation:     prev.httpObservation,
+			requestIDGenerated:  prev.requestIDGenerated,
+			requestIDNormalized: prev.requestIDNormalized,
 		}
 	}
 	return &requestScope{}
@@ -83,26 +86,34 @@ func cloneRequestScope(ctx context.Context) *requestScope {
 func RequestID() Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			values := r.Header.Values(HeaderRequestID)
-			id := ""
-			if len(values) == 1 && ValidRequestID(values[0]) {
-				id = values[0]
-			}
-			generated := id == ""
-			if generated {
-				id = newID()
-			}
-			// The context, echoed response and forwarded request must agree.
-			// Remove ambiguous or unbounded client field lines before routing.
-			r.Header.Set(HeaderRequestID, id)
-			w.Header().Set(HeaderRequestID, id)
-			scope := &requestScope{requestID: id, requestIDGenerated: generated}
-			scope.pacingReason = &scope.pacingBuf
-			scope.pacingAttribution = &scope.pacingAttributionBuf
-			ctx := context.WithValue(r.Context(), requestScopeKey{}, scope)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			r = NormalizeRequestID(r)
+			w.Header().Set(HeaderRequestID, RequestIDFrom(r.Context()))
+			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// NormalizeRequestID installs the same routing input before a listener takes
+// a pacing scope snapshot and when middleware runs without such a listener.
+func NormalizeRequestID(r *http.Request) *http.Request {
+	values := r.Header.Values(HeaderRequestID)
+	if scope := requestScopeFrom(r.Context()); scope != nil && scope.requestIDNormalized &&
+		len(values) == 1 && values[0] == scope.requestID {
+		return r
+	}
+	id := ""
+	if len(values) == 1 && ValidRequestID(values[0]) {
+		id = values[0]
+	}
+	generated := id == ""
+	if generated {
+		id = newID()
+	}
+	r.Header.Set(HeaderRequestID, id)
+	scope := &requestScope{requestID: id, requestIDGenerated: generated, requestIDNormalized: true}
+	scope.pacingReason = &scope.pacingBuf
+	scope.pacingAttribution = &scope.pacingAttributionBuf
+	return r.WithContext(context.WithValue(r.Context(), requestScopeKey{}, scope))
 }
 
 // ValidRequestID reports whether a client-supplied X-Request-ID is kept rather
@@ -117,6 +128,7 @@ func ValidRequestID(id string) bool {
 func WithRequestID(ctx context.Context, id string) context.Context {
 	scope := cloneRequestScope(ctx)
 	scope.requestIDGenerated = scope.requestIDGenerated && scope.requestID == id
+	scope.requestIDNormalized = scope.requestIDNormalized && scope.requestID == id
 	scope.requestID = id
 	return context.WithValue(ctx, requestScopeKey{}, scope)
 }

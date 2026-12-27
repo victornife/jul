@@ -151,7 +151,7 @@ func TestSubpoolConfigureRetainsIdentityAndAccruedCredit(t *testing.T) {
 func TestSubpoolRemovalRetainsGrantsAndBoundsRetiringObjects(t *testing.T) {
 	parent := Policy{Rate: 1 << 20, Burst: MaxBurst}
 	policy := Policy{Rate: 100, Burst: 100}
-	m, c := makeSubpoolManager(t, parent, 32, 32)
+	m, c := makeSubpoolManager(t, parent, MaxWaiters, MaxOutstanding)
 	children := make([]SubpoolPolicy, MaxTieredClasses)
 	for i := range children {
 		children[i] = SubpoolPolicy{Name: fmt.Sprintf("pool-%02d", i), Policy: policy}
@@ -196,7 +196,7 @@ func TestSubpoolRemovalRetainsGrantsAndBoundsRetiringObjects(t *testing.T) {
 func TestSubpoolSetBoundsThirtyTwoLiveAndRetiringPools(t *testing.T) {
 	parent := Policy{Rate: 1 << 20, Burst: MaxBurst}
 	policy := Policy{Rate: 100, Burst: 100}
-	m, c := makeSubpoolManager(t, parent, 64, 64)
+	m, c := makeSubpoolManager(t, parent, MaxWaiters, MaxOutstanding)
 	children := make([]SubpoolPolicy, MaxTieredClasses)
 	for i := range children {
 		children[i] = SubpoolPolicy{Name: fmt.Sprintf("pool-%02d", i), Policy: policy}
@@ -235,6 +235,30 @@ func TestSubpoolSetBoundsThirtyTwoLiveAndRetiringPools(t *testing.T) {
 		t.Fatalf("live/total objects = %d/%d", len(m.live), len(m.objects))
 	}
 	m.mu.Unlock()
+
+	rename := make([]SubpoolPolicy, MaxTieredClasses)
+	for i := range rename {
+		rename[i] = SubpoolPolicy{Name: fmt.Sprintf("rename-%02d", i), Policy: policy}
+	}
+	rename[len(rename)-1].Name = "idle-replacement"
+	publication, err := m.PrepareConfiguration(parent, rename)
+	if err != nil {
+		t.Fatalf("prepare replacement of an idle live pool at the object limit: %v", err)
+	}
+	defer publication.Release()
+	if _, err := m.Select(fmt.Sprintf("rename-%02d", MaxTieredClasses-1)); !errors.Is(err, ErrTransition) {
+		t.Fatalf("idle pool was not protected from selection during publication: %v", err)
+	}
+	publication.CommitWith(nil)
+	publication.Release()
+	rename[len(rename)-1].Name = fmt.Sprintf("rename-%02d", MaxTieredClasses-1)
+	publication, err = m.PrepareConfiguration(parent, rename)
+	if err != nil {
+		t.Fatalf("prepare rollback at the object limit: %v", err)
+	}
+	defer publication.Release()
+	publication.CommitWith(nil)
+	publication.Release()
 
 	lastLive, err := m.Select("rename-00")
 	if err != nil {
@@ -279,6 +303,38 @@ func TestSubpoolSetBoundsThirtyTwoLiveAndRetiringPools(t *testing.T) {
 	}
 }
 
+func TestSubpoolRuntimeSnapshotTracksPublication(t *testing.T) {
+	before := Policy{Rate: 100, Burst: 100}
+	after := Policy{Rate: 300, Burst: 200}
+	child := SubpoolPolicy{Name: "bulk", Policy: after, ReservedRateBytesPerSecond: 200}
+	m, _ := makeSubpoolManager(t, before, 8, 8)
+	enable, err := m.PrepareConfigurationWithLending(after, []SubpoolPolicy{child}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enable.Release()
+	enable.SetEnabled(true)
+	if got := m.RuntimeSnapshot(); got.Parent.Policy != before || got.Enabled || got.LendUnused || len(got.Subpools) != 0 {
+		t.Fatalf("pending policy leaked into runtime sample: %+v", got)
+	}
+	enable.CommitWith(nil)
+	if got := m.RuntimeSnapshot(); got.Parent.Policy != after || !got.Enabled || !got.LendUnused || len(got.Subpools) != 1 ||
+		got.Subpools[0].Policy != child.Policy || got.Subpools[0].ReservedRateBytesPerSecond != child.ReservedRateBytesPerSecond {
+		t.Errorf("published runtime sample combines different policies: %+v", got)
+	}
+	enable.Release()
+	disable, err := m.PrepareConfigurationWithLending(before, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disable.Release()
+	disable.SetEnabled(false)
+	disable.CommitWith(nil)
+	if got := m.RuntimeSnapshot(); got.Parent.Policy != before || got.Enabled || got.LendUnused || len(got.Subpools) != 0 {
+		t.Fatalf("disabled runtime sample contains an old policy: %+v", got)
+	}
+}
+
 func TestSubpoolRemovalAllowsExistingGrantToSettle(t *testing.T) {
 	parent := Policy{Rate: 1000, Burst: 1000}
 	childPolicy := Policy{Rate: 100, Burst: 100}
@@ -297,6 +353,9 @@ func TestSubpoolRemovalAllowsExistingGrantToSettle(t *testing.T) {
 	}
 	if err := m.Configure(parent, nil); err != nil {
 		t.Fatal(err)
+	}
+	if got := m.RetiringNames(); len(got) != 1 || got[0] != "download" {
+		t.Fatalf("retired pool with retained work was missing from retirement preview: %v", got)
 	}
 	if _, err := m.Select("download"); !errors.Is(err, ErrUnknownSubpool) {
 		t.Fatalf("removed pool still selectable: %v", err)
@@ -386,8 +445,11 @@ func TestSubpoolRetirementKeepsReservedTransferUsable(t *testing.T) {
 	if err := m.Configure(parent, readd); !errors.Is(err, ErrTransition) {
 		t.Fatalf("re-add with a live retired transfer: %v", err)
 	}
-	if publication, err := m.PrepareConfiguration(parent, readd); !errors.Is(err, ErrTransition) {
-		publication.Release()
+	var retiring *RetiringPoolError
+	if publication, err := m.PrepareConfiguration(parent, readd); !errors.As(err, &retiring) || retiring.Name != "upload" {
+		if publication != nil {
+			publication.Release()
+		}
 		t.Fatalf("prepare re-add with a live retired transfer: %v", err)
 	}
 
@@ -401,6 +463,9 @@ func TestSubpoolRetirementKeepsReservedTransferUsable(t *testing.T) {
 	}
 	slot.Release()
 	slot.Release()
+	if got := m.RetiringNames(); len(got) != 0 {
+		t.Fatalf("retired name remained visible after its last transfer drained: %v", got)
+	}
 
 	if err := m.Configure(parent, []SubpoolPolicy{{Name: "upload", Policy: childPolicy}}); err != nil {
 		t.Fatal(err)
@@ -603,6 +668,213 @@ func TestSubpoolLendingSharesUnreservedParentHeadroom(t *testing.T) {
 	}
 }
 
+func TestReservedWaiterWithoutGrantRoomLeavesGlobalReady(t *testing.T) {
+	policy := Policy{Rate: 1000, Burst: 1000}
+	m, clock := makeSubpoolManager(t, policy, 8, 5)
+	if err := m.ConfigureWithLending(policy, []SubpoolPolicy{
+		{Name: "busy", Policy: policy},
+		{Name: "idle", Policy: policy},
+		{Name: "owner", Policy: policy, ReservedRateBytesPerSecond: policy.Rate},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(time.Second)
+	acquire := func(pool *Subpool) *SubpoolGrant {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		grant, err := pool.Acquire(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = grant.Settle(0) })
+		return grant
+	}
+	busy, err := m.Select("busy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := m.Select("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	borrowed := acquire(busy)
+	_ = acquire(busy)
+	_ = acquire(owner)
+	before := m.LiveSubpoolSnapshots()[2]
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	queued := startSubpoolAcquire(func() (*SubpoolGrant, error) { return owner.Acquire(ctx, 1) })
+	waitFor(t, func() bool { return m.Snapshot().Waiters == 1 })
+	ctxGlobal, cancelGlobal := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancelGlobal()
+	global, err := m.Acquire(ctxGlobal, 1)
+	if err != nil {
+		t.Fatalf("grant-blocked owner stalled Global's protected slot: %v", err)
+	}
+	defer func() { _ = global.Settle(0) }()
+	blocked := m.LiveSubpoolSnapshots()[2]
+	if blocked.ReservedDemandReadyEvents != before.ReservedDemandReadyEvents || blocked.LastShareReduction != before.LastShareReduction {
+		t.Fatalf("grant-blocked owner published readiness: before=%+v blocked=%+v", before, blocked)
+	}
+	if err := borrowed.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+	result := receiveSubpool(t, queued)
+	if result.err != nil || result.grant == nil {
+		t.Fatalf("owner failed to resume after a lane opened: %+v", result)
+	}
+	defer func() { _ = result.grant.Settle(0) }()
+	ready := m.LiveSubpoolSnapshots()[2]
+	if ready.ReservedDemandReadyEvents != before.ReservedDemandReadyEvents+1 || ready.LastShareReductionBytesPerSecond != policy.Rate {
+		t.Fatalf("newly usable grant lane did not record owner readiness and share reduction: %+v", ready)
+	}
+}
+
+func TestFullReservationHandoffPausesAndWakesBestEffort(t *testing.T) {
+	policy := Policy{Rate: 1_000_000, Burst: MaxChunk}
+	m, clock := makeSubpoolManager(t, policy, 8, 8)
+	if err := m.ConfigureWithLending(policy, []SubpoolPolicy{
+		{Name: "owner", Policy: policy, ReservedRateBytesPerSecond: policy.Rate},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := m.Select("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(time.Second)
+	grant, err := owner.Acquire(t.Context(), MaxChunk/2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := grant.Settle(grant.Size()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	borrow := startParentAcquire(func() (*TieredGrant, error) { return m.Acquire(ctx, 1) })
+	waitFor(t, func() bool { return m.Snapshot().Waiters == 1 })
+	if snap := m.Snapshot(); snap.AvailableBytes == 0 || snap.Outstanding != 0 {
+		t.Fatalf("handoff pause was not isolated from physical capacity: %+v", snap)
+	}
+	clock.advance(20 * time.Millisecond)
+	result := receiveParent(t, borrow)
+	if result.err != nil || result.grant == nil {
+		t.Fatalf("idle owner did not reopen the excess share without a new scheduler event: %+v", result)
+	}
+	if err := result.grant.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSettledHandoffCreditSurvivesOwnerQueueTime(t *testing.T) {
+	policy := Policy{Rate: 100_000, Burst: MaxChunk}
+	m, clock := makeSubpoolManager(t, policy, 8, 8)
+	err := m.ConfigureWithLending(policy, []SubpoolPolicy{
+		{Name: "owner", Policy: policy, ReservedRateBytesPerSecond: 60_000},
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := m.budget.arbiter
+	a.parent.mu.Lock()
+	defer a.parent.mu.Unlock()
+	owner := a.queueForLocked("owner")
+	a.noteHandoffLocked("owner", clock.read(), 600) // 10 ms of settled service
+	a.refreshBestEffortLocked()
+	clock.advance(time.Millisecond)
+	owner.waiting = 1
+	a.refreshBestEffortLocked()
+	clock.advance(time.Second)
+	owner.waiting = 0
+	a.refreshBestEffortLocked()
+	if a.pricingRate != 40_000 {
+		t.Fatalf("owner lost paid handoff credit while waiting: Global got %d bytes/s", a.pricingRate)
+	}
+	clock.advance(9 * time.Millisecond)
+	a.refreshBestEffortLocked()
+	if a.pricingRate != policy.Rate {
+		t.Fatalf("idle owner kept the handoff longer than its remaining credit: Global got %d bytes/s", a.pricingRate)
+	}
+}
+
+func TestSparseReservedWritesLeaveRoomToBorrow(t *testing.T) {
+	policy := Policy{Rate: 1_000_000, Burst: MaxChunk}
+	m, clock := makeSubpoolManager(t, policy, 8, 8)
+	if err := m.ConfigureWithLending(policy, []SubpoolPolicy{
+		{Name: "owner", Policy: policy, ReservedRateBytesPerSecond: policy.Rate},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := m.Select("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(time.Second)
+	for _, used := range []int64{0, 1, 1, 1} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		grant, err := owner.Acquire(ctx, MaxChunk/2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := grant.Settle(used); err != nil {
+			t.Fatal(err)
+		}
+		clock.advance(5 * time.Millisecond)
+		borrowed, err := m.Acquire(ctx, 1)
+		if err != nil {
+			t.Fatalf("settling %d bytes kept the excess share paused: %v", used, err)
+		}
+		if err := borrowed.Settle(1); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestReturningBestEffortShareRepricesSettledAndHeldService(t *testing.T) {
+	policy := Policy{Rate: 100000, Burst: 65536}
+	m, _ := makeSubpoolManager(t, policy, 8, 8)
+	if err := m.ConfigureWithLending(policy, []SubpoolPolicy{
+		{Name: "ready", Policy: policy, ReservedRateBytesPerSecond: 50000},
+		{Name: "idle", Policy: policy, ReservedRateBytesPerSecond: 49999},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	a := m.budget.arbiter
+	b := a.parent
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ready, idle := a.queueForLocked("ready"), a.queueForLocked("idle")
+	ready.waiting, idle.waiting = 1, 1
+	a.refreshBestEffortLocked()
+	global := &waiter{source: globalParentSource, priority: true, priorityKey: bestEffortParentSource, priorityRate: 1}
+	b.reservePriority(global, 7000)
+	b.settlePriority(b.issueGrant(global, 7000, ""), 7000)
+	b.reservePriority(global, 3000)
+	held := b.issueGrant(global, 3000, "")
+	owner := &waiter{source: "ready", priority: true, priorityKey: "ready", priorityRate: 50000}
+	b.reservePriority(owner, 50000)
+	b.settlePriority(b.issueGrant(owner, 50000, ""), 50000)
+	owner.elem = b.priorityTiny.PushBack(owner)
+	global.elem = b.priorityTiny.PushBack(global)
+	defer b.priorityTiny.Init()
+	if got := b.selected(); got != owner.elem {
+		t.Fatal("Global should wait while its share is only 1 B/s")
+	}
+	idle.waiting = 0
+	a.refreshBestEffortLocked()
+	if got := b.selected(); got != global.elem {
+		t.Fatal("Global remained behind the ready owner after the idle share became available")
+	}
+	b.settlePriority(held, 1500)
+	if got := b.selected(); got != global.elem {
+		t.Fatal("a pre-change grant settlement restored stale debt")
+	}
+}
+
 func TestSubpoolPriorityStateStaysBoundedAcrossPoolChurn(t *testing.T) {
 	parent := Policy{Rate: 100, Burst: 100}
 	manager, c := makeSubpoolManager(t, parent, 8, 8)
@@ -636,7 +908,7 @@ func TestSubpoolPriorityStateStaysBoundedAcrossPoolChurn(t *testing.T) {
 
 func TestSubpoolLendingReclaimsNextGrantWithoutRevokingBlockedBorrower(t *testing.T) {
 	parent := Policy{Rate: 100, Burst: 100}
-	manager, c := makeSubpoolManager(t, parent, 8, 3)
+	manager, c := makeSubpoolManager(t, parent, 8, 4)
 	if err := manager.ConfigureWithLending(parent, []SubpoolPolicy{
 		{Name: "owner", Policy: Policy{Rate: 100, Burst: 100}, ReservedRateBytesPerSecond: 100},
 		{Name: "borrower-a", Policy: Policy{Rate: 200, Burst: 200}},
@@ -696,7 +968,7 @@ func TestSubpoolLendingReclaimsNextGrantWithoutRevokingBlockedBorrower(t *testin
 
 func TestSubpoolLendingKeepsLaneForReturningOwnerWithReservedBorrowers(t *testing.T) {
 	parent := Policy{Rate: 100, Burst: 100}
-	m, c := makeSubpoolManager(t, parent, 6, 4)
+	m, c := makeSubpoolManager(t, parent, 6, 5)
 	if err := m.ConfigureWithLending(parent, []SubpoolPolicy{
 		{Name: "a", Policy: parent, ReservedRateBytesPerSecond: 30},
 		{Name: "b", Policy: parent, ReservedRateBytesPerSecond: 30},
@@ -718,10 +990,7 @@ func TestSubpoolLendingKeepsLaneForReturningOwnerWithReservedBorrowers(t *testin
 		defer func() { _ = grant.Settle(1) }()
 	}
 	excess := startSubpoolAcquire(func() (*SubpoolGrant, error) { return b.Acquire(ctx, 1) })
-	waitFor(t, func() bool {
-		queued, _ := m.budget.arbiter.queueStats()
-		return queued == 1
-	})
+	waitFor(t, func() bool { return m.Snapshot().Waiters == 1 })
 	grant, err := owner.Acquire(ctx, 1)
 	if err != nil {
 		t.Fatalf("returning owner blocked by reserved borrowers: %v", err)
@@ -738,7 +1007,7 @@ func TestSubpoolLendingKeepsLaneForReturningOwnerWithReservedBorrowers(t *testin
 	}
 }
 
-func TestSubpoolLendingReclaimsQueuedBorrowersPartialCredit(t *testing.T) {
+func TestSubpoolLendingReclaimsRateWithoutRevokingBorrowersPaidCredit(t *testing.T) {
 	parent := Policy{Rate: 100, Burst: 100}
 	manager, c := makeSubpoolManager(t, parent, 8, 3)
 	if err := manager.ConfigureWithLending(parent, []SubpoolPolicy{
@@ -772,6 +1041,15 @@ func TestSubpoolLendingReclaimsQueuedBorrowersPartialCredit(t *testing.T) {
 	})
 	waitFor(t, func() bool { return manager.Snapshot().Waiters == 2 })
 	refillSubpoolParent(t, manager, c, parent, 500*time.Millisecond)
+	waitFor(t, func() bool { return manager.Snapshot().ReservedBytes == 100 })
+	select {
+	case got := <-borrowerResult:
+		t.Fatalf("borrower received new credit before the returning owner: %+v", got)
+	default:
+	}
+	// The returning owner gets all new credit; the 50 already paid to
+	// the paused borrower is not revoked to satisfy its atomic grant.
+	refillSubpoolParent(t, manager, c, parent, 500*time.Millisecond)
 	reclaimed := receiveSubpool(t, ownerResult)
 	if reclaimed.err != nil || reclaimed.grant == nil || reclaimed.grant.Size() != 100 {
 		t.Fatalf("owner did not get the first usable grant: %+v", reclaimed)
@@ -780,7 +1058,7 @@ func TestSubpoolLendingReclaimsQueuedBorrowersPartialCredit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	refillSubpoolParent(t, manager, c, parent, time.Second)
+	refillSubpoolParent(t, manager, c, parent, 500*time.Millisecond)
 	resumed := receiveSubpool(t, borrowerResult)
 	if resumed.err != nil || resumed.grant == nil || resumed.grant.Size() != 100 {
 		t.Fatalf("borrower did not resume: %+v", resumed)
@@ -794,12 +1072,86 @@ func TestSubpoolLendingReclaimsQueuedBorrowersPartialCredit(t *testing.T) {
 	pools := manager.LiveSubpoolSnapshots()
 	if len(pools) != 2 || pools[0].Name != "borrower" || pools[0].ReservedDemandReadyEvents != 0 ||
 		pools[1].Name != "owner" || pools[1].ReservedDemandReadyEvents != 1 || pools[1].LastReservedDemandReady.IsZero() {
-		t.Fatalf("reclaim should be visible only for the returning owner: %+v", pools)
+		t.Fatalf("readiness should be visible only for the returning owner: %+v", pools)
+	}
+	if !pools[0].LastShareReduction.IsZero() || pools[1].LastShareReduction.IsZero() || pools[1].LastShareReductionBytesPerSecond != 100 {
+		t.Fatalf("the returning owner should remove 100 B/s of shared scheduling rate: %+v", pools)
 	}
 }
 
 // Run with -benchtime=100x. The benchmark measures the time from submitting
 // ready owner work to its first usable body-byte grant, not transport latency.
+func TestReturningOwnerEntersByteQueueBeforeCallerResumes(t *testing.T) {
+	parent := Policy{Rate: 100_000_000, Burst: MaxChunk}
+	m, clock := makeSubpoolManager(t, parent, 8, 8)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := m.ConfigureWithLending(parent, []SubpoolPolicy{
+		{Name: "media", Policy: parent, ReservedRateBytesPerSecond: 60_000_000},
+		{Name: "exports", Policy: Policy{Rate: parent.Rate, Burst: 2 * MaxChunk}, ReservedRateBytesPerSecond: 40_000_000},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	media, err := m.Select("media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exports, err := m.Select("exports")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(time.Second)
+	held, err := exports.AcquireAtLeast(ctx, MaxChunk, MaxChunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	borrower := startSubpoolAcquire(func() (*SubpoolGrant, error) {
+		return exports.AcquireAtLeast(ctx, MaxChunk, MaxChunk)
+	})
+	waitFor(t, func() bool { return m.Snapshot().Waiters == 1 })
+	child, err := media.class.budget.AcquireAtLeast(ctx, MaxChunk, MaxChunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := m.budget.arbiter
+	req := &parentRequest{ctx: ctx, source: "media", want: MaxChunk, minimum: MaxChunk, ready: make(chan error, 1)}
+	a.parent.mu.Lock()
+	req.elem = a.queueForLocked(req.source).waiters.PushBack(req)
+	a.queued++
+	a.pumpLocked()
+	element := a.parent.selected()
+	var selected string
+	if element != nil {
+		selected = element.Value.(*waiter).source
+	}
+	a.parent.mu.Unlock()
+	defer a.cancel(req)
+	if err := <-req.ready; err != nil || selected != "media" {
+		t.Fatalf("returning owner ready but missing from byte selection: selected %q, error %v", selected, err)
+	}
+	refillSubpoolParent(t, m, clock, parent, time.Millisecond)
+	if err := a.start(req); err != nil {
+		t.Fatal(err)
+	}
+	grant, err := a.parent.acquireEnrolled(ctx, MaxChunk, MaxChunk, false, req.source, false, "", 0, false, req.waiter)
+	a.parentReturned(req.permit, err == nil)
+	if err != nil {
+		t.Fatalf("Exports obtained the next refill ahead of the returning owner: %v", err)
+	}
+	if err := errors.Join(grant.Settle(MaxChunk), child.Settle(MaxChunk), held.Settle(MaxChunk)); err != nil {
+		t.Fatal(err)
+	}
+	a.release(req.permit)
+	refillSubpoolParent(t, m, clock, parent, time.Millisecond)
+	result := <-borrower
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	if err := result.grant.Settle(MaxChunk); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSubpoolReclaimsFullReservationUnderSustainedDemand(t *testing.T) {
 	const (
 		mediaRate   = 60_000_000
@@ -832,27 +1184,37 @@ func TestSubpoolReclaimsFullReservationUnderSustainedDemand(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.advance(time.Second)
-			var borrowed *SubpoolGrant
-			var warmedBytes int64
-			if scenario != "no_prior_borrow" {
-				borrowed, err = exports.AcquireAtLeast(ctx, MaxChunk, MaxChunk)
-				if err != nil {
-					t.Fatal(err)
-				}
-				warmedBytes = MaxChunk
-				if scenario == "settled_borrow" {
-					if err := borrowed.Settle(warmedBytes); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			for remaining := parent.Burst - warmedBytes; remaining > 0; remaining -= MaxChunk {
+			for remaining := parent.Burst; remaining > 0; remaining -= MaxChunk {
 				drain, err := manager.AcquireAtLeast(ctx, MaxChunk, MaxChunk)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if err := drain.Settle(MaxChunk); err != nil {
 					t.Fatal(err)
+				}
+			}
+			var borrowed *SubpoolGrant
+			var warmedBytes int64
+			if scenario != "no_prior_borrow" {
+				const warmSteps = 5
+				for tick := range warmSteps {
+					refillSubpoolParent(t, manager, c, parent, step)
+					grant, err := exports.AcquireAtLeast(ctx, chunk, chunk)
+					if err != nil {
+						t.Fatal(err)
+					}
+					warmedBytes += grant.Size()
+					if tick == warmSteps-1 && scenario == "blocked_borrow" {
+						borrowed = grant
+					} else if err := grant.Settle(chunk); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// The parent burst was empty: this was new rate credit,
+				// not a one-off grant from previously accumulated tokens.
+				reserved := exportsRate * int64(warmSteps*step) / int64(time.Second)
+				if warmedBytes <= reserved {
+					t.Fatalf("Exports obtained %d bytes before cutover, want excess over its %d reserved bytes", warmedBytes, reserved)
 				}
 			}
 			excess := startParentAcquire(func() (*TieredGrant, error) {
@@ -876,7 +1238,7 @@ func TestSubpoolReclaimsFullReservationUnderSustainedDemand(t *testing.T) {
 				waitFor(t, func() bool { return manager.Snapshot().Waiters == 4+i })
 			}
 			firstMedia := -1
-			var mediaBytes, lastMediaBytes int64
+			var mediaBytes, exportsBytes, lastMediaBytes int64
 			var recovery time.Duration
 			for tick := range int(window / step) {
 				refillSubpoolParent(t, manager, c, parent, step)
@@ -892,6 +1254,7 @@ func TestSubpoolReclaimsFullReservationUnderSustainedDemand(t *testing.T) {
 					}
 				case result = <-exportsReady[0]:
 					pool, ready = exports, &exportsReady
+					exportsBytes += chunk
 				case extra := <-excess:
 					t.Fatalf("direct-global work received competing excess during full reservation demand: %+v", extra)
 				case <-time.After(time.Second):
@@ -906,6 +1269,11 @@ func TestSubpoolReclaimsFullReservationUnderSustainedDemand(t *testing.T) {
 				ready[0], ready[1] = ready[1], queue(pool)
 				waitFor(t, func() bool { return manager.Snapshot().Waiters == 5 })
 				elapsed := time.Duration(tick+1) * step
+				reservedExports := exportsRate * int64(elapsed) / int64(time.Second)
+				if exportsBytes > reservedExports+2*chunk {
+					t.Fatalf("Exports still received excess after owner became ready: at %v got %d new bytes, reservation allows %d plus two quanta",
+						elapsed, exportsBytes, reservedExports)
+				}
 				if elapsed%rateWindow == 0 {
 					target := mediaRate * int64(rateWindow) / int64(time.Second)
 					got := mediaBytes - lastMediaBytes
@@ -930,12 +1298,13 @@ func TestSubpoolReclaimsFullReservationUnderSustainedDemand(t *testing.T) {
 			} else if first > baselineFirst+step || recovery > baselineRecovery+rateWindow {
 				t.Fatalf("recovery lagged baseline: first=%v (baseline %v), rate=%v (baseline %v)", first, baselineFirst, recovery, baselineRecovery)
 			}
-			t.Logf("first usable grant=%v; reserved rate confirmed=%v; no competing excess during %v", first, recovery, window)
+			t.Logf("warmup Exports=%d bytes; first usable owner grant=%v; reserved rate confirmed=%v; no excess beyond two scheduling quanta from first refill (%v) through %v",
+				warmedBytes, first, recovery, step, window)
 			if scenario == "blocked_borrow" {
 				if got := manager.Snapshot().Outstanding; got != 1 {
 					t.Fatalf("outstanding borrower authorization = %d, want 1", got)
 				}
-				if err := borrowed.Settle(MaxChunk); err != nil {
+				if err := borrowed.Settle(chunk); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -952,7 +1321,7 @@ func TestSubpoolReclaimsFullReservationUnderSustainedDemand(t *testing.T) {
 			// of skew, but require exact parent/child conservation.
 			tolerance := uint64(MaxChunk + 2*chunk)
 			if m, e, p := media.Snapshot().ChargedBytes, exports.Snapshot().ChargedBytes, manager.Snapshot().ChargedBytes; m < 6_000_000-tolerance ||
-				m > 6_000_000+tolerance || m+e != 10_000_000+uint64(warmedBytes) || p != 10_000_000+uint64(parent.Burst) {
+				m > 6_000_000+tolerance || m+e != 10_000_000+uint64(warmedBytes) || p != 10_000_000+uint64(parent.Burst+warmedBytes) {
 				t.Fatalf("100ms settled bytes including warm-up: media=%d exports=%d parent=%d", m, e, p)
 			}
 		})
@@ -1307,12 +1676,11 @@ func TestDormantReservationLeavesAllSharedSlotsAvailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slot, err := owner.ReserveTransfer(); !errors.Is(err, ErrQueueFull) {
-		if slot != nil {
-			slot.Release()
-		}
-		t.Fatalf("dormant reservation took an owner slot from a full parent: %v", err)
+	sibling, err := owner.ReserveTransfer()
+	if err != nil {
+		t.Fatalf("named sibling refused despite idle child and parent credit: %v", err)
 	}
+	sibling.Release()
 	if err := m.ConfigureWithLending(parent, policies, true); err != nil {
 		t.Fatal(err)
 	}
@@ -1325,11 +1693,15 @@ func TestDormantReservationLeavesAllSharedSlotsAvailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	shared[0].Release()
+	rejected := m.Snapshot().QueueRejected
 	if extra, err := m.ReserveTransfer(); !errors.Is(err, ErrQueueFull) {
 		if extra != nil {
 			extra.Release()
 		}
 		t.Fatalf("off-switch granted new admission before excess drained: %v", err)
+	}
+	if got := m.Snapshot().QueueRejected; got != rejected+1 {
+		t.Fatalf("parent saturation counted %d refusals, want 1", got-rejected)
 	}
 	slot.Release()
 	replacement, err := m.ReserveTransfer()
@@ -1337,6 +1709,416 @@ func TestDormantReservationLeavesAllSharedSlotsAvailable(t *testing.T) {
 		t.Fatalf("ordinary slot not restored after excess drained: %v", err)
 	}
 	replacement.Release()
+}
+
+func TestHardCapDirectTrafficGetsAdmissionWhenNamedSourcesFillParent(t *testing.T) {
+	parent := Policy{Rate: 10_000, Burst: MaxChunk}
+	m, c := makeSubpoolManager(t, parent, MaxWaiters, MaxOutstanding)
+	var policies []SubpoolPolicy
+	for i := range MaxWaiters/MaxClassWaiters + 1 {
+		policies = append(policies, SubpoolPolicy{Name: fmt.Sprintf("pool%d", i), Policy: parent})
+	}
+	if err := m.ConfigureWithLending(parent, policies, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, policy := range policies[:len(policies)-1] {
+		pool, err := m.Select(policy.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range MaxClassWaiters {
+			slot, err := pool.ReserveTransfer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer slot.Release()
+		}
+	}
+	sibling, err := m.Select(policies[len(policies)-1].Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	siblingSlot, err := sibling.ReserveTransfer()
+	if err != nil {
+		t.Fatalf("idle named sibling refused when other named sources filled parent: %v", err)
+	}
+	defer siblingSlot.Release()
+	c.advance(time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	siblingGrant, err := siblingSlot.Acquire(ctx, 1)
+	if err != nil {
+		t.Fatalf("idle named sibling could not obtain a grant: %v", err)
+	}
+	if err := siblingGrant.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+	slot, err := m.ReserveTransfer()
+	if err != nil {
+		t.Fatalf("direct-global source refused despite idle parent credit: %v", err)
+	}
+	defer slot.Release()
+	grant, err := slot.Acquire(ctx, 1)
+	if err != nil {
+		t.Fatalf("direct-global grant refused: %v", err)
+	}
+	if err := grant.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHardCapProtectsPhysicalGrantRoomUnderSaturation(t *testing.T) {
+	parent := Policy{Rate: 100_000, Burst: MaxChunk}
+	m, c := makeSubpoolManager(t, parent, MaxWaiters, MaxOutstanding)
+	const busyPools = MaxOutstanding / MaxClassOutstanding
+	policies := make([]SubpoolPolicy, busyPools+1)
+	for i := range policies {
+		policies[i] = SubpoolPolicy{Name: fmt.Sprintf("pool-%02d", i), Policy: parent}
+	}
+	if err := m.Configure(parent, policies); err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	settle := func(g PacingGrant) {
+		if err := g.Settle(1); err != nil {
+			t.Error(err)
+		}
+	}
+	saturated, err := m.Select(policies[busyPools-1].Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := saturated.ReserveTransfer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocked.Release()
+	for i := range busyPools {
+		pool, err := m.Select(policies[i].Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := MaxClassOutstanding
+		if i == busyPools-1 {
+			n -= 2
+		}
+		for range n {
+			grant, err := pool.Acquire(ctx, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer settle(grant)
+		}
+	}
+	if got := m.Snapshot().Outstanding; got != MaxOutstanding-2 {
+		t.Fatalf("parent has %d grants, want %d", got, MaxOutstanding-2)
+	}
+	blockCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	blockResult := make(chan error, 1)
+	go func() {
+		g, err := blocked.Acquire(blockCtx, 1)
+		if g != nil {
+			_ = g.Settle(0)
+		}
+		blockResult <- err
+	}()
+	for m.Snapshot().Waiters == 0 {
+		select {
+		case err := <-blockResult:
+			t.Fatalf("another busy-source grant consumed protected headroom: %v", err)
+		case <-ctx.Done():
+			t.Fatal("busy-source grant never queued")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	idle, err := m.Select(policies[busyPools].Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reserve := range []func() (PacingTransferSlot, error){idle.PacingReserveTransfer, m.PacingReserveTransfer} {
+		slot, err := reserve()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer slot.Release()
+		grant, err := slot.Acquire(ctx, 1)
+		if err != nil {
+			t.Fatalf("idle source could not obtain its first grant: %v", err)
+		}
+		defer settle(grant)
+	}
+	if got := m.Snapshot().Outstanding; got != MaxOutstanding {
+		t.Fatalf("parent has %d grants, want %d", got, MaxOutstanding)
+	}
+	stop()
+	if err := <-blockResult; !errors.Is(err, context.Canceled) {
+		t.Fatalf("busy-source wait ended with %v", err)
+	}
+}
+
+func TestFirstHardCapPoolProtectsGrantRoomWhileFlatGrantsDrain(t *testing.T) {
+	parent := Policy{Rate: 100_000, Burst: MaxChunk}
+	m, c := makeSubpoolManager(t, parent, 4, 4)
+	flat, err := m.SelectGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	settle := func(g PacingGrant) {
+		if err := g.Settle(1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acquire := func(pacer PacingBudget) PacingGrant {
+		t.Helper()
+		g, err := pacer.PacingAcquire(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	defer settle(acquire(flat))
+	defer settle(acquire(flat))
+	defer settle(acquire(flat))
+	fourth := acquire(flat)
+	policies := []SubpoolPolicy{{Name: "media", Policy: parent}}
+	pub, err := m.PrepareConfigurationWithLending(parent, policies, false)
+	if pub != nil {
+		pub.Release()
+	}
+	if !errors.Is(err, ErrGrantHeadroom) {
+		t.Fatalf("activation without a free slot for the idle pool: %v", err)
+	}
+	settle(fourth)
+	pub, err = m.PrepareConfigurationWithLending(parent, policies, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pub.Release()
+	pub.CommitWith(nil)
+	media, err := m.Select("media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Second)
+	defer settle(acquire(media))
+	if got := m.Snapshot().Outstanding; got != 4 {
+		t.Fatalf("parent has %d grants, want three flat and one Media", got)
+	}
+}
+
+func TestActivationProtectsGrantRoomAcrossOutstandingFlatGrants(t *testing.T) {
+	parent := Policy{Rate: 100_000, Burst: MaxChunk}
+	m, c := makeSubpoolManager(t, parent, MaxWaiters, MaxOutstanding)
+	flat, err := m.SelectGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants := make([]PacingGrant, 0, MaxOutstanding)
+	for range MaxOutstanding {
+		grant, err := flat.PacingAcquire(context.Background(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grants = append(grants, grant)
+	}
+	defer func() {
+		for _, grant := range grants {
+			if grant != nil {
+				_ = grant.Settle(1)
+			}
+		}
+	}()
+	policies := []SubpoolPolicy{
+		{Name: "owner", Policy: parent, ReservedRateBytesPerSecond: parent.Rate},
+		{Name: "best-effort", Policy: parent},
+	}
+	if err := m.ConfigureWithLending(parent, policies, true); !errors.Is(err, ErrGrantHeadroom) {
+		t.Fatalf("immediate activation with all grants occupied: %v", err)
+	}
+	if publication, err := m.PrepareConfigurationWithLending(parent, policies, true); !errors.Is(err, ErrGrantHeadroom) {
+		if publication != nil {
+			publication.Release()
+		}
+		t.Fatalf("staged activation with all grants occupied: %v", err)
+	}
+	if m.LendingEnabled() || m.Snapshot().Outstanding != MaxOutstanding {
+		t.Fatal("rejected activation changed live policy or invalidated old grants")
+	}
+	for i := range 2 {
+		if err := grants[i].Settle(1); err != nil {
+			t.Fatal(err)
+		}
+		grants[i] = nil
+	}
+	publication, err := m.PrepareConfigurationWithLending(parent, policies, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer publication.Release()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	if grant, err := flat.PacingAcquire(ctx, 1); !errors.Is(err, context.DeadlineExceeded) {
+		if grant != nil {
+			_ = grant.Settle(0)
+		}
+		cancel()
+		t.Fatalf("admitted flat path reused the staged owner's grant slot: %v", err)
+	}
+	cancel()
+	publication.CommitWith(nil)
+	publication.Release()
+	c.advance(time.Second)
+	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	sibling, err := m.Select("best-effort")
+	if err != nil {
+		t.Fatal(err)
+	}
+	siblingGrant, err := sibling.PacingAcquire(ctx, 1)
+	if err != nil {
+		t.Fatalf("best-effort pool could not use idle parent credit: %v", err)
+	}
+	defer func() {
+		if err := siblingGrant.Settle(1); err != nil {
+			t.Error(err)
+		}
+	}()
+	owner, err := m.Select("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot, err := owner.ReserveTransfer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slot.Release()
+	grant, err := slot.Acquire(ctx, 1)
+	if err != nil {
+		t.Fatalf("owner did not progress with all remaining old grants still outstanding: %v", err)
+	}
+	if err := grant.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPreparedReservationChangePreservesLiveOwnerGrant(t *testing.T) {
+	parent := Policy{Rate: 100, Burst: 100}
+	m, c := makeSubpoolManager(t, parent, 8, 3)
+	flat, err := m.SelectGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	acquire := func(pacer PacingBudget) PacingGrant {
+		t.Helper()
+		g, err := pacer.PacingAcquire(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	settle := func(g PacingGrant) {
+		t.Helper()
+		if err := g.Settle(1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy := acquire(flat)
+	defer settle(legacy)
+	old := []SubpoolPolicy{
+		{Name: "media", Policy: parent, ReservedRateBytesPerSecond: 100},
+		{Name: "exports", Policy: parent},
+	}
+	if err := m.ConfigureWithLending(parent, old, true); err != nil {
+		t.Fatal(err)
+	}
+	next := []SubpoolPolicy{
+		{Name: "media", Policy: parent},
+		{Name: "exports", Policy: parent, ReservedRateBytesPerSecond: 100},
+	}
+	p, err := m.PrepareConfigurationWithLending(parent, next, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Release()
+	media, err := m.Select("media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Second)
+	defer settle(acquire(media))
+	p.CommitWith(nil)
+	exports, err := m.Select("exports")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer settle(acquire(exports))
+	if got := m.Snapshot().Outstanding; got != 3 {
+		t.Fatalf("got %d outstanding grants, want legacy and both owners", got)
+	}
+}
+
+func TestLendingRestoresGrantHeadroomWhenAnOwnerSettles(t *testing.T) {
+	const limit = 4
+	parent := Policy{Rate: 100, Burst: 100}
+	m, c := makeSubpoolManager(t, parent, 8, limit)
+	if err := m.ConfigureWithLending(parent, []SubpoolPolicy{
+		{Name: "media", Policy: parent, ReservedRateBytesPerSecond: 60},
+		{Name: "exports", Policy: parent, ReservedRateBytesPerSecond: 40},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	media, err := m.Select("media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exports, err := m.Select("exports")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	c.advance(time.Second)
+	acquire := func(pacer PacingBudget) PacingGrant {
+		t.Helper()
+		grant, err := pacer.PacingAcquire(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return grant
+	}
+	settle := func(grant PacingGrant) {
+		t.Helper()
+		if err := grant.Settle(1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range limit - 2 {
+		shared := acquire(m)
+		defer settle(shared)
+	}
+	first := acquire(media)
+	defer settle(acquire(exports))
+	settle(first)
+
+	wait, stop := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer stop()
+	if grant, err := exports.PacingAcquire(wait, 1); !errors.Is(err, context.DeadlineExceeded) {
+		if grant != nil {
+			_ = grant.Settle(0)
+		}
+		t.Fatalf("exports consumed the slot restored to media: %v", err)
+	}
+	returning := acquire(media)
+	defer settle(returning)
+	if got := m.Snapshot().Outstanding; got != limit {
+		t.Fatalf("outstanding = %d, want %d", got, limit)
+	}
 }
 
 func TestSubpoolLendingCancellationCloseAndValidation(t *testing.T) {
@@ -1559,7 +2341,7 @@ func TestPreparedSubpoolConfigurationProtectsCandidateBurst(t *testing.T) {
 
 func TestSubpoolReferencesAreBounded(t *testing.T) {
 	policy := Policy{Rate: 1, Burst: 1}
-	m, _ := makeSubpoolManager(t, policy, 3, 3)
+	m, c := makeSubpoolManager(t, policy, 3, 3)
 	if err := m.Configure(policy, []SubpoolPolicy{{Name: "bounded", Policy: policy}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1578,6 +2360,21 @@ func TestSubpoolReferencesAreBounded(t *testing.T) {
 	if _, err := pool.ProtectMinimumBurst(1); !errors.Is(err, ErrQueueFull) {
 		t.Fatalf("reference overflow = %v", err)
 	}
+	slot, err := pool.ReserveTransfer()
+	if err != nil {
+		t.Fatalf("first transfer blocked by unrelated references: %v", err)
+	}
+	c.advance(time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	grant, err := slot.Acquire(ctx, 1)
+	if err != nil {
+		t.Fatalf("first transfer grant blocked by unrelated references: %v", err)
+	}
+	if err := grant.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+	slot.Release()
 	for _, lease := range leases {
 		lease.Release()
 	}
@@ -1586,6 +2383,56 @@ func TestSubpoolReferencesAreBounded(t *testing.T) {
 		t.Fatalf("references did not drain: %v", err)
 	}
 	last.Release()
+}
+
+func TestAdmittedTransfersShareOneReferencePerTransfer(t *testing.T) {
+	policy := Policy{Rate: 100, Burst: 100}
+	m, c := makeSubpoolManager(t, policy, 9, 9)
+	if err := m.Configure(policy, []SubpoolPolicy{{Name: "bulk", Policy: policy}}); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := m.Select("bulk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := pool.ReserveTransfer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Release()
+	second, err := pool.ReserveTransfer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Release()
+	for i := 0; i < MaxSubpoolReferences-2; i++ {
+		lease, err := pool.ProtectMinimumBurst(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lease.Release()
+	}
+	c.advance(time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	a, err := first.Acquire(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := second.Acquire(ctx, 1)
+	if err != nil {
+		t.Fatalf("second admitted slot raced for another reference: %v", err)
+	}
+	first.Release()
+	if err := a.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Snapshot(); got.ChargedBytes != 2 || got.Outstanding != 0 {
+		t.Fatalf("both slots did not settle independently: %+v", got)
+	}
 }
 
 func TestSubpoolChildHardCapAndSharedParentWithDirectTraffic(t *testing.T) {
@@ -1753,6 +2600,620 @@ func TestPreparedSubpoolTuningKeepsRetainedIdentitySelectable(t *testing.T) {
 	}
 	if selected, err := manager.Select("retained"); err != nil || selected != pool {
 		t.Fatalf("tuning replaced retained identity: %p %v", selected, err)
+	}
+}
+
+func TestPreparedSubpoolFirstEnableStartsFullWithoutRefillingLater(t *testing.T) {
+	initial, enabled := Policy{Rate: 1, Burst: 64}, Policy{Rate: 1, Burst: 128}
+	m, _ := makeSubpoolManager(t, initial, 8, 8)
+	publish := func(policy Policy, active bool, callback func()) {
+		t.Helper()
+		prepared, err := m.PrepareConfiguration(policy, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer prepared.Release()
+		prepared.SetEnabled(active)
+		prepared.CommitWith(callback)
+	}
+	publish(enabled, true, nil)
+	if available := m.Snapshot().AvailableBytes; available != enabled.Burst {
+		t.Fatalf("first enable had %d of %d byte credit", available, enabled.Burst)
+	}
+	flat, err := m.SelectGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := flat.PacingAcquire(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := grant.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+	publish(enabled, false, nil)
+	publish(enabled, true, nil)
+	if available := m.Snapshot().AvailableBytes; available != enabled.Burst-1 {
+		t.Fatalf("reenable refilled parent credit: %d", available)
+	}
+}
+
+func TestPreparedSubpoolContinuousParentTuningKeepsGlobalAdmission(t *testing.T) {
+	policy := Policy{Rate: 100, Burst: 100}
+	m, _ := makeSubpoolManager(t, policy, 8, 8)
+	children := []SubpoolPolicy{{Name: "retained", Policy: policy}}
+	if err := m.Configure(policy, children); err != nil {
+		t.Fatal(err)
+	}
+	next := Policy{Rate: 200, Burst: 100}
+	prepared, err := m.PrepareConfiguration(next, children)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Release()
+	prepared.KeepAdmissionOpen()
+	prepared.CommitWith(func() {
+		selected, err := m.SelectGlobal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		slot, err := selected.PacingReserveTransfer()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer slot.Release()
+		grant, err := slot.Acquire(context.Background(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := grant.Settle(1); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestFlatHandlesJoinGlobalGrantQueueOnFirstPoolPublication(t *testing.T) {
+	for _, lending := range []bool{false, true} {
+		t.Run(fmt.Sprint(lending), func(t *testing.T) {
+			policy := Policy{Rate: 1000, Burst: 100}
+			m, _ := makeSubpoolManager(t, policy, 9, 9)
+			flat, err := m.SelectGlobal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			slot, err := flat.PacingReserveTransfer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer slot.Release()
+			old, err := slot.Acquire(context.Background(), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := m.ConfigureWithLending(policy, []SubpoolPolicy{{
+				Name: "owner", Policy: policy, ReservedRateBytesPerSecond: 600,
+			}}, lending); err != nil {
+				t.Fatal(err)
+			}
+			if err := old.Settle(1); err != nil {
+				t.Fatal(err)
+			}
+			global, err := m.SelectGlobal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range m.budget.arbiter.perActive {
+				grant, err := global.PacingAcquire(context.Background(), 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := grant.Settle(1); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			if grant, err := slot.AcquireAtLeast(ctx, 1, 1); !errors.Is(err, context.DeadlineExceeded) {
+				if grant != nil {
+					_ = grant.Settle(0)
+				}
+				t.Fatalf("old flat slot bypassed the active global limit: %v", err)
+			}
+		})
+	}
+}
+
+func TestRetainedFlatGrantUsesGlobalHeadroomOnActivation(t *testing.T) {
+	for _, lending := range []bool{false, true} {
+		t.Run(fmt.Sprint(lending), func(t *testing.T) {
+			policy := Policy{Rate: 1000, Burst: 100}
+			m, _ := makeSubpoolManager(t, policy, MaxTieredWaiters, MaxTieredGrants)
+			flat, err := m.SelectGlobal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var children []SubpoolPolicy
+			for i := range MaxTieredTransferSlots / MaxClassWaiters {
+				children = append(children, SubpoolPolicy{Name: fmt.Sprintf("owner-%d", i), Policy: policy})
+			}
+			if err := m.ConfigureWithLending(policy, children, lending); err != nil {
+				t.Fatal(err)
+			}
+			global, err := m.SelectGlobal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			globalSlot, err := global.PacingReserveTransfer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer globalSlot.Release()
+			for _, child := range children {
+				pool, err := m.Select(child.Name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				slots := MaxClassWaiters
+				if child.Name == children[0].Name {
+					slots--
+				}
+				for range slots {
+					slot, err := pool.PacingReserveTransfer()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer slot.Release()
+				}
+			}
+			if slot, err := global.PacingReserveTransfer(); !errors.Is(err, ErrQueueFull) {
+				if slot != nil {
+					slot.Release()
+				}
+				t.Fatalf("new Global transfer = %v, want queue full", err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			grant, err := flat.PacingAcquireAtLeast(ctx, 1, 1)
+			if err != nil {
+				t.Fatalf("retained flat GET could not reach the Global grant lane: %v", err)
+			}
+			if err := grant.Settle(1); err != nil {
+				t.Fatal(err)
+			}
+			if got := m.Snapshot(); got.Transfers != MaxTieredTransferSlots || got.Outstanding != 0 {
+				t.Fatalf("retained flat grant changed admission or failed to settle: %+v", got)
+			}
+		})
+	}
+}
+
+func TestRetainedFlatGrantContinuesWithFullGlobalArbiterQueue(t *testing.T) {
+	policy := Policy{Rate: 1000, Burst: 100}
+	m, _ := makeSubpoolManager(t, policy, MaxTieredWaiters, 9)
+	flat, err := m.SelectGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := flat.PacingAcquire(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := original.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ConfigureWithLending(policy, []SubpoolPolicy{{Name: "media", Policy: policy}}, false); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		grant, err := m.Acquire(t.Context(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = grant.Settle(0) }()
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pending := make([]<-chan parentAcquireResult, MaxClassWaiters)
+	for i := range pending {
+		pending[i] = startParentAcquire(func() (*TieredGrant, error) { return m.Acquire(ctx, 1) })
+	}
+	a := m.budget.arbiter
+	waitFor(t, func() bool {
+		a.parent.mu.Lock()
+		defer a.parent.mu.Unlock()
+		return a.queued == MaxClassWaiters
+	})
+	grant, err := flat.PacingAcquire(t.Context(), 1)
+	if err != nil {
+		t.Fatalf("retained flat response could not continue despite available parent credit: %v", err)
+	}
+	if err := grant.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	for _, result := range pending {
+		if got := receiveParent(t, result); !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("queued Global grant = %+v, want cancellation", got)
+		}
+	}
+}
+
+func TestRetainedFlatGrantUsesGlobalWaiterLane(t *testing.T) {
+	policy := Policy{Rate: 100, Burst: 100}
+	m, c := makeSubpoolManager(t, policy, 3, 8)
+	flat, err := m.SelectGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ConfigureWithLending(policy, []SubpoolPolicy{
+		{Name: "media", Policy: policy}, {Name: "exports", Policy: policy},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Second)
+	held, err := flat.PacingAcquire(t.Context(), policy.Burst)
+	if err != nil || held.Size() != policy.Burst {
+		t.Fatalf("exhaust parent credit: grant %v, error %v", held, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	waiters := make([]<-chan subpoolAcquireResult, 0, 2)
+	for _, name := range []string{"media", "exports"} {
+		pool, err := m.Select(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waiters = append(waiters, startSubpoolAcquire(func() (*SubpoolGrant, error) {
+			return pool.Acquire(ctx, 1)
+		}))
+	}
+	b := m.budget.parent
+	waitFor(t, func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.waiterCount() == 2
+	})
+	flatResult := make(chan error, 1)
+	go func() {
+		grant, err := flat.PacingAcquire(ctx, 1)
+		if err == nil {
+			err = grant.Settle(1)
+		}
+		flatResult <- err
+	}()
+	waitFor(t, func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		select {
+		case err := <-flatResult:
+			t.Fatalf("flat acquisition left its waiter lane before credit was returned: %v", err)
+		default:
+		}
+		return b.waiterCount() == 3
+	})
+	if _, err := flat.PacingAcquire(ctx, 1); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("fourth waiter: got %v, want queue full", err)
+	}
+	if err := held.Settle(0); err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range waiters {
+		got := receiveSubpool(t, result)
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if err := got.grant.Settle(1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case err := <-flatResult:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("flat response failed to resume after credit was returned")
+	}
+}
+
+func TestPoolRolloverPreservesFirstTransferAdmission(t *testing.T) {
+	policy := Policy{Rate: 1000, Burst: 100}
+	m, clock := makeSubpoolManager(t, policy, MaxTieredWaiters, MaxTieredGrants)
+	old, replacement := make([]SubpoolPolicy, MaxTieredClasses), make([]SubpoolPolicy, MaxTieredClasses)
+	for i := range old {
+		old[i] = SubpoolPolicy{Name: fmt.Sprintf("old-%d", i), Policy: policy}
+		replacement[i] = SubpoolPolicy{Name: fmt.Sprintf("new-%d", i), Policy: policy}
+	}
+	if err := m.ConfigureWithLending(policy, old, false); err != nil {
+		t.Fatal(err)
+	}
+	var slots []PacingTransferSlot
+	acquire := func(b PacingBudget) {
+		t.Helper()
+		slot, err := b.PacingReserveTransfer()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(slot.Release)
+		slots = append(slots, slot)
+	}
+	global, err := m.SelectGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range MaxTieredTransferSlots {
+		acquire(global)
+	}
+	admit := func(policies []SubpoolPolicy) {
+		t.Helper()
+		for _, child := range policies {
+			pool, err := m.Select(child.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			acquire(pool)
+		}
+	}
+	admit(old)
+	if err := m.ConfigureWithLending(policy, replacement, false); err != nil {
+		t.Fatal(err)
+	}
+	admit(replacement)
+	if got := m.Snapshot(); got.Transfers != MaxTieredTransferSlots+2*MaxTieredClasses || got.Outstanding != 0 {
+		t.Fatalf("rollover admission: %+v", got)
+	}
+	clock.advance(time.Second)
+	initial, err := slots[0].AcquireAtLeast(t.Context(), policy.Burst, policy.Burst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := initial.Settle(initial.Size()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, len(slots))
+	for _, slot := range slots {
+		go func() {
+			grant, err := slot.Acquire(ctx, 1)
+			if grant != nil {
+				err = errors.Join(err, grant.Settle(0))
+			}
+			done <- err
+		}()
+	}
+	waitFor(t, func() bool { return m.Snapshot().Waiters == len(slots) })
+	a := m.budget.arbiter
+	a.parent.mu.Lock()
+	scheduled := a.totalWaiting + a.parent.legacyWaiters
+	parked := a.queued
+	a.parent.mu.Unlock()
+	if scheduled > MaxTieredWaiters || parked < len(slots)-MaxTieredWaiters {
+		t.Fatalf("rollover waiters: scheduled=%d parked=%d transfers=%d", scheduled, parked, len(slots))
+	}
+	cancel()
+	for range slots {
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("parked acquisition did not cancel: %v", err)
+		}
+	}
+}
+
+func TestQueuedFlatWaiterGetsBestEffortHeadroomOnActivation(t *testing.T) {
+	policy := Policy{Rate: 100, Burst: 1}
+	m, clock := makeSubpoolManager(t, policy, 9, 9)
+	flat, err := m.SelectGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	initial, err := flat.PacingAcquire(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := initial.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+	legacy := make(chan error, 1)
+	go func() {
+		grant, err := flat.PacingAcquireAtLeast(ctx, 1, 1)
+		if err == nil {
+			err = grant.Settle(1)
+		}
+		legacy <- err
+	}()
+	waitFor(t, func() bool { return m.Snapshot().Waiters == 1 })
+	if err := m.ConfigureWithLending(policy, []SubpoolPolicy{{
+		Name: "owner", Policy: policy, ReservedRateBytesPerSecond: 60,
+	}}, true); err != nil {
+		t.Fatal(err)
+	}
+	parent := m.budget.parent
+	parent.mu.Lock()
+	// One ready owner leaves 40 B/s to the best-effort queue.
+	owner := m.budget.arbiter.queueForLocked("owner")
+	owner.waiting++
+	m.budget.arbiter.refreshBestEffortLocked()
+	element := parent.priorityTiny.Front()
+	if element == nil {
+		parent.mu.Unlock()
+		t.Fatal("queued flat waiter was left behind the reservation queues")
+	}
+	w := element.Value.(*waiter)
+	source, key, rate := w.source, w.priorityKey, w.priorityRate
+	owner.waiting--
+	parent.mu.Unlock()
+	if source != globalParentSource || key != bestEffortParentSource || rate != 40 {
+		t.Fatalf("legacy waiter has source=%q key=%q rate=%d; want direct Global with 40 B/s headroom", source, key, rate)
+	}
+	refillSubpoolParent(t, m, clock, policy, 10*time.Millisecond)
+	if err := <-legacy; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFirstPoolSharesParentWaiterLimitWithFlatWaiters(t *testing.T) {
+	const limit = 4
+	parent := Policy{Rate: 100, Burst: 2}
+	m, clock := makeSubpoolManager(t, parent, limit, limit)
+	flat, err := m.SelectGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	for range limit - 2 {
+		g, err := flat.PacingAcquire(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer g.Settle(1)
+	}
+	legacy := make(chan error, limit)
+	var stops []context.CancelFunc
+	for i := range limit {
+		waitCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		stops = append(stops, stop)
+		go func() {
+			g, err := flat.PacingAcquire(waitCtx, 1)
+			if err == nil {
+				defer g.Settle(1)
+				<-waitCtx.Done()
+			}
+			legacy <- err
+		}()
+		waitFor(t, func() bool { return m.Snapshot().Waiters == i+1 })
+	}
+	children := []SubpoolPolicy{{Name: "owner", Policy: parent, ReservedRateBytesPerSecond: 100}}
+	for _, lending := range []bool{false, true} {
+		pub, err := m.PrepareConfigurationWithLending(parent, children, lending)
+		if pub != nil {
+			pub.Release()
+		}
+		if !errors.Is(err, errWaiterHeadroom) {
+			t.Fatalf("activation at full legacy waiter cap (lending=%t): %v", lending, err)
+		}
+	}
+	for _, stop := range stops[:2] {
+		stop()
+		if err := <-legacy; !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceling original waiter: %v", err)
+		}
+	}
+	publication, err := m.PrepareConfigurationWithLending(parent, children, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication.CommitWith(nil)
+	publication.Release()
+	slot, err := m.ReserveTransfer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slot.Release()
+	global := make(chan error, 1)
+	go func() {
+		g, err := slot.Acquire(ctx, 1)
+		if err == nil {
+			err = g.Settle(1)
+		}
+		global <- err
+	}()
+	waitFor(t, func() bool {
+		queued, running := m.budget.arbiter.queueStats()
+		return queued == 0 && running == 1
+	})
+	if got := m.Snapshot(); got.Waiters != limit-1 || got.Outstanding != limit-2 {
+		t.Fatalf("unexpected starting combined pressure: %+v", got)
+	}
+	owner, err := m.Select("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refillSubpoolParent(t, m, clock, parent, time.Second)
+	grant, err := owner.Acquire(ctx, 1)
+	if err != nil {
+		t.Fatalf("named source could not reach protected grant through full Global wait lanes: %v", err)
+	}
+	if err := grant.Settle(1); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := <-global; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	for range stops[2:] {
+		if err := <-legacy; err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPacingReservationIncreaseDropsOldVirtualDebt(t *testing.T) {
+	const rate = 100_000
+	parent := Policy{Rate: rate, Burst: MaxChunk}
+	m, clock := makeSubpoolManager(t, parent, 9, 9)
+	children := []SubpoolPolicy{
+		{Name: "media", Policy: parent, ReservedRateBytesPerSecond: 1},
+		{Name: "exports", Policy: parent, ReservedRateBytesPerSecond: rate / 2},
+	}
+	if err := m.ConfigureWithLending(parent, children, true); err != nil {
+		t.Fatal(err)
+	}
+	media, err := m.Select("media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exports, err := m.Select("exports")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	borrowed, err := media.AcquireAtLeast(ctx, MaxChunk, MaxChunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := borrowed.Settle(MaxChunk); err != nil {
+		t.Fatal(err)
+	}
+	children[0].ReservedRateBytesPerSecond = rate / 2
+	if err := m.ConfigureWithLending(parent, children, true); err != nil {
+		t.Fatal(err)
+	}
+	type served struct {
+		pool string
+		err  error
+	}
+	events := make(chan served, 3)
+	queue := func(name string, pool *Subpool) {
+		go func() {
+			g, err := pool.AcquireAtLeast(ctx, MaxChunk, MaxChunk)
+			if err == nil {
+				err = g.Settle(MaxChunk)
+			}
+			events <- served{name, err}
+		}()
+	}
+	queue("exports", exports)
+	waitFor(t, func() bool { return m.Snapshot().Waiters == 1 })
+	refillSubpoolParent(t, m, clock, parent, time.Second)
+	first := <-events
+	if first.err != nil || first.pool != "exports" {
+		t.Fatalf("first competing grant = %s, err=%v; want exports", first.pool, first.err)
+	}
+	queue("media", media)
+	queue("exports", exports)
+	waitFor(t, func() bool { return m.Snapshot().Waiters == 2 })
+	refillSubpoolParent(t, m, clock, parent, time.Second)
+	second := <-events
+	if second.err != nil || second.pool != "media" {
+		t.Fatalf("raised reservation did not receive the next quantum: %s, err=%v", second.pool, second.err)
 	}
 }
 

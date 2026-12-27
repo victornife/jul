@@ -958,6 +958,9 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 	case "upload_pacing_subpool_remove":
 		return removePacingSubpool(c, false, req.SubpoolName)
 
+	case "download_pacing_subpool_rename", "upload_pacing_subpool_rename":
+		return renamePacingSubpool(c, req)
+
 	case "location_set_predicates":
 		loc, err := findLocation(c, req.locationTarget())
 		if err != nil {

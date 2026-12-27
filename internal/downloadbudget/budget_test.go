@@ -191,11 +191,119 @@ func TestPriorityReservationsApplyAcrossGrantSizes(t *testing.T) {
 		}
 		totalBytes += size
 		b.reservePriority(w, size)
-		b.settlePriority(b.issueGrant(w, size), size)
+		b.settlePriority(b.issueGrant(w, size, ""), size)
 		b.served(w)
 	}
 	if want := totalBytes * 60 / 100; shortBytes < want-MaxChunk || shortBytes > want+MaxChunk {
 		t.Fatalf("media got %d/%d bytes, want 60%% within one large grant (%d bytes)", shortBytes, totalBytes, MaxChunk)
+	}
+}
+
+func TestRefundedPriorityProbeYieldsToAnotherReadySource(t *testing.T) {
+	b, _ := makeBudget(t, Policy{Rate: 100_000, Burst: MaxChunk}, 8, 8)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.setPriorityModeLocked(true)
+	probe := &waiter{priority: true, class: tinyClass, priorityKey: "probe", priorityRate: 40_000}
+	owner := &waiter{priority: true, class: largeClass, priorityKey: "owner", priorityRate: 60_000}
+	probe.elem = b.priorityTiny.PushBack(probe)
+	owner.elem = b.priorityLarge.PushBack(owner)
+	for range 100 {
+		if got := b.selected(); got == owner.elem {
+			return
+		} else if got != probe.elem {
+			t.Fatal("neither ready source was selected")
+		}
+		b.detachWaiter(probe)
+		b.reservePriority(probe, 1)
+		b.served(probe)
+		b.settlePriority(b.issueGrant(probe, 1, ""), 0)
+		probe.elem = b.priorityTiny.PushBack(probe)
+	}
+	t.Fatal("refunded probes starved a continuously ready owner")
+}
+
+func TestAtomicBorrowerKeepsPaidProgressAcrossOwnerFlaps(t *testing.T) {
+	for _, cancelPaused := range []bool{false, true} {
+		name := "settle"
+		if cancelPaused {
+			name = "cancel_while_paused"
+		}
+		t.Run(name, func(t *testing.T) {
+			const batch = 1_000
+			b, c := makeBudget(t, Policy{Rate: 100_000, Burst: MaxChunk}, 8, 8)
+			b.mu.Lock()
+			a := newParentArbiter(b)
+			a.lendUnused = true
+			a.reservations["media"], a.reservations["exports"] = 50_000, 50_000
+			a.queueForLocked("media").waiting = 1
+			flapping := a.queueForLocked("exports")
+			b.credit = 0
+			b.setPriorityModeLocked(true)
+			a.refreshBestEffortLocked()
+			b.mu.Unlock()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			type result struct {
+				g   *Grant
+				err error
+			}
+			borrower := make(chan result, 1)
+			go func() {
+				g, err := b.acquireScheduled(ctx, 3*batch, 3*batch, false, true, globalParentSource, 50_000)
+				borrower <- result{g, err}
+			}()
+			waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+			refill := func() {
+				c.advance(10 * time.Millisecond)
+				b.mu.Lock()
+				b.wakeSelected()
+				b.mu.Unlock()
+			}
+			setOwnerReady := func(ready bool) {
+				b.mu.Lock()
+				flapping.waiting = 0
+				if ready {
+					flapping.waiting = 1
+				}
+				a.refreshBestEffortLocked()
+				b.mu.Unlock()
+			}
+			for part := int64(1); part <= 2; part++ {
+				refill()
+				waitFor(t, func() bool { return b.Snapshot().ReservedBytes == part*batch })
+				setOwnerReady(true)
+				refill()
+				g, err := b.acquireScheduled(ctx, batch, batch, false, true, "exports", 50_000)
+				if err != nil {
+					t.Fatalf("returning owner could not get the next batch: %v", err)
+				}
+				settle(t, g, batch)
+				if got := b.Snapshot(); got.ReservedBytes != part*batch || got.AvailableBytes != 0 {
+					t.Fatalf("pausing changed previously paid progress: %+v", got)
+				}
+				if cancelPaused {
+					cancel()
+					if got := <-borrower; got.g != nil || !errors.Is(got.err, context.Canceled) {
+						t.Fatalf("canceled borrower received a grant: %+v", got)
+					}
+					if got := b.Snapshot(); got.ReservedBytes != 0 || got.ChargedBytes != batch || got.AvailableBytes != batch {
+						t.Fatalf("cancellation did not refund exactly the paid portion: %+v", got)
+					}
+					return
+				}
+				setOwnerReady(false)
+			}
+			refill()
+			got := <-borrower
+			if got.err != nil || got.g == nil || got.g.Size() != 3*batch {
+				t.Fatalf("borrower did not finish its atomic grant across idle windows: %+v", got)
+			}
+			settle(t, got.g, 2*batch)
+			if got := b.Snapshot(); got.ReservedBytes != 0 || got.ChargedBytes != 4*batch || got.AvailableBytes != batch {
+				t.Fatalf("partial settlement changed the byte total: %+v", got)
+			}
+		})
 	}
 }
 
@@ -206,7 +314,7 @@ func TestPriorityReservationsRefundUnwrittenService(t *testing.T) {
 	b.setPriorityModeLocked(true)
 	w := &waiter{priority: true, priorityKey: "media", priorityRate: 100}
 	b.reservePriority(w, 100)
-	g := b.issueGrant(w, 100)
+	g := b.issueGrant(w, 100, "")
 	if g.service.provisional != 1 {
 		t.Fatalf("in-flight authorization was not counted: %+v", g.service)
 	}

@@ -224,6 +224,26 @@ func testRoute(c *config.Config, in routeTestRequest) routeTestResult {
 	}
 
 	selected, ok := explanation.SelectedCandidate()
+	if refusal := explanation.PacingRefusal; refusal != nil {
+		loc := &srv.Locations[refusal.LocationIndex]
+		lp := projectLocation(c, srv, loc)
+		return routeTestResult{
+			BaseVersion:     server.CanonicalVersion(c),
+			Matched:         true,
+			Listen:          srv.Listen,
+			ServerNames:     srv.ServerNames,
+			Match:           lp.Match,
+			MatchType:       lp.Type,
+			Action:          adminapi.DiagnosisActionPacingMethodRefusal,
+			Auth:            lp.Auth,
+			RateLimit:       lp.RateLimit,
+			Secure:          lp.Secure,
+			MatchOrdinal:    ordinals[explanation.ServerIndex][refusal.LocationIndex],
+			SelectorVersion: routeSelectorVersion,
+			Candidates:      candidates,
+			Explanation:     "Only route policy checks run. HEAD receives 405 with Allow: POST if those checks pass; no application action runs.",
+		}
+	}
 	if !ok {
 		return routeTestResult{
 			Matched:     false,

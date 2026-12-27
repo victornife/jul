@@ -56,6 +56,7 @@ const (
 	DiagnosisUpstreamHealthUnknown = "upstream.health_unknown"
 	DiagnosisUpstreamRetryObserved = "upstream.retry_observed"
 	DiagnosisTrafficObserved       = "traffic.decision_observed"
+	DiagnosisPacingPoolObserved    = "pacing.pool_observed"
 	DiagnosisTrafficUnknown        = "traffic.no_decision_evidence"
 	DiagnosisWAFUnavailable        = "waf.capability_unavailable"
 	DiagnosisWAFDisabled           = "waf.evidence_disabled"
@@ -84,6 +85,7 @@ const (
 	DiagnosisQuestionCache      = "cache"
 	DiagnosisQuestionUpstream   = "upstream"
 	DiagnosisQuestionTraffic    = "traffic"
+	DiagnosisQuestionPacingPool = "pacing_pool"
 	DiagnosisQuestionWAF        = "waf"
 	DiagnosisQuestionWAFVerify  = "waf_verify"
 	DiagnosisQuestionReload     = "reload"
@@ -155,9 +157,10 @@ type DiagnoseRequest struct {
 	// Question selects what to explain. grpc_stream and stream discover native
 	// scopes or read bounded gRPC or L4 evidence without sending traffic.
 	Question string `json:"question,omitempty"`
-	// Pool and PoolScheme select a named serving upstream (http by default).
+	// Pool selects a named pacing pool or upstream. PoolScheme only applies to upstreams.
 	Pool            string                     `json:"pool,omitempty"`
 	PoolScheme      string                     `json:"pool_scheme,omitempty"`
+	PacingDirection string                     `json:"pacing_direction,omitempty"`
 	RouteID         string                     `json:"route_id,omitempty"`
 	EventID         string                     `json:"event_id,omitempty"`
 	TraceID         string                     `json:"trace_id,omitempty"`
@@ -278,18 +281,19 @@ type DiagnosisScope struct {
 	RequestID      string `json:"request_id,omitempty"`
 	IntendedTarget string `json:"intended_target,omitempty"`
 	// Question is omitted for the route question.
-	Question   string `json:"question,omitempty"`
-	Pool       string `json:"pool,omitempty"`
-	PoolScheme string `json:"pool_scheme,omitempty"`
-	RouteID    string `json:"route_id,omitempty"`
-	EventID    string `json:"event_id,omitempty"`
-	TraceID    string `json:"trace_id,omitempty"`
-	ApplyID    string `json:"apply_id,omitempty"`
-	SNI        string `json:"sni,omitempty"`
-	TLSCheck   bool   `json:"tls_check,omitempty"`
-	WindowSec  int    `json:"window_seconds,omitempty"`
-	Transport  string `json:"transport,omitempty"`
-	StreamRef  string `json:"stream_ref,omitempty"`
+	Question        string `json:"question,omitempty"`
+	Pool            string `json:"pool,omitempty"`
+	PoolScheme      string `json:"pool_scheme,omitempty"`
+	PacingDirection string `json:"pacing_direction,omitempty"`
+	RouteID         string `json:"route_id,omitempty"`
+	EventID         string `json:"event_id,omitempty"`
+	TraceID         string `json:"trace_id,omitempty"`
+	ApplyID         string `json:"apply_id,omitempty"`
+	SNI             string `json:"sni,omitempty"`
+	TLSCheck        bool   `json:"tls_check,omitempty"`
+	WindowSec       int    `json:"window_seconds,omitempty"`
+	Transport       string `json:"transport,omitempty"`
+	StreamRef       string `json:"stream_ref,omitempty"`
 }
 
 // DiagnosisTLS separates configured intent from locally installed certificate
@@ -487,10 +491,25 @@ type DiagnosisEvidence struct {
 	PoolHealth   *DiagnosisPoolHealth      `json:"pool_health,omitempty"`
 	MemberHealth *DiagnosisMemberHealth    `json:"member_health,omitempty"`
 	Traffic      *DiagnosisTrafficDecision `json:"traffic_decision,omitempty"`
+	PacingPool   *DiagnosisPacingPool      `json:"pacing_pool,omitempty"`
 	WAF          *DiagnosisWAFEvent        `json:"waf_event,omitempty"`
 	GRPC         *DiagnosisGRPCOutcome     `json:"grpc_outcome,omitempty"`
 	Plugin       *DiagnosisPluginOutcome   `json:"plugin_outcome,omitempty"`
 	Detail       string                    `json:"detail,omitempty"`
+}
+
+// DiagnosisPacingPool describes a current pool sample, not request history.
+type DiagnosisPacingPool struct {
+	Direction                         string `json:"direction"`
+	Pool                              string `json:"pool"`
+	LendUnusedCapacity                bool   `json:"lend_unused_capacity"`
+	ReservedRateBytesPerSecond        int64  `json:"reserved_rate_bytes_per_second"`
+	ReservedDemandReadyEvents         uint64 `json:"reserved_demand_ready_events"`
+	LastReservedDemandReadyAt         string `json:"last_reserved_demand_ready_at,omitempty"`
+	ShareReductionFreshness           string `json:"share_reduction_freshness,omitempty"`
+	ShareReductionWindowSec           int    `json:"share_reduction_window_seconds,omitempty"`
+	LastShareReductionAt              string `json:"last_share_reduction_at,omitempty"`
+	SharedRateReductionBytesPerSecond int64  `json:"shared_rate_reduction_bytes_per_second,omitempty"`
 }
 
 type DiagnosisPluginOutcome struct {
@@ -620,10 +639,14 @@ const DiagnosisActionRedirectHTTPS = "redirect_https"
 // DiagnosisActionRewriteRedirect is a redirect from location rewrite rules.
 const DiagnosisActionRewriteRedirect = "rewrite_redirect"
 
+// DiagnosisActionPacingMethodRefusal selects route policy checks without
+// running the configured application action.
+const DiagnosisActionPacingMethodRefusal = "pacing_method_refusal"
+
 // DiagnosisSelection is the listener action or location the simulation selected.
 // A listener redirect has MatchType "listener", an empty Match and no target.
 // A withdrawn location has no Target or Upstream because the gate returns 403.
-// A redirecting rewrite likewise omits the configured action's target.
+// Redirecting rewrites and pacing method refusals also omit the configured target.
 type DiagnosisSelection struct {
 	Listen        string   `json:"listen"`
 	ServerNames   []string `json:"server_names,omitempty"`

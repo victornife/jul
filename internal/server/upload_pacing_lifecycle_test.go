@@ -6,14 +6,125 @@ package server
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
 	"jul/internal/config"
 	"jul/internal/downloadbudget"
 	"jul/internal/lifecycle"
+	"jul/internal/middleware"
 )
+
+type uploadReadGate struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *uploadReadGate) Read(p []byte) (int, error) {
+	close(b.entered)
+	<-b.release
+	p[0] = 'x'
+	return 1, nil
+}
+
+func (*uploadReadGate) Close() error { return nil }
+
+type uploadTestWriter struct{ *httptest.ResponseRecorder }
+
+func (uploadTestWriter) SetReadDeadline(time.Time) error { return nil }
+
+func TestListenerHoldsUploadLeaseAfterEarlyResponseUntilReadSettles(t *testing.T) {
+	for _, variant := range []struct {
+		name  string
+		paced bool
+	}{
+		{"paced rebind", true},
+		{"unpaced activation", false},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			manager, err := downloadbudget.NewManager(4, 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			policy := downloadbudget.Policy{Rate: 1000, Burst: 65536}
+			prepare := func(ctx context.Context) (*downloadbudget.Publication, error) {
+				affected := func(any) bool { return true }
+				return manager.PrepareScopedPublication(ctx, &policy, affected, affected)
+			}
+			if variant.paced {
+				pub, err := prepare(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				pub.Commit()
+				pub.Release()
+			}
+			cfg := config.ProxyTarget("http://127.0.0.1:9001", ":0")
+			srv := New(cfg, cfg, lifecycle.ComputeFingerprint(cfg), quietLogger(), nil, nil, nil)
+			srv.baseCtx = t.Context()
+			srv.UploadBudget = manager
+			gate := &uploadReadGate{entered: make(chan struct{}), release: make(chan struct{})}
+			unblock := sync.OnceFunc(func() { close(gate.release) })
+			defer unblock()
+			settled := make(chan error, 1)
+			h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !middleware.AdmitUploadPacing(w, r) {
+					return
+				}
+				go func() {
+					_, err := r.Body.Read(make([]byte, 2))
+					settled <- err
+				}()
+				select {
+				case <-gate.entered:
+					w.WriteHeader(http.StatusNoContent)
+				case <-time.After(time.Second):
+					t.Error("body read did not start")
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			})
+			wrapped := middleware.UploadPacing(middleware.UploadPacingOptions{
+				Methods: map[string]bool{http.MethodPut: true}, AdmissionTimeout: time.Second, TrackPoolBinding: true,
+			})(h)
+			srv.handlers.Store(newHandlerGen(srv.baseCtx, time.Second, map[string]http.Handler{":0": wrapped}, nil, 1))
+			req := httptest.NewRequest(http.MethodPut, "http://example.test/upload", gate)
+			req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/2.0", 2, 0
+			req.ContentLength = 2
+			rec := uploadTestWriter{httptest.NewRecorder()}
+			srv.dynamicHandler(":0").ServeHTTP(rec, req)
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("early response: %d", rec.Code)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+			defer cancel()
+			if pub, err := prepare(ctx); !errors.Is(err, context.DeadlineExceeded) {
+				if pub != nil {
+					pub.Release()
+				}
+				t.Fatalf("listener released the lease while still reading: %v", err)
+			}
+			unblock()
+			if err := <-settled; err != nil {
+				t.Fatal(err)
+			}
+			pub, err := prepare(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			pub.Commit()
+			pub.Release()
+			if variant.paced {
+				if got := manager.Current().Snapshot(); got.ChargedBytes != 1 || got.Outstanding != 0 || got.Transfers != 0 {
+					t.Fatalf("early response lost body accounting: %+v", got)
+				}
+			}
+		})
+	}
+}
 
 func TestUploadPacingReloadTransitions(t *testing.T) {
 	base := func(enabled bool) *config.Config {
@@ -23,7 +134,7 @@ func TestUploadPacingReloadTransitions(t *testing.T) {
 		return c
 	}
 	scope := func(method string) any {
-		return newUploadScope(":0", httptest.NewRequest(method, "http://example.test/upload", nil))
+		return newPacingRequestScope(":0", httptest.NewRequest(method, "http://example.test/upload", nil))
 	}
 	addPost := func(c *config.Config) { c.Servers[0].Locations[0].UploadPacingMethods = []string{"PUT", "POST"} }
 	for _, tc := range []struct {
@@ -152,6 +263,7 @@ func TestUploadOnlyEditLeavesDownloadAdmissionOpen(t *testing.T) {
 		return c
 	}
 	readStall := func(c *config.Config) { c.UploadPacing.ReadStallTimeout = config.Duration(5 * time.Second) }
+	tuneDownload := func(c *config.Config) { c.DownloadPacing.RateBytesPerSecond++ }
 	for _, tc := range []struct {
 		name          string
 		edit          func(*config.Config)
@@ -159,6 +271,7 @@ func TestUploadOnlyEditLeavesDownloadAdmissionOpen(t *testing.T) {
 		drains        bool
 		downloadFence bool
 		uploadFence   bool
+		namedDownload bool
 	}{
 		{name: "read_stall_timeout edit", edit: readStall, uploadFence: true},
 		{name: "route timer override edit", edit: func(c *config.Config) {
@@ -174,9 +287,17 @@ func TestUploadOnlyEditLeavesDownloadAdmissionOpen(t *testing.T) {
 		{name: "non-upload serving change", edit: func(c *config.Config) { c.Compression.Enabled = config.Bool(false) }, downloadFence: true, uploadFence: true},
 		{name: "external input only", edit: func(*config.Config) {}, wafChanged: true, downloadFence: true, uploadFence: true},
 		{name: "read_stall_timeout edit with external input", edit: readStall, wafChanged: true, downloadFence: true, uploadFence: true},
+		{name: "named download tune", edit: tuneDownload, namedDownload: true},
+		{name: "named download tune with external input", edit: tuneDownload, namedDownload: true, wafChanged: true, downloadFence: true, uploadFence: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			current, err := config.NewCandidate(base())
+			cfg := base()
+			if tc.namedDownload {
+				cfg.DownloadPacing.Subpools = map[string]config.PacingSubpoolConfig{
+					"media": {RateBytesPerSecond: 1000, BurstBytes: 65536},
+				}
+			}
+			current, err := config.NewCandidate(cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -205,7 +326,7 @@ func TestUploadOnlyEditLeavesDownloadAdmissionOpen(t *testing.T) {
 				pub.Release()
 				managers[name] = m
 			}
-			_, held, err := managers["upload"].SelectScopedWith(nil, newUploadScope(":0", httptest.NewRequest("POST", "http://example.test/upload", nil)))
+			_, held, err := managers["upload"].SelectScopedWith(nil, newPacingRequestScope(":0", httptest.NewRequest("POST", "http://example.test/upload", nil)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -213,8 +334,36 @@ func TestUploadOnlyEditLeavesDownloadAdmissionOpen(t *testing.T) {
 			if err := held.Begin(); err != nil {
 				t.Fatal(err)
 			}
+			_, active, err := managers["upload"].SelectScopedWith(nil, newPacingRequestScope(":0", httptest.NewRequest("PUT", "http://example.test/upload", nil)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer active.Done()
+			if err := active.Begin(); err != nil {
+				t.Fatal(err)
+			}
 			srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
 			srv.UploadBudget, srv.DownloadBudget = managers["upload"], managers["download"]
+			for _, setup := range []struct {
+				target **downloadbudget.SubpoolManager
+				policy downloadbudget.Policy
+			}{
+				{&srv.UploadSubpools, *uploadPolicy(initial)},
+				{&srv.DownloadSubpools, *downloadPolicy(initial)},
+			} {
+				pools, err := downloadbudget.NewSubpoolManager(setup.policy, 4, 4)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(pools.Close)
+				*setup.target = pools
+			}
+			if tc.namedDownload {
+				parent, children, _ := downloadPoolConfig(initial)
+				if err := srv.DownloadSubpools.Configure(parent, children); err != nil {
+					t.Fatal(err)
+				}
+			}
 			srv.baseCtx = context.Background()
 			srv.handlers.Store(newHandlerGen(srv.baseCtx, time.Second, nil, nil, 1))
 			srv.loadedAccessFiles = newEmptyLoadedAccessFiles()
@@ -225,6 +374,12 @@ func TestUploadOnlyEditLeavesDownloadAdmissionOpen(t *testing.T) {
 			defer cancel()
 			plan := srv.newReloadPlan(ctx, candidate.Raw, candidate, nil)
 			plan.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
+			if tc.namedDownload {
+				plan.pacingTuningOnly = PacingTuningOnly(initial, candidate.Effective)
+				if !plan.pacingTuningOnly {
+					t.Fatal("named parent rate edit was not classified as tuning")
+				}
+			}
 			plan.nextAccessFiles = newEmptyLoadedAccessFiles()
 			plan.nextAccessFiles.servingInputsKnown = true
 			plan.nextAccessFiles.poolsUnchanged = true
@@ -250,7 +405,7 @@ func TestUploadOnlyEditLeavesDownloadAdmissionOpen(t *testing.T) {
 			} else {
 				prepared = true
 			}
-			_, lease, err := managers["download"].SelectTrackedWith(nil)
+			_, lease, err := managers["download"].SelectScopedWith(nil, newPacingRequestScope(":0", httptest.NewRequest("GET", "http://example.test/", nil)))
 			if lease != nil {
 				lease.Done()
 			}
@@ -258,12 +413,16 @@ func TestUploadOnlyEditLeavesDownloadAdmissionOpen(t *testing.T) {
 				t.Fatalf("unrelated GET selection err = %v, download fence want %t", err, tc.downloadFence)
 			}
 			if !tc.drains {
-				_, put, err := managers["upload"].SelectScopedWith(nil, newUploadScope(":0", httptest.NewRequest("PUT", "http://example.test/upload", nil)))
+				method := "PUT"
+				if tc.name == "opt-in edit" {
+					method = "PATCH"
+				}
+				_, put, err := managers["upload"].SelectScopedWith(nil, newPacingRequestScope(":0", httptest.NewRequest(method, "http://example.test/upload", nil)))
 				if put != nil {
 					put.Done()
 				}
 				if fenced := errors.Is(err, downloadbudget.ErrTransition); fenced != tc.uploadFence {
-					t.Fatalf("opted-in PUT selection err = %v, upload fence want %t", err, tc.uploadFence)
+					t.Fatalf("opted-in %s selection err = %v, upload fence want %t", method, err, tc.uploadFence)
 				}
 			}
 			if tc.drains {

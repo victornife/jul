@@ -77,11 +77,11 @@ func newPacingCollector(direction, subjects string) *downloadPacingCollector {
 	title := strings.ToUpper(direction[:1]) + direction[1:]
 	c := &downloadPacingCollector{
 		enabled:       prometheus.NewDesc(name("enabled"), "Whether new eligible "+subjects+" use the process "+direction+" budget.", nil, nil),
-		waiters:       prometheus.NewDesc(name("waiters"), "Current requests waiting for "+direction+" budget grants.", nil, nil),
+		waiters:       prometheus.NewDesc(name("waiters"), "Current requests waiting at the "+direction+" parent arbiter or byte budget.", nil, nil),
 		outstanding:   prometheus.NewDesc(name("grants"), "Current outstanding "+direction+" budget grants.", nil, nil),
 		reservedBytes: prometheus.NewDesc(name("reserved_bytes"), "Body bytes reserved by "+direction+" budget grants and waiters.", nil, nil),
 		chargedBytes:  prometheus.NewDesc(name("charged_bytes_total"), "Body bytes charged to the "+direction+" budget at grant settlement.", nil, nil),
-		waits:         prometheus.NewDesc(name("waits_total"), title+" budget acquisitions that entered the bounded wait queue.", nil, nil),
+		waits:         prometheus.NewDesc(name("waits_total"), title+" acquisitions that waited at either parent stage, counted once.", nil, nil),
 		queueRejected: prometheus.NewDesc(name("queue_rejections_total"), title+" budget acquisitions refused because the wait queue was full.", nil, nil),
 	}
 	for _, metric := range pacingPoolMetrics {

@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"jul/internal/config"
+	"jul/internal/websocketx"
 )
 
 // This file exposes the router's own selection to the diagnostic surfaces.
@@ -54,9 +55,12 @@ type Explanation struct {
 	// appear: it was never consulted, which is itself the answer to "why not
 	// this route".
 	Candidates []RouteCandidate
-	// Selected indexes Candidates, or is -1 when nothing matched and the request
-	// would be answered with the router's ordinary 404.
+	// Selected indexes Candidates, or is -1 when no application route matched.
 	Selected int
+	// PacingRefusal is a policy-only location consulted after a HEAD miss.
+	// RefusalCandidates records the POST lookup separately from normal routing.
+	PacingRefusal     *RouteCandidate
+	RefusalCandidates []RouteCandidate
 	// RewriteRedirect reports a redirecting rewrite before the location action,
 	// unless a listener redirect or withdrawal gate takes precedence.
 	RewriteRedirect bool
@@ -128,34 +132,51 @@ func explainServer(srv *serverRoute, req *http.Request) Explanation {
 	out.ServerMatched = true
 	out.ServerIndex = srv.index
 
-	q := requestQuery{raw: req.URL.RawQuery}
-	srv.eachCandidate(canonicalPath(req.URL.Path), func(tier int, loc *locationRoute) bool {
-		candidate := RouteCandidate{
+	path := canonicalPath(req.URL.Path)
+	makeCandidate := func(tier int, loc *locationRoute) RouteCandidate {
+		return RouteCandidate{
 			ServerIndex:   srv.index,
 			LocationIndex: loc.index,
 			Tier:          tier,
 			MatchType:     normalizedMatchType(loc.matchType),
 			Path:          loc.path,
 		}
+	}
+	recordRewrite := func(loc *locationRoute) {
+		if loc.withdrawn == nil && (srv.redirectHTTPS == 0 || req.TLS != nil) {
+			to, _, status := evaluateRewrites(loc.rewrites, path)
+			out.RewriteRedirect = status != 0
+			if status == 0 && to != path {
+				out.RewrittenPath = to
+			}
+		}
+	}
+	q := requestQuery{raw: req.URL.RawQuery}
+	srv.eachCandidate(path, func(tier int, loc *locationRoute) bool {
+		candidate := makeCandidate(tier, loc)
 		ok, failure := loc.predicates.match(req, &q)
 		if ok {
 			candidate.Selected = true
 			out.Candidates = append(out.Candidates, candidate)
 			out.Selected = len(out.Candidates) - 1
-			if loc.withdrawn == nil && (srv.redirectHTTPS == 0 || req.TLS != nil) {
-				from := canonicalPath(req.URL.Path)
-				to, _, status := evaluateRewrites(loc.rewrites, from)
-				out.RewriteRedirect = status != 0
-				if status == 0 && to != from {
-					out.RewrittenPath = to
-				}
-			}
+			recordRewrite(loc)
 			return true
 		}
 		candidate.Rejection = failure.field()
 		out.Candidates = append(out.Candidates, candidate)
 		return false
 	})
+	if out.Selected == -1 && (srv.redirectHTTPS == 0 || req.TLS != nil) {
+		refused := srv.headPacingRefusal(req, path, func(tier int, loc *locationRoute, ok bool, failure predicateFailure) {
+			candidate := makeCandidate(tier, loc)
+			candidate.Selected, candidate.Rejection = ok, failure.field()
+			out.RefusalCandidates = append(out.RefusalCandidates, candidate)
+		})
+		if refused != nil {
+			out.PacingRefusal = &out.RefusalCandidates[len(out.RefusalCandidates)-1]
+			recordRewrite(refused)
+		}
+	}
 	return out
 }
 
@@ -240,8 +261,14 @@ func PathCandidateIndices(srv config.ServerConfig, rawPath string) (indices []in
 // Explain it is scoped to the listen address. It does not mutate req.
 func (r *Router) Select(addr string, req *http.Request) (server, location int, ok bool) {
 	ar := r.byAddr[addr]
-	if ar == nil || req.Method == http.MethodConnect || req.URL == nil {
+	if ar == nil || req.URL == nil {
 		return 0, 0, false
+	}
+	if req.Method == http.MethodConnect {
+		if !websocketx.ValidExtendedRequest(req) {
+			return 0, 0, false
+		}
+		req = websocketx.AsApplicationRequest(req)
 	}
 	srv, _ := ar.match(req.Host)
 	if srv == nil || (srv.redirectHTTPS != 0 && req.TLS == nil) {

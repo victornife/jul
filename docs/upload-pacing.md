@@ -56,14 +56,15 @@ below.
 
 ### Upload pool setup and evidence
 
-Define a named child under `[upload_pacing.subpools.NAME]`, choose its maximum
-`rate_bytes_per_second` and `burst_bytes`, and bind an opted-in proxy route
-with `upload_pacing_subpool` and `upload_pacing_methods`. Unbound opted-in
-routes remain direct-global and have no guaranteed share when lending is on.
-Upload lending is independent of download lending. Turning it off keeps
-hard caps, saves dormant reservations, and lets issued grants settle. Use
-Diagnose with an exact request ID to identify a parent or child upload
-admission refusal; aggregate readiness proves neither reclaim nor request cause.
+Set a maximum rate and burst under `[upload_pacing.subpools.NAME]`. Bind a
+proxy route with `upload_pacing_subpool` and opt in with `upload_pacing_methods`.
+Unbound opted-in traffic uses Global with no reservation. Upload lending is
+independent of download lending. Turning it off preserves hard caps, saved
+reservations and outstanding grants.
+Use the exact request ID to diagnose a parent or child refusal. For aggregate
+evidence, run `jul diagnose --question pacing_pool --pool media --pacing-direction upload`
+or follow the pool link in Traffic Controls. [Pool samples](download-pacing.md#named-hard-capped-pools-and-lending)
+report effective lending and shared scheduler rate changes, not request causes.
 
 ### Upload pool policy details
 
@@ -73,7 +74,9 @@ the upload parent. Eligible unbound traffic uses the parent directly.
 Its reservation, reclaim and reload accounting follow the
 [same rules as download pools](download-pacing.md#named-hard-capped-pools-and-lending).
 Turning lending off preserves saved reservations and grants already issued.
-An approved bodyless CORS preflight may complete locally on a named route.
+An approved, verifiably bodyless CORS preflight may complete locally without
+consuming payload bytes. HTTP/2 and HTTP/3 use the same framing rules as
+[named download pacing](download-pacing.md#named-hard-capped-pools-and-lending).
 Use **Upload pacing → Observed for named pools** and the
 [named-pool metrics](observability.md#named-pacing-pool-metrics) for aggregate upload body accounting,
 not request attribution or wire rate.
@@ -167,6 +170,11 @@ to 85 percent of the raw link (`bits ÷ 8` for bytes), and validate under load.
 
 At most 1024 grants can be outstanding and 1024 requests can wait for an
 initial grant; further admissions fail with `429 upload_admission_queue_full`.
+[Publishing named pools](download-pacing.md#download-pool-policy-and-rollout) can fail if existing
+grants or waiters occupy protected lanes. Let them clear and retry.
+Each named child has 64 waiter lanes shared by admitted transfers and
+waiters without a transfer slot.
+Parent admission uses the same [scheduler and overflow limits as downloads](download-pacing.md#waiting-and-reloads).
 Each admitted upload also reserves a transfer slot (normally one of 1024), which
 lets its later grants wait for credit even when the admission queue is full. An
 admitted upload is therefore never refused mid-transfer by queue pressure; it
@@ -244,40 +252,47 @@ hot-reloadable.
   authentication or waiting for upload admission. Edits to the global `admission_timeout`,
   `read_stall_timeout` or `max_upload_duration` are upload policy changes and
   use the route-scoped fence below.
-- Edits that only touch `[upload_pacing]`, `upload_pacing_methods` or the
-  route timer overrides keep `[download_pacing]` admission open for every
-  request, including ordinary GETs, but only when Jul proves that the loaded
-  serving inputs are unchanged too: WAF rulesets, certificates, access-log
-  files, handler inputs, egress and route identities. A reload that also
-  changes any of those, or any other serving setting, keeps the existing
-  download fence.
+- Upload-only edits leave download admission open only if download scope
+  and loaded serving inputs stay unchanged. A named upload binding can
+  restrict the route's methods and trigger the flat download listener fence.
 - Every other publication that touches the upload policy or the serving
   configuration (enable, disable, global timer or opt-in edits, and changes
   mixed with other serving edits) is route-scoped. The scope is the route and method
   each request selects, evaluated with both the current and the candidate
   route table:
   1. **Fence.** New uploads that either configuration paces receive `503
-     upload_transition` before any body byte is read or `100 Continue` is
-     sent, also where the serving route is not opted in yet. Other requests
-     are unaffected.
-  2. **Drain.** In-flight unpaced uploads that the candidate would pace are
-     drained, bounded by `reload_timeout`. Only the body phase is waited for;
-     response streaming is not.
-  3. **Refuse.** Such uploads that have not started reading their body yet are
-     refused with `503 upload_transition` instead of being drained, including
-     requests pinned to the previous handler generation.
+     upload_transition` after the serving route's WAF header checks and
+     before any body byte is read or `100 Continue` is sent, also where the
+     serving route is not opted in yet. Other requests are unaffected.
+  2. **Drain.** Wait for newly eligible unpaced bodies and affected bodies
+     changing named pacing scope, up to `reload_timeout`. Re-enabling flat
+     pacing does not wait for bodies already on Global. Unrelated active
+     uploads and response streaming do not delay publication.
+  3. **Refuse.** Affected uploads still waiting for upstream admission or
+     initial pacing credit are refused with `503 upload_transition` at the
+     pre-body checkpoint during disable or when the candidate would drain
+     their active bodies. This includes requests pinned to the old generation.
 - In-flight paced uploads keep the budget and timeouts they were admitted with
-  until they finish, so disable and scope removals never wait for them.
+  until they finish, so disable and scope removals never wait for them. A
+  selected request that has not retained its old pool cannot attach to a
+  different pool recreated with the same name.
 - If the drain does not finish within `reload_timeout`, the reload is rolled
   back: the fence is lifted and the previous budget and handlers keep
   serving.
 
-Managed preview reports the same transitions as warnings and shows sizing for
+Managed preview reports the same transitions as warnings, lists the changed
+binding's route and eligible methods, and shows sizing for
 the largest upload that fits in `max_upload_duration` at the configured rate.
 A route-override-only edit is explained (`upload_pacing.override_change`)
-instead of warned. An upload-only edit explains that downloads stay open
-(`download_pacing.upload_only`), conditional on the loaded inputs being
+instead of warned. With unchanged download scope, an upload-only edit
+explains that downloads stay open (`download_pacing.upload_only`) if loaded inputs are
 unchanged at publication; otherwise the download fence applies.
+If an upload-only edit changes download eligibility (for example, adding a
+named upload binding to a route that previously accepted paced GETs), only
+the affected download selections are fenced when the loaded inputs are unchanged.
+A download-only pool edit, including a rebind bundled with a change to
+lending, likewise leaves unchanged uploads open
+when those inputs are unchanged.
 
 ## Qualification
 

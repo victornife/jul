@@ -42,11 +42,6 @@ function eligible(route: RouteProjection, index: number, direction: Direction): 
   return location.action === "proxy" && (location.upload_pacing_methods?.length ?? 0) > 0;
 }
 
-function routeKey(route: RouteProjection, index: number): string {
-  const location = route.locations[index];
-  return `${route.listen}#${route.server_names?.join(",") ?? ""}#${location?.type ?? ""}#${location?.match ?? ""}#${String(index)}`;
-}
-
 function RouteBindingEditor({
   current,
   direction,
@@ -64,7 +59,10 @@ function RouteBindingEditor({
   const eligibleRoutes = routes.flatMap((route) =>
     route.locations.flatMap((location, index) =>
       eligible(route, index, direction) || routeBinding(route, index, direction) !== ""
-        ? [{ route, location, index, key: routeKey(route, index) }]
+        ? [{
+            route, location, index,
+            key: location.route_id ? `id:${location.route_id}` : JSON.stringify(routeTargetFromProjection(route, location)),
+          }]
         : [],
     ),
   );
@@ -142,7 +140,7 @@ function RouteBindingEditor({
                   {route.listen} — {(route.server_names ?? []).join(", ") || "(any host)"} —{" "}
                   {location.type} {location.match}
                   {location.predicates ? ` (${location.predicates})` : ""}
-                  {` — ${location.route_id ?? `location ${String(index + 1)}`}`}
+                  {` — ${location.route_id ?? `match ${String((location.match_ordinal ?? index) + 1)}`}`}
                 </option>
               ))}
             </select>
@@ -228,10 +226,17 @@ export function PacingSubpoolEditor({ current }: { readonly current: TrafficCont
   const policyKey = direction === "download" ? "download_pacing" : "upload_pacing";
   const policy = current[policyKey];
   const pools = poolMap(current, direction);
-  const selectedPool = pools[poolName];
+  const selectedPool = Object.hasOwn(pools, poolName) ? pools[poolName] : undefined;
   const saveName = selectedPool === undefined ? newPoolName.trim() : poolName;
   const duplicateName = selectedPool === undefined && Object.hasOwn(pools, saveName);
-  const poolDirty = Object.keys(buildPacingSubpoolPatch(baseline, draft)).length > 0;
+  const adjustDormantReservation = !policy?.lend_unused_capacity && baseline !== null &&
+    draft.rateBytesPerSecond < baseline.reservedRateBytesPerSecond;
+  const reservationVisible = policy?.lend_unused_capacity || adjustDormantReservation;
+  const invalidDormantReservation = adjustDormantReservation &&
+    draft.reservedRateBytesPerSecond > draft.rateBytesPerSecond;
+  const poolPatch = buildPacingSubpoolPatch(baseline, draft);
+  if (!reservationVisible) delete poolPatch.reserved_rate_bytes_per_second;
+  const poolDirty = Object.keys(poolPatch).length > 0;
   const stalePool = baseline !== null && selectedBaseVersion !== current.base_version;
   const bound = (name: string): boolean =>
     (routes.data ?? []).some((route) =>
@@ -239,7 +244,7 @@ export function PacingSubpoolEditor({ current }: { readonly current: TrafficCont
     );
 
   const selectPool = (name: string): void => {
-    const selected = pools[name];
+    const selected = Object.hasOwn(pools, name) ? pools[name] : undefined;
     setPoolName(name);
     setNewPoolName("");
     setRenameName("");
@@ -260,11 +265,11 @@ export function PacingSubpoolEditor({ current }: { readonly current: TrafficCont
   };
 
   const savePool = (): void => {
-    const subpool = buildPacingSubpoolPatch(baseline, draft);
     if (
       !saveName ||
       duplicateName ||
-      Object.keys(subpool).length === 0 ||
+      invalidDormantReservation ||
+      !poolDirty ||
       !current.base_version ||
       stalePool
     )
@@ -272,7 +277,7 @@ export function PacingSubpoolEditor({ current }: { readonly current: TrafficCont
     const op: ConfigPatch = {
       op: direction === "download" ? "download_pacing_subpool_set" : "upload_pacing_subpool_set",
       subpool_name: saveName,
-      subpool,
+      subpool: poolPatch,
     };
     setLocalError(null);
     void batch.run([op], current.base_version).catch((error: unknown) => {
@@ -301,50 +306,19 @@ export function PacingSubpoolEditor({ current }: { readonly current: TrafficCont
       selectedPool === undefined ||
       !destination ||
       destination === poolName ||
-      pools[destination] !== undefined ||
+      Object.hasOwn(pools, destination) ||
       poolDirty ||
       stalePool ||
       !current.base_version
     )
       return;
-    const boundRoutes = (routes.data ?? []).flatMap((route) =>
-      route.locations.flatMap((location, index) =>
-        routeBinding(route, index, direction) === poolName ? [{ route, location }] : [],
-      ),
-    );
-    if (boundRoutes.some(({ route }) => route.base_version !== current.base_version)) {
-      setLocalError("Route and pool revisions differ. Reload before renaming this pool.");
-      return;
-    }
-    const operations: ConfigPatch[] = [
-      {
-        op: direction === "download" ? "download_pacing_subpool_set" : "upload_pacing_subpool_set",
-        subpool_name: destination,
-        subpool: {
-          rate_bytes_per_second: selectedPool.rate_bytes_per_second,
-          burst_bytes: selectedPool.burst_bytes,
-          reserved_rate_bytes_per_second: selectedPool.reserved_rate_bytes_per_second,
-        },
-      },
-      ...boundRoutes.map(({ route, location }) => ({
-        op:
-          direction === "download"
-            ? ("location_set_download_pacing_subpool" as const)
-            : ("location_set_upload_pacing_subpool" as const),
-        ...routeTargetFromProjection(route, location),
-        ...(location.route_id ? { route_id: location.route_id } : {}),
-        subpool_name: destination,
-      })),
-      {
-        op:
-          direction === "download"
-            ? "download_pacing_subpool_remove"
-            : "upload_pacing_subpool_remove",
-        subpool_name: poolName,
-      },
-    ];
+    const op: ConfigPatch = {
+      op: direction === "download" ? "download_pacing_subpool_rename" : "upload_pacing_subpool_rename",
+      subpool_name: poolName,
+      new_subpool_name: destination,
+    };
     setLocalError(null);
-    void batch.run(operations, current.base_version).catch((error: unknown) => {
+    void batch.run([op], current.base_version).catch((error: unknown) => {
       setLocalError(error instanceof Error ? error.message : "Subpool could not be renamed.");
     });
   };
@@ -454,7 +428,13 @@ export function PacingSubpoolEditor({ current }: { readonly current: TrafficCont
                 setDraft((previous) => ({ ...previous, burstBytes: value }));
               }}
             />
-            {policy.lend_unused_capacity ? (
+            {adjustDormantReservation && (
+              <p role="status" className="text-xs text-jul-muted">
+                To lower the cap below the saved reservation, lower the reservation too or set it to zero.
+                Lending stays off.
+              </p>
+            )}
+            {reservationVisible ? (
               <NumberField
                 label="Reserved rate (bytes per second)"
                 value={draft.reservedRateBytesPerSecond}
@@ -474,6 +454,7 @@ export function PacingSubpoolEditor({ current }: { readonly current: TrafficCont
                   !canWrite ||
                   !saveName ||
                   duplicateName ||
+                  invalidDormantReservation ||
                   !poolDirty ||
                   stalePool ||
                   !current.base_version ||
@@ -517,8 +498,6 @@ export function PacingSubpoolEditor({ current }: { readonly current: TrafficCont
                       poolDirty ||
                       stalePool ||
                       !current.base_version ||
-                      routes.isLoading ||
-                      routes.isError ||
                       batch.busy
                     }
                     onClick={renamePool}

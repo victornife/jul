@@ -1038,6 +1038,13 @@ export interface RouteDetailProps {
   readonly onEdit: () => void;
 }
 
+function servingPacingLabel(pacing: LocationProjection["download_pacing_serving"]) {
+  if (!pacing) return "Serving policy unavailable for this configuration revision";
+  if (pacing.mode === "none") return "No pacing";
+  const pool = pacing.mode === "named" ? `Named pool: ${pacing.pool}` : "Global";
+  return `${pool} (${pacing.methods.join(", ")})`;
+}
+
 /** Route detail drawer (Milestone 2.1): explains what a route does, shows its
  * effective config and any warnings, without the operator reading TOML. */
 export function RouteDetail({ route, loc, onClose, onEdit }: RouteDetailProps) {
@@ -1365,8 +1372,14 @@ export function RouteDetail({ route, loc, onClose, onEdit }: RouteDetailProps) {
 
         {(loc.action === "static" || loc.action === "proxy") && (
           <div className="space-y-1">
-            {loc.download_pacing_subpool && <Row label="Download pacing pool" value={loc.download_pacing_subpool} />}
-            {loc.upload_pacing_subpool && <Row label="Upload pacing pool" value={loc.upload_pacing_subpool} />}
+            <Row
+              label="Serving download pacing"
+              value={servingPacingLabel(loc.download_pacing_serving)}
+            />
+            <Row
+              label="Serving upload pacing"
+              value={servingPacingLabel(loc.upload_pacing_serving)}
+            />
             <Link to="/traffic#pacing-pools" className="text-sm text-jul-accent underline">
               Open pacing pools in Traffic Controls
             </Link>

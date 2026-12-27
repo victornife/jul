@@ -22,16 +22,16 @@ const (
 	// and its grants. The parent separately bounds its own queue and grants.
 	MaxClassWaiters     = 64
 	MaxClassOutstanding = 64
-	// MaxTieredWaiters bounds all acquisitions admitted by a TieredBudget,
-	// including requests waiting at either tier. MaxTieredGrants independently
-	// names the total unsettled-grant bound; a shared admission counter ensures
-	// the combined number of active acquisitions and grants never exceeds this
-	// value, so adding classes cannot multiply either bound.
+	// MaxTieredWaiters bounds parent scheduler lanes and ordinary acquisition
+	// admission. First-source transfer slots may park additional acquisitions
+	// outside those lanes; they do not expand the MaxTieredGrants physical cap.
 	MaxTieredWaiters = MaxWaiters
 	MaxTieredGrants  = MaxOutstanding
 	// MaxTieredTransferSlots is the ordinary transfer admission limit across
-	// the parent and all children. First-owner admission can temporarily exceed
-	// it by at most MaxTieredClasses while existing transfers drain.
+	// the parent and all children. First-source admission can temporarily exceed
+	// it by at most MaxSubpoolObjects+1 for one transfer per live or
+	// retiring source, including direct Global. An admitted transfer may have
+	// one parked acquisition outside the parent scheduler lanes.
 	MaxTieredTransferSlots = MaxWaiters
 	maxClassNameBytes      = 32
 )
@@ -47,9 +47,10 @@ const (
 //
 // Each named child has at most MaxClassWaiters queued requests and
 // MaxClassOutstanding grants. Names must match [a-z][a-z0-9_-]{0,31}.
-// The whole hierarchy admits at most MaxTieredWaiters queued acquisitions
-// and MaxTieredGrants unsettled composite grants; one shared counter bounds
-// their combined number to the smaller limit. At most MaxTieredClasses names
+// The hierarchy admits at most MaxTieredGrants unsettled composite grants and
+// MaxTieredWaiters parent scheduler lanes. Ordinary acquisitions and transfer
+// reservations share admission; extra first-source slots can park until a lane
+// opens, bounded by MaxSubpoolObjects+1. At most MaxTieredClasses names
 // are configured per direction. Child limits apply independently; the parent
 // remains the hard byte cap across children and direct-global traffic.
 type TieredBudget struct {
@@ -94,7 +95,7 @@ func newTieredBudget(policy Policy, maxWaiters, maxOutstanding int, now func() t
 // AddClass creates a named child with its own burst and rate. Names must match
 // [a-z][a-z0-9_-]{0,31}; duplicate or excess classes are refused.
 func (h *TieredBudget) AddClass(name string, policy Policy) (*ClassBudget, error) {
-	if !validSubpoolName(name) || !policy.valid() {
+	if !ValidSubpoolName(name) || !policy.valid() {
 		return nil, ErrInvalid
 	}
 	h.mu.Lock()
@@ -108,13 +109,22 @@ func (h *TieredBudget) AddClass(name string, policy Policy) (*ClassBudget, error
 	if len(h.classes) >= MaxTieredClasses {
 		return nil, ErrQueueFull
 	}
-	budget, err := newBudget(policy, MaxClassWaiters, MaxClassOutstanding, h.parent.now)
+	budget, err := newChildBudget(policy, h.parent.now)
 	if err != nil {
 		return nil, err
 	}
 	class := &ClassBudget{hierarchy: h, name: name, budget: budget}
 	h.classes[name] = class
 	return class, nil
+}
+
+func newChildBudget(policy Policy, now func() time.Time) (*Budget, error) {
+	budget, err := newBudget(policy, MaxClassWaiters, MaxClassOutstanding, now)
+	if err != nil {
+		return nil, err
+	}
+	budget.sharedLanes = true
+	return budget, nil
 }
 
 // Name returns the immutable class name.
@@ -149,7 +159,7 @@ func (h *TieredBudget) Close() {
 
 // Acquire reserves from the shared parent directly, without a child debit.
 func (h *TieredBudget) Acquire(ctx context.Context, want int64) (*TieredGrant, error) {
-	return h.acquire(ctx, nil, nil, nil, globalParentSource, want, 0, false)
+	return h.acquire(ctx, nil, nil, globalParentSource, want, 0, false)
 }
 
 // AcquireAtLeast is Acquire with a minimum parent grant.
@@ -157,21 +167,21 @@ func (h *TieredBudget) AcquireAtLeast(ctx context.Context, want, minimum int64) 
 	if minimum <= 0 || minimum > want || minimum > MaxChunk {
 		return nil, ErrInvalid
 	}
-	return h.acquire(ctx, nil, nil, nil, globalParentSource, want, minimum, false)
+	return h.acquire(ctx, nil, nil, globalParentSource, want, minimum, false)
 }
 
 func (c *ClassBudget) Acquire(ctx context.Context, want int64) (*TieredGrant, error) {
-	return c.hierarchy.acquire(ctx, c.budget, nil, nil, c.name, want, 0, false)
+	return c.hierarchy.acquire(ctx, c.budget, nil, c.name, want, 0, false)
 }
 
 func (c *ClassBudget) AcquireAtLeast(ctx context.Context, want, minimum int64) (*TieredGrant, error) {
 	if minimum <= 0 || minimum > want || minimum > MaxChunk {
 		return nil, ErrInvalid
 	}
-	return c.hierarchy.acquire(ctx, c.budget, nil, nil, c.name, want, minimum, false)
+	return c.hierarchy.acquire(ctx, c.budget, nil, c.name, want, minimum, false)
 }
 
-func (h *TieredBudget) acquire(ctx context.Context, child *Budget, childSlot, parentSlot *TransferSlot, source string, want, minimum int64, reservedSlot bool) (*TieredGrant, error) {
+func (h *TieredBudget) acquire(ctx context.Context, child *Budget, childSlot *TransferSlot, source string, want, minimum int64, reservedSlot bool) (*TieredGrant, error) {
 	if ctx == nil || want <= 0 || (minimum < 0 || minimum > want || minimum > MaxChunk) {
 		return nil, ErrInvalid
 	}
@@ -180,7 +190,7 @@ func (h *TieredBudget) acquire(ctx context.Context, child *Budget, childSlot, pa
 		h.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if !reservedSlot && !h.hasSharedTransferCapacity() {
+	if !reservedSlot && !h.admitSharedAcquire() {
 		h.mu.Unlock()
 		return nil, &tierError{"parent", ErrQueueFull}
 	}
@@ -198,14 +208,14 @@ func (h *TieredBudget) acquire(ctx context.Context, child *Budget, childSlot, pa
 	var childGrant *Grant
 	var err error
 	if child != nil {
-		childGrant, err = acquireTier(ctx, child, childSlot, want, minimum, reservedSlot, "")
+		childGrant, err = acquireTier(ctx, child, childSlot, want, minimum, reservedSlot, "", false)
 		if err != nil {
 			return nil, &tierError{"child", err}
 		}
 		want = childGrant.Size()
 	}
 
-	parentGrant, parentPermit, err := h.arbiter.acquire(ctx, source, want, minimum, parentSlot, reservedSlot)
+	parentGrant, parentPermit, err := h.arbiter.acquire(ctx, source, want, minimum, reservedSlot)
 	if err != nil {
 		if childGrant != nil {
 			_ = childGrant.Settle(0)
@@ -218,7 +228,7 @@ func (h *TieredBudget) acquire(ctx context.Context, child *Budget, childSlot, pa
 	failed = false
 	return &TieredGrant{
 		hierarchy: h, child: childGrant, parent: parentGrant, parentPermit: parentPermit,
-		size: parentGrant.Size(),
+		size: parentGrant.Size(), active: !reservedSlot,
 	}, nil
 }
 
@@ -239,7 +249,7 @@ func FailureTier(err error) string {
 	return ""
 }
 
-func acquireTier(ctx context.Context, budget *Budget, slot *TransferSlot, want, minimum int64, reservedSlot bool, source string) (*Grant, error) {
+func acquireTier(ctx context.Context, budget *Budget, slot *TransferSlot, want, minimum int64, reservedSlot bool, source string, waitCounted bool) (*Grant, error) {
 	if minimum > 0 && (minimum > want || minimum > MaxChunk) {
 		return nil, ErrInvalid
 	}
@@ -247,7 +257,7 @@ func acquireTier(ctx context.Context, budget *Budget, slot *TransferSlot, want, 
 		budget = slot.budget
 		reservedSlot = true
 	}
-	return budget.acquireFrom(ctx, want, minimum, reservedSlot, source, false, "", 0)
+	return budget.acquireFrom(ctx, want, minimum, reservedSlot, source, false, "", 0, waitCounted)
 }
 
 func (h *TieredBudget) releaseActive() {
@@ -266,6 +276,7 @@ type TieredGrant struct {
 	size         int64
 	mu           sync.Mutex
 	settled      bool
+	active       bool
 }
 
 func (g *TieredGrant) Size() int64 { return g.size }
@@ -293,7 +304,7 @@ func (g *TieredGrant) Settle(actualBytes int64) error {
 	g.parentPermit.arbiter.release(g.parentPermit)
 	if g.transfer != nil {
 		g.transfer.finish()
-	} else {
+	} else if g.active {
 		g.hierarchy.releaseActive()
 	}
 	return nil
@@ -310,6 +321,7 @@ type TieredTransferSlot struct {
 	busy      bool
 	released  bool
 	freed     bool
+	onFree    func()
 }
 
 func (h *TieredBudget) ReserveTransfer() (*TieredTransferSlot, error) {
@@ -349,13 +361,14 @@ func (h *TieredBudget) reserveParentTransfer(source string) (*TransferSlot, erro
 	defer h.parent.mu.Unlock()
 	headroom := h.transferHeadroomLocked(source)
 	extra := 0
-	if h.arbiter.lendUnused && h.arbiter.reservations[source] > 0 && h.sourceSlots[source] == 0 {
-		// Transfers admitted before publication cannot be revoked to make room.
-		// Only first-owner admission may use this bounded excess; byte limits
-		// and grant scheduling still apply to the same parent.
-		extra = MaxTieredClasses
+	if h.parent.hasSubpools.Load() && h.sourceSlots[source] == 0 {
+		// Existing transfers cannot be revoked to make room. Only a source's
+		// first transfer may use this bounded excess; the parent byte limits
+		// and grant scheduler remain unchanged.
+		extra = MaxSubpoolObjects + 1
 	}
 	if h.slots >= MaxTieredTransferSlots+extra || h.active+h.slots >= min(MaxTieredWaiters, MaxTieredGrants)-headroom+extra {
+		h.parent.rejectQueueLocked()
 		return nil, ErrQueueFull
 	}
 	slot, err := h.parent.reserveTransferLocked(max(1, h.parent.maxWaiters) - headroom + extra)
@@ -367,10 +380,14 @@ func (h *TieredBudget) reserveParentTransfer(source string) (*TransferSlot, erro
 	return slot, nil
 }
 
-func (h *TieredBudget) hasSharedTransferCapacity() bool {
+func (h *TieredBudget) admitSharedAcquire() bool {
 	h.parent.mu.Lock()
 	defer h.parent.mu.Unlock()
-	return h.active+h.slots < min(MaxTieredWaiters, MaxTieredGrants)-h.transferHeadroomLocked("")
+	if h.active+h.slots >= min(MaxTieredWaiters, MaxTieredGrants)-h.transferHeadroomLocked("") {
+		h.parent.rejectQueueLocked()
+		return false
+	}
+	return true
 }
 
 // Reserve one place for each owner without a transfer while leaving a shared
@@ -407,6 +424,12 @@ func (s *TieredTransferSlot) acquire(ctx context.Context, want, minimum int64) (
 	}
 	if s.busy {
 		s.mu.Unlock()
+		s.hierarchy.mu.Lock()
+		closed := s.hierarchy.closed
+		s.hierarchy.mu.Unlock()
+		if closed {
+			return nil, ErrClosed
+		}
 		return nil, ErrQueueFull
 	}
 	s.busy = true
@@ -416,7 +439,7 @@ func (s *TieredTransferSlot) acquire(ctx context.Context, want, minimum int64) (
 	if s.child != nil {
 		child = s.child.budget
 	}
-	grant, err := s.hierarchy.acquire(ctx, child, s.child, s.parent, s.source, want, minimum, true)
+	grant, err := s.hierarchy.acquire(ctx, child, s.child, s.source, want, minimum, true)
 	if err != nil {
 		s.finish()
 	} else {
@@ -471,6 +494,9 @@ func (s *TieredTransferSlot) free() {
 		s.child.Release()
 	}
 	s.hierarchy.releaseSlot(s.source, s.parent)
+	if s.onFree != nil {
+		s.onFree()
+	}
 }
 
 // TieredBurstLease protects the minimum burst at both tiers. Release is

@@ -74,12 +74,16 @@ is 100 ms for this scheduler-only fixture. It does not measure sustained
 reserved-rate recovery, transport-blocked I/O, or interactive latency.
 The fake-clock recovery test feeds one 20,000-byte quantum every 200 us for
 100 ms. Both owners and a direct-global contender stay ready. It compares
-no prior borrowing, a settled Exports grant, and an outstanding Exports grant.
+no prior borrowing, settled excess grants, and an outstanding Exports grant.
+In the borrowing controls Exports first earns 100,000 new bytes in 1 ms
+after the parent burst is exhausted, above its 40,000-byte reservation.
 It checks three results separately: Media's first usable grant within two
 quanta, sustained reserved-rate recovery within two 10 ms windows (allowing
-two quanta of skew per window), and no new direct-global grant after full
-reservation demand begins. Parent and child settlement must conserve bytes
-exactly. These are scheduler-clock measurements, not sustained wire rates.
+two quanta of skew per window), and Exports staying inside its new reservation
+envelope (with two quanta of skew) from the first refill onward. No new
+direct-global grant may issue after full reservation demand begins. Parent
+and child settlement must conserve bytes exactly. These are scheduler-clock
+measurements, not sustained wire rates.
 The separate HTTP/1-3 fixture holds
 Exports at a body I/O barrier while Media and direct-global finish and a
 separate unpaced API continues serving. Each route uses its own origin and
@@ -87,8 +91,224 @@ single-slot upstream with no pending queue. It checks a 250 ms ceiling for
 each concurrent API probe, not a production tail-latency target. HTTP/2 and
 HTTP/3 share a connection across the exchanges. Run this workload with
 headroom for the configured 100 MB/s parent; it does not measure sustained
-reserved-rate recovery on the wire. The pacing maintainer should replay these
+reserved-rate recovery on the wire.
+
+To check sustained application-level recovery with one transfer per route
+and a 4,000,000 B/s parent, run:
+
+```sh
+go test -tags http3 ./internal/app -run '^TestPacingSubpoolSustainedReclaimHTTP123$' -count=3 -v
+```
+
+This test compares hard caps and lending over HTTP/1.1, HTTP/2, and HTTP/3
+in both directions. It measures Media's first usable grant and settled-rate
+recovery within two grant quanta over two consecutive 250 ms windows. It
+measures competing sources separately: a pending direct-global acquisition
+with no new grant for at least 500 ms through the end of named-owner
+overlap, and two consecutive 500 ms windows where new Exports grants stay
+within its 40% share plus two quanta. The test checks later grants through
+the end of measured overlap and reports the last observed Global excess
+grant separately. These are scheduler observations, not a wire-rate
+guarantee or proof that borrowing cannot resume once competing demand ends.
+
+The serving-path comparison also runs the hard-cap and lending controls
+with Exports held at the same I/O barrier through Media and Global completion.
+While it holds an unsettled grant, the ready Global transfer must return to
+within two quanta of the unused 40% share in two consecutive 500 ms windows
+after the last excess window (plus one parent burst of tolerance at 100 MB/s).
+Both comparisons trace acquisition and settlement on the real route-selected
+budget and check byte conservation and body integrity. The body I/O barrier
+keeps an Exports grant outstanding; it is not used as the first-grant timestamp.
+
+On a host with headroom for a 100 MB/s parent, repeat the held-borrower
+comparison at the reference 60/40 MB/s reservations and 1 MiB parent burst.
+The workload uses eight 30 MiB transfers per competing class, with separate
+client connections for each transfer and no connections shared between
+classes. The clients establish their connections with unpaced probes before
+the timed transfer, so handshake and shared flow control do not delay the
+start of Media's demand. The fixture
+observes the first three seconds after Media's first grant and requires at
+least four transfers in each competing class to remain active throughout that
+window. It then drains and verifies all transfers. This excludes the tail
+without treating early completion of a single connection as lost class demand.
+The recovery check allows one unsettled grant per Media transfer plus two
+grant quanta of boundary skew across both 250 ms windows, not in each
+window. Global's grant envelope allows the configured parent burst plus two
+quanta per 500 ms interval; this is a short-window locality allowance, not
+additional byte credit. Integrity and final settlement still match exactly.
+
+The reference ready-borrower arm also runs seven active Exports streams
+alongside its one held grant while Media is idle. The 500 ms warm-up must
+show excess Exports service only with lending enabled. Release the held
+grant after Media's first usable grant, then check the returning owner's
+settled rate and the ready Exports grant envelope for the next three seconds.
+This arm allows the same parent burst plus two quanta of boundary skew.
+
+```sh
+JUL_TEST_PACING_REFERENCE_RATE=1 go test -tags http3 ./internal/app -run '^TestPacingSubpoolReferenceRateReclaimHTTP123$' -count=1 -v
+```
+
+The sustained upload fixture gives its three bulk streams 1 MiB each and a
+connection receive window of 3 MiB for HTTP/2 or 4 MiB for HTTP/3 (including
+control-stream headroom). This separates scheduler recovery from contention
+for a shared transport receive window. Interactive probes use their own
+connection to the same listener over the same shaped link; the independent
+noisy-neighbor controls still exercise shared connections and default
+transport windows. Pacing does not
+isolate streams from transport flow control or promise a rate on a
+flow-control-blocked stream. The pacing maintainer should replay these
 fixtures when changing the scheduler, settlement boundary, or transports.
+
+The Console integration check exercises each directional off-switch over
+HTTP/1.1, HTTP/2, and HTTP/3. It holds a 16 MiB borrower at an unsettled grant
+through Apply, off and rollback, and checks integrity, settled byte caps, and
+progress for Media, Exports, and Global. It checks a 250 ms deadline for
+each concurrent interactive probe. In this check the
+8,000,000 B/s parent reserves 4,320,000 and 2,880,000 B/s, leaving 800,000 B/s
+for Global under full owner demand. The zero-headroom scheduler test above
+does not promise Global progress through full reservation demand. The
+reference-rate HTTP/1.1 Console cases use 60/40 MB/s reservations and verify
+the zero-headroom Preview warning, Global's reduced progress under competing
+owner demand, continued interactive probes, and live Diagnose evidence
+through Apply, off and rollback. Run those cases on a host capable of
+sustaining the reference rate. Replay the managed, keyboard-operated portion
+with Go, OpenSSL, and Playwright Chromium:
+
+```sh
+cd internal/admin/ui
+pnpm exec playwright test --project=real-server issue82-phase5.spec.ts -g 'keyboard off-switch'
+JUL_TEST_PACING_REFERENCE_RATE=1 pnpm exec playwright test --project=real-server issue82-phase5.spec.ts -g 'Reference-rate'
+```
+
+These are local automation limits, not production SLOs or independent
+operator and screen-reader sign-off.
+
+### Matched constrained-link control
+
+Build the candidate and a pinned `main` revision with `CGO_ENABLED=0`,
+`-buildvcs=true`, and `-tags http3`. Use the same checkout of the workload for
+all runs (`CGO_ENABLED=0 go test -c ./examples/download-pacing`). Record the
+two revisions, toolchain versions and binary SHA-256 digests. Run the
+workload and binaries in a private Linux network and process namespace with
+loopback up (for example, using `unshare -Urnmpf`). Use an owned, mode-0700
+chroot with `/proc` mounted and `/dev/null` bind-mounted inside it; set
+`TMPDIR=/` in the chroot so fixture version keys have trusted parents.
+On that namespace's loopback device only, use
+`tc qdisc replace dev lo root tbf rate 192mbit burst 128kb latency 50ms`.
+The aggregate 24 MB/s link allows for the 8 MB/s body budget on both legs of
+the proxy, plus transport and interactive traffic.
+
+For each protocol (`JUL_PACING_LOAD_PROTOCOL=1`, `2`, or `3`) and both values of
+`JUL_PACING_LOAD_DIRECTION` (`upload`, `download`), run these controls three
+times each with `JUL_PACING_LOAD_BINARY` set to the chosen executable:
+
+| Binary | `JUL_PACING_LOAD_MODE` | `JUL_PACING_LOAD_TRAFFIC` |
+| --- | --- | --- |
+| Pinned `main` | `flat` | `api`, `stalled` |
+| Candidate | `flat`, `hard`, `lend` | `api`, `stalled` |
+
+Run `./download-pacing.test -test.run '^TestMatchedPacingLoad$' -test.v` in
+each case. Run independent connections (`JUL_PACING_LOAD_TOPOLOGY=independent`)
+and repeat H2 and H3 with one connection shared by all classes (`shared`).
+The fixture verifies observed connection identities, not just the
+negotiated protocol.
+Hard-cap and lending modes use identical maxima and bursts: an 8 MB/s
+parent and child maximum, 64 KiB bursts, and 3.36/2.24 MB/s reservations.
+The workload uses four separate upstreams with 32 active and 32 pending
+requests each. With `stalled`, one Media request stays blocked at the
+origin while the driver offers 20 one-MiB bodies per bulk route, spaced
+250 ms apart. Exports and Global must each finish at least one verified
+transfer before the stall is released at three seconds. All 60 bodies
+must pass SHA-256 and length checks. The unpaced API has 1,000 offered
+requests over five seconds, with at least 198 successes/sec, p95 below
+100 ms and p99 below 250 ms. The JSON records verified progress, latency,
+CPU ticks and peak RSS. Keep those thresholds and link settings unchanged
+between paired runs; record any failures, drops, and observed headroom.
+This wire-level stall control complements the in-process test that holds an
+actual outstanding grant and verifies exact accounting and reclaim timing.
+
+Run the cap checks on the same shaped setup using
+`JUL_PACING_LOAD_TRAFFIC=caps`: pinned `main` in `flat` mode, and the
+candidate in `flat`, `hard` and `lend` modes. On the 8 MB/s parent, Media has a
+5 MB/s ceiling and Exports a 1.5 MB/s ceiling, both with a 64 KiB burst.
+Offer twelve simultaneous 1 MiB bodies to each named pool separately,
+then to Media and Global together, then to all three classes. Scrape
+settled-byte counters before, during and after each phase. Check each
+parent and child envelope over phase prefixes and intervals of at least
+500 ms, plus exact final totals. Interval bounds include scrape time and
+up to one already-issued burst per active transfer. Require at least 90%
+of the tested cap in solo runs and of the parent rate while Media and
+Global compete. The three-class phase checks caps, overlap and integrity
+without treating wire throughput on a shared connection as scheduler
+capacity. In a qualification trial, H3 shared uploads reached about
+4.7 MB/s with all three classes active versus about 8 MB/s on independent
+connections; record this limit separately from cap compliance. The flat control must exceed the solo
+Media ceiling. Repeat the hard-cap mixed run with
+`JUL_PACING_LOAD_TRAFFIC=caps-bypass`: this raises Exports' ceiling to the
+parent rate without changing its accounting or reservation and starts
+Exports 750 ms after its competitors. The same
+measurement must detect Exports exceeding the original ceiling over an interval while
+the other classes are still active. The negative control uses hard mode
+so reservation priority cannot mask the removed ceiling.
+
+### Matched serving-cost comparison
+
+Build the candidate and the pinned
+`main` revision with the same Go toolchain, build tags, and flags. Run the
+Linux workload in a private network namespace; the fixture uses port 18091.
+Concurrent builds or tests can invalidate the latency comparison. Record both
+source revisions, binary SHA-256 hashes, and all three runs per cell. For
+example, from the repository root:
+
+```sh
+export main_binary candidate_binary
+unshare --user --map-root-user --net bash
+ip link set lo up
+for direction in upload download; do
+  for traffic in solo mixed; do
+    for repeat in 1 2 3; do
+      for mode in disabled flat hard lend; do
+        case "$mode" in
+          disabled) baseline=disabled ;;
+          *) baseline=flat ;;
+        esac
+        JUL_PACING_LOAD_BINARY="$main_binary" JUL_PACING_LOAD_MODE="$baseline" \
+          JUL_PACING_LOAD_TRAFFIC="$traffic" JUL_PACING_LOAD_DIRECTION="$direction" \
+          go test -count=1 -v ./examples/download-pacing -run '^TestMatchedPacingLoad$'
+        JUL_PACING_LOAD_BINARY="$candidate_binary" JUL_PACING_LOAD_MODE="$mode" \
+          JUL_PACING_LOAD_TRAFFIC="$traffic" JUL_PACING_LOAD_DIRECTION="$direction" \
+          go test -count=1 -v ./examples/download-pacing -run '^TestMatchedPacingLoad$'
+      done
+    done
+  done
+done
+```
+
+Use absolute binary paths. The workload offers 25,000 API requests in five
+seconds. The mixed run adds 20 verified 1 MiB bodies per origin across Media,
+Exports, and Global. It uses an 8 MB/s parent, 65,536-byte bursts, and named
+reservations of 3.36 and 2.24 MB/s. The JSON records completion rate, p50/p95/p99
+from intended dispatch time, Jul CPU ticks and peak RSS, and body completion
+counts. Require at least 4,950 API completions/s, p95 below 25 ms, p99 below
+50 ms, and no integrity failures. Investigate median total CPU or peak RSS
+increases above 15% or 20% respectively for disabled and flat, and 35% or
+50% for named modes, against the paired baseline. These are fixture limits,
+not default production rollout thresholds.
+
+Before publishing named pools on a busy fleet, verify that each direction
+has room under its 1,024-grant and 1,024-waiter limits. A protected source
+needs a slot for its first grant and its first waiter: every live named pool
+and Global in either mode. Available byte
+credit does not imply either kind of headroom. If Apply refuses the change,
+the active policy stays in use; let grants or waiters clear and retry one
+instance at a time.
+
+After Apply, check live policy, refusal rates, body integrity and interactive
+latency for that direction. Turn lending off if formerly idle owners cannot
+recover their reserved throughput with credit available, refusal rates rise,
+or the interactive route exceeds its baseline latency budget. Keep the
+existing hard caps and saved reservations when turning the switch off; roll
+back the configuration itself if the hard-cap control also regresses.
 
 For a constrained-link control, use the same four upstreams on a private
 64 Mbit/s loopback link. `TestPacingSubpoolNoisyNeighborWithHeadroomHTTP123`
@@ -280,6 +500,40 @@ with a default 524,288-byte tolerance, configurable through
 the targets are intact response hashes, 50 successful API requests, at least
 20 overlapping requests and the p95/p99 thresholds above. The sample tolerance
 is a fixture observation, not a guarantee about network emission.
+
+For a matched named-pool control, set `JUL_DOWNLOAD_PACING_NAMED_LENDING=1`
+with the same rate and burst and run `sh examples/download-pacing/run.sh flood static h1`.
+This binds the downloads to one pool capped at the parent rate with a 60%
+reservation. The tiny GET remains direct-global. Use `JUL_BINARY` to replay
+the same fixture against a pinned `main` build, omitting the named-pool
+setting there.
+
+Three interleaved `flood static h1` runs per mode on Linux arm64 with Go
+1.27.5 (`CGO_ENABLED=0`) and a private 4 Mbit/s link gave these ranges.
+Each run offered 50 API requests at 200 ms intervals and two concurrent
+2 MiB downloads. Paced runs used a 262,144 B/s parent and 65,536-byte burst.
+The base was `main` commit `7e7f64587ae097af46126a3125b11b0115340c53`
+(binary SHA-256 `843c5b53d12f1b0bc399eb6b60529d330e9ae0fd3e0dfb606ae58e5a00fa5901`).
+The review candidate was tree `7e97db495192ed61b185cd00151c9c6ca573872f`
+(binary SHA-256 `7711eb127d599e799f0c80a665df0a499e6ea315141486a8aced5908b1b4d0c0`).
+
+| Build and policy | API p95 (ms) | API p99 (ms) | Sampled peak RSS (KiB) | CPU seconds | Bulk payload (B/s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Main disabled | 747–771 | 809–1,571 | 25,908–26,300 | 0.07–0.10 | 482,373–482,500 |
+| Candidate disabled | 746–765 | 790–1,705 | 26,200–26,224 | 0.07–0.10 | 482,456–482,478 |
+| Main flat | 5–8 | 12–14 | 27,596–29,996 | 0.59–0.88 | 266,207–266,216 |
+| Candidate flat | 5–8 | 11–12 | 27,760–28,668 | 0.56–1.00 | 266,203–266,231 |
+| Candidate named lending | 4–8 | 12–13 | 28,692–31,560 | 0.67–1.07 | 266,225–266,236 |
+
+All runs returned both expected hashes and 50 successful API responses.
+The six unpaced floods exceeded the latency limits; the nine paced runs
+met them and settled exactly 4,194,454 bytes each. These process-level
+measurements do not qualify high-request-rate off-path overhead, uploads,
+or multi-upstream pools. Abort a replay if a paced run misses the thresholds
+above, changes body integrity or accounting, or exceeds 128 MiB sampled RSS,
+128 threads, or 15 CPU seconds. In production start with one direction and
+a small route set; use the deployment's own SLOs to decide when to turn off
+lending and verify that the hard caps remain live.
 
 ### Predeclared POST response qualification
 

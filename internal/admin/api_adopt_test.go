@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"jul/internal/config"
+	"jul/internal/rbac"
 )
 
 func managedTestServer(t *testing.T) *Server {
@@ -75,6 +76,52 @@ func TestHandleAdoptExternalPreviewError(t *testing.T) {
 	}
 	if !strings.Contains(rr.Body.String(), "boom") {
 		t.Errorf("body = %s, want it to carry the error", rr.Body.String())
+	}
+}
+
+func TestAdoptExternalPreviewReportsRetiringPolicyWithStatusRead(t *testing.T) {
+	s := managedTestServer(t)
+	s.deps.PacingRetiringPools = func(direction string) []string {
+		if direction == "upload" {
+			return []string{"exports"}
+		}
+		return nil
+	}
+	after := &config.Config{UploadPacing: &config.UploadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 1000, BurstBytes: 65536,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"exports": {RateBytesPerSecond: 500, BurstBytes: 65536},
+		},
+	}}
+	for _, hasDiff := range []bool{false, true} {
+		for _, statusRead := range []bool{false, true} {
+			s.deps.AdoptExternalPreview = func() (AdoptPreviewResult, error) {
+				out := AdoptPreviewResult{OK: true}
+				if hasDiff {
+					out.Diff = &ConfigDiff{}
+				}
+				AddDownloadPacingAdoptionWarnings(&out, after, after)
+				return out, nil
+			}
+			id := rbac.Identity{Permissions: []rbac.Permission{rbac.ConfigRead}}
+			if statusRead {
+				id.Permissions = append(id.Permissions, rbac.StatusRead)
+			}
+			result, err := s.previewExternalAdoption(rbac.WithIdentity(t.Context(), id))
+			if err != nil || !result.OK {
+				t.Fatalf("preview: %+v, %v", result, err)
+			}
+			raw, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bytes.Contains(raw, []byte("is still retiring")); got != statusRead {
+				t.Errorf("diff=%t status read=%t: %s", hasDiff, statusRead, raw)
+			}
+			if statusRead && !hasDiff && (len(result.Lint) != 1 || result.Lint[0].Path != "upload_pacing") {
+				t.Errorf("no-diff preview did not identify the upload pool retirement: %+v", result.Lint)
+			}
+		}
 	}
 }
 

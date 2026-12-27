@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"jul/internal/downloadbudget"
 	"jul/internal/middleware"
 	"jul/internal/websocketx"
 )
@@ -162,6 +163,102 @@ func (w *websocketControlWriter) SetReadDeadline(deadline time.Time) error {
 func (w *websocketControlWriter) SetWriteDeadline(deadline time.Time) error {
 	w.writeDeadline = deadline
 	return nil
+}
+
+func TestExtendedWebSocketHoldsDownloadLeaseOnlyUntilTunnelHandoff(t *testing.T) {
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	_, lease, err := manager.SelectScopedWith(nil, "/ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Done()
+	if err := lease.Begin(); err != nil {
+		t.Fatal(err)
+	}
+	request := extendedWebSocketTestRequest()
+	ctx, cancel := context.WithTimeout(request.Context(), 3*time.Second)
+	defer cancel()
+	request = request.WithContext(downloadbudget.WithSelection(ctx, downloadbudget.Selection{Lease: lease}))
+	client, backend := net.Pipe()
+	defer client.Close()
+	defer backend.Close()
+	body, writer := io.Pipe()
+	defer writer.Close()
+	defer body.Close()
+	request.Body = body
+	handshake := make(chan struct{})
+	accept := make(chan struct{})
+	h := &proxyHandler{ReverseProxy: &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(&url.URL{Scheme: "http", Host: "backend"})
+		},
+		Transport: websocketRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			close(handshake)
+			select {
+			case <-accept:
+				return websocketTestResponse(r, backend), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}),
+	}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.serveExtendedWebSocket(&websocketControlWriter{ResponseRecorder: httptest.NewRecorder()}, request)
+	}()
+	select {
+	case <-handshake:
+	case <-ctx.Done():
+		t.Fatal("upstream handshake did not start")
+	}
+	configured := make(chan error, 1)
+	match := func(scope any) bool { return scope == "/ws" }
+	go func() {
+		pub, err := manager.PrepareScopedPublication(ctx, nil, match, match)
+		if pub != nil {
+			pub.CommitWith(nil)
+			pub.Release()
+		}
+		configured <- err
+	}()
+	for {
+		_, other, err := manager.SelectScopedWith(nil, "/ws")
+		if other != nil {
+			other.Done()
+		}
+		if errors.Is(err, downloadbudget.ErrTransition) {
+			break
+		}
+		select {
+		case err := <-configured:
+			t.Fatalf("publication did not wait for the handshake: %v", err)
+		case <-ctx.Done():
+			t.Fatal("publication did not fence the handshake")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	close(accept)
+	if err := <-configured; err != nil {
+		t.Fatalf("publication did not finish with an established tunnel: %v", err)
+	}
+	select {
+	case <-done:
+		t.Fatal("tunnel ended before the publication")
+	default:
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("tunnel did not close")
+	}
 }
 
 func TestExtendedWebSocketFrontendSetupFailuresCloseBackend(t *testing.T) {

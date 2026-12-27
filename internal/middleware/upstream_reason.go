@@ -117,9 +117,8 @@ func PacingReasonFrom(ctx context.Context) string {
 	return ""
 }
 
-// PacingAttribution identifies the budget tier that made a request decision.
-// Pool names are configuration-owned, validated identifiers; an empty pool
-// identifies direct-global traffic.
+// PacingAttribution identifies a budget tier or a route's configured binding.
+// An empty tier with a pool identifies a route-level refusal, not exhaustion.
 type PacingAttribution struct {
 	Direction string
 	Tier      string
@@ -138,6 +137,17 @@ func SetPacingAttribution(ctx context.Context, direction, tier, pool string) {
 		(pool != "" && !ValidPacingPoolName(pool)) {
 		return
 	}
+	setPacingAttribution(ctx, direction, tier, pool)
+}
+
+// SetPacingRouteBinding records the pool for a route-level refusal without a grant tier.
+func SetPacingRouteBinding(ctx context.Context, direction, pool string) {
+	if (direction == "download" || direction == "upload") && ValidPacingPoolName(pool) {
+		setPacingAttribution(ctx, direction, "", pool)
+	}
+}
+
+func setPacingAttribution(ctx context.Context, direction, tier, pool string) {
 	if scope := requestScopeFrom(ctx); scope != nil && scope.pacingAttribution != nil {
 		scope.pacingAttribution.v.Store(&PacingAttribution{Direction: direction, Tier: tier, Pool: pool})
 	}
@@ -155,7 +165,7 @@ func PacingAttributionFrom(ctx context.Context) (PacingAttribution, bool) {
 
 func recordPacingBudgetFailure(ctx context.Context, direction string, budget downloadbudget.PacingBudget, err error) {
 	tier := downloadbudget.FailureTier(err)
-	if pool, named := budget.(*downloadbudget.Subpool); named {
+	if pool, named := budget.(interface{ Name() string }); named {
 		if tier != "" {
 			SetPacingAttribution(ctx, direction, tier, pool.Name())
 			return

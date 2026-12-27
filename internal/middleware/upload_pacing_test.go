@@ -626,6 +626,167 @@ func TestUploadPacingReleasesSlotWhenBodyEnds(t *testing.T) {
 	}
 }
 
+func TestPacedUploadRefundsInitialGrantOnRevocation(t *testing.T) {
+	manager := newUploadManager(t, 1, 8)
+	budget, lease, err := manager.SelectScopedWith(nil, "affected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Done()
+	held, err := budget.Acquire(t.Context(), 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Settle(0) }()
+	r := httptest.NewRequest(http.MethodPut, "/", strings.NewReader("payload"))
+	owner := reqdeadline.NewForRequest(httptest.NewRecorder(), r)
+	defer owner.End()
+	ctx, cancel := context.WithCancelCause(r.Context())
+	defer cancel(nil)
+	opts := uploadOpts(http.MethodPut)
+	opts.AdmissionTimeout = 2 * time.Second
+	opts.MaxUploadDuration = 500 * time.Millisecond
+	opts.TrackPoolBinding = true
+	opts.now = time.Now
+	body := newPacedUploadBody(ctx, cancel, r, budget, lease, owner, opts)
+	defer body.finish()
+	done := make(chan error, 1)
+	go func() { done <- body.admit() }()
+	for deadline := time.Now().Add(time.Second); budget.Snapshot().Waiters != 1; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("upload did not wait for its first grant")
+		}
+	}
+	affected := func(scope any) bool { return scope == "affected" }
+	prepareCtx, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	pub, err := manager.PrepareUploadDisable(prepareCtx, affected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub.Commit()
+	pub.Release()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errUploadTransition) {
+			t.Fatalf("admission after revocation: %v", err)
+		}
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("revoked upload remained blocked on initial credit")
+	}
+	if got := budget.Snapshot(); got.Outstanding != 1 || got.Waiters != 0 || got.Transfers != 0 {
+		t.Fatalf("revocation did not release the wait and slot before credit returned: %+v", got)
+	}
+	if err := held.Settle(0); err != nil {
+		t.Fatal(err)
+	}
+	if got := budget.Snapshot(); got.ChargedBytes != 0 || got.Transfers != 0 || got.Outstanding != 0 || got.AvailableBytes != 8 {
+		t.Fatalf("revoked upload did not refund its first grant: %+v", got)
+	}
+}
+
+func TestClosedUploadReleasesScopeAfterActiveReadSettles(t *testing.T) {
+	t.Run("paced", func(t *testing.T) { testClosedUploadScope(t, true) })
+	t.Run("unpaced", func(t *testing.T) { testClosedUploadScope(t, false) })
+}
+
+func testClosedUploadScope(t *testing.T, paced bool) {
+	t.Helper()
+	manager := newUploadManager(t, 1<<20, downloadbudget.MaxChunk)
+	pacer, lease, err := manager.SelectScopedWith(nil, "affected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Done()
+	wire := &heldUploadRead{started: make(chan struct{}), finish: make(chan struct{})}
+	r := httptest.NewRequest(http.MethodPut, "/", wire)
+	r.ProtoMajor = 2
+	opts := uploadOpts(http.MethodPut)
+	opts.TrackPoolBinding = true
+	opts.GlobalPool = paced
+	opts.now = time.Now
+	var body io.ReadCloser = &unpacedUploadBody{ReadCloser: wire, lease: lease, ctx: r.Context(), opts: opts}
+	if paced {
+		if err := lease.Begin(); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancelCause(r.Context())
+		defer cancel(nil)
+		owner := reqdeadline.NewForRequest(httptest.NewRecorder(), r)
+		defer owner.End()
+		wrapped := newPacedUploadBody(ctx, cancel, r, pacer, lease, owner, opts)
+		defer wrapped.finish()
+		body = wrapped
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := body.Read(make([]byte, 8))
+		done <- err
+	}()
+	defer func() {
+		select {
+		case <-wire.finish:
+		default:
+			close(wire.finish)
+		}
+	}()
+	select {
+	case <-wire.started:
+	case <-time.After(time.Second):
+		t.Fatal("upload did not reach body read")
+	}
+	affected := func(scope any) bool { return scope == "affected" }
+	if paced {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		pub, err := manager.PrepareFlatUploadPublication(ctx, affected, affected)
+		if err != nil {
+			t.Fatalf("flat publication waited for an admitted Global upload: %v", err)
+		}
+		pub.Release()
+	}
+	if err := body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	short, stop := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer stop()
+	if pub, err := manager.PrepareScopedPublication(short, nil, affected, affected); !errors.Is(err, context.DeadlineExceeded) {
+		if pub != nil {
+			pub.Release()
+		}
+		t.Fatalf("closed upload released its scope before the in-flight read settled: %v", err)
+	}
+	close(wire.finish)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := pacer.Snapshot(); paced && (got.ChargedBytes != 1 || got.Outstanding != 0 || got.Transfers != 0) {
+		t.Fatalf("abandoned upload settlement: %+v", got)
+	}
+	bounded, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	pub, err := manager.PrepareScopedPublication(bounded, nil, affected, affected)
+	if err != nil {
+		t.Fatalf("closed request body held its scope until response completion: %v", err)
+	}
+	pub.Commit()
+	pub.Release()
+}
+
+type heldUploadRead struct {
+	started chan struct{}
+	finish  chan struct{}
+}
+
+func (r *heldUploadRead) Read(p []byte) (int, error) {
+	close(r.started)
+	<-r.finish
+	p[0] = 'x'
+	return 1, nil
+}
+
+func (*heldUploadRead) Close() error { return nil }
+
 // newTransportDeadlineServer serves paced uploads on a real HTTP/1.1 server
 // whose ReadTimeout starts before the request header is read, through the
 // production connection registration. origin counts dispatched requests.

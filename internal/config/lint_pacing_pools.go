@@ -8,7 +8,8 @@ import (
 	"math"
 )
 
-func lintPacingSubpools(c *Config) []Diagnostic {
+// PacingSubpoolDiagnostics reports non-blocking rate and burst oversubscription.
+func PacingSubpoolDiagnostics(c *Config) []Diagnostic {
 	var diags []Diagnostic
 	if c.DownloadPacing != nil {
 		diags = append(diags, pacingSubpoolOversubscription(

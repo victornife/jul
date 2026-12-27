@@ -237,6 +237,7 @@ func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 		enabled   bool
 		change    func(*config.Config)
 		wantFence bool
+		wantDrain bool
 	}{
 		{
 			name:    "enabled backend change with unchanged eligibility",
@@ -245,6 +246,15 @@ func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 				c.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9001"
 			},
 			wantFence: true,
+		},
+		{
+			name:    "enabled POST eligibility change",
+			enabled: true,
+			change: func(c *config.Config) {
+				c.Servers[0].Locations[0].DownloadPacingPost = true
+			},
+			wantFence: true,
+			wantDrain: true,
 		},
 		{
 			name: "disabled POST eligibility change",
@@ -276,6 +286,9 @@ func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 			warnings := strings.Join(diffConfigsWithEffectiveCutover(before, after, before, after, "").Warnings, " ")
 			if got := strings.Contains(warnings, "serving-listener"); got != tt.wantFence {
 				t.Fatalf("publication warning = %t, want %t: %s", got, tt.wantFence, warnings)
+			}
+			if got := strings.Contains(warnings, "existing unpaced requests"); got != tt.wantDrain {
+				t.Fatalf("drain warning = %t, want %t: %s", got, tt.wantDrain, warnings)
 			}
 		})
 	}

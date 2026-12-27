@@ -74,11 +74,13 @@ type LocationProjection struct {
 	UploadPacingMethods []string `json:"upload_pacing_methods,omitempty"`
 	// UploadAdmissionTimeout, UploadReadStallTimeout and UploadMaxDuration are
 	// the route's upload timer overrides; empty inherits [upload_pacing].
-	UploadAdmissionTimeout string `json:"upload_admission_timeout,omitempty"`
-	UploadReadStallTimeout string `json:"upload_read_stall_timeout,omitempty"`
-	UploadMaxDuration      string `json:"upload_max_duration,omitempty"`
-	DownloadPacingSubpool  string `json:"download_pacing_subpool,omitempty"`
-	UploadPacingSubpool    string `json:"upload_pacing_subpool,omitempty"`
+	UploadAdmissionTimeout string                 `json:"upload_admission_timeout,omitempty"`
+	UploadReadStallTimeout string                 `json:"upload_read_stall_timeout,omitempty"`
+	UploadMaxDuration      string                 `json:"upload_max_duration,omitempty"`
+	DownloadPacingSubpool  string                 `json:"download_pacing_subpool,omitempty"`
+	UploadPacingSubpool    string                 `json:"upload_pacing_subpool,omitempty"`
+	DownloadPacingServing  *RoutePacingProjection `json:"download_pacing_serving,omitempty"`
+	UploadPacingServing    *RoutePacingProjection `json:"upload_pacing_serving,omitempty"`
 	// RateLimitDetail carries the per-location rate-limit configuration (rate,
 	// burst, key) when the location has a rate_limit block, so the guided editor
 	// can seed the detailed rate-limit form and round-trip values faithfully.
@@ -130,6 +132,12 @@ type LocationProjection struct {
 	// CacheEffective is the server-computed effective cache policy and
 	// inheritance summary for cacheable routes (#623 / CACHE-OPS-03).
 	CacheEffective *LocationCacheEffectiveState `json:"cache_effective,omitempty"`
+}
+
+type RoutePacingProjection struct {
+	Mode    string   `json:"mode"`
+	Pool    string   `json:"pool,omitempty"`
+	Methods []string `json:"methods,omitempty"`
 }
 
 // LocationCachePolicyState summarises a location's configured [cache_policy]

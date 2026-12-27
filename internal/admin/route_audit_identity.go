@@ -45,17 +45,33 @@ func resolveRouteAuditIdentity(c *config.Config, t routeTarget) routeAuditIdenti
 }
 
 func resolvePatchOpAuditIdentity(c *config.Config, op patchRequest) routeAuditIdentity {
-	if id := resolveRouteAuditIdentity(c, op.locationTarget()); id != (routeAuditIdentity{}) {
-		return id
-	}
 	if op.Op == "location_set_withdrawn" || op.Op == "location_set_download_pacing_post" ||
 		op.Op == "location_set_upload_pacing_methods" || op.Op == "location_set_upload_pacing_timers" ||
 		op.Op == "location_set_download_pacing_subpool" || op.Op == "location_clear_download_pacing_subpool" ||
 		op.Op == "location_set_upload_pacing_subpool" || op.Op == "location_clear_upload_pacing_subpool" {
-		if srv, loc, err := resolveLocationMutationTarget(c, op); err == nil && srv != nil && loc != nil {
-			resID, sel := auditIdentityOf(srv.Listen, srv.ServerNames, loc)
-			return routeAuditIdentity{ResourceID: resID, Selector: sel}
+		srv, loc, err := resolveLocationMutationTarget(c, op)
+		if err != nil {
+			return routeAuditIdentity{}
 		}
+		if id := routeID(loc); id != "" {
+			return routeAuditIdentity{ResourceID: id}
+		}
+		ordinals := routeOrdinals(c)
+		for i := range c.Servers {
+			if &c.Servers[i] != srv {
+				continue
+			}
+			for j := range srv.Locations {
+				if &srv.Locations[j] == loc {
+					ordinal := ordinals[i][j]
+					return routeAuditIdentity{Selector: routeTargetSelector(srv.Listen, srv.ServerNames, loc.Match.Type, loc.Match.Path, &ordinal)}
+				}
+			}
+		}
+		return routeAuditIdentity{}
+	}
+	if id := resolveRouteAuditIdentity(c, op.locationTarget()); id != (routeAuditIdentity{}) {
+		return id
 	}
 	if op.Op != "location_add" && op.RouteID != nil {
 		if rid := strings.TrimSpace(*op.RouteID); rid != "" {

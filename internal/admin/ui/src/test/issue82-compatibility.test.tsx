@@ -91,7 +91,7 @@ describe("issue #82 optional traffic-control projections", () => {
     ).toEqual({ reserved_rate_bytes_per_second: 200 });
   });
 
-  it("renames a pool by atomically creating, rebinding, and removing in one patch batch", async () => {
+  it("renames a pool to a valid object-prototype name in one atomic patch batch", async () => {
     mocks.fetchRoutes.mockResolvedValue([
       {
         base_version: "revision-1",
@@ -116,6 +116,15 @@ describe("issue #82 optional traffic-control projections", () => {
           },
         ],
       },
+      ...[0, 1].map((ordinal) => ({
+        listen: ":443",
+        server_names: ["example.test"],
+        base_version: "revision-1",
+        locations: [{
+          match: "/rollout", type: "exact", action: "proxy",
+          match_ordinal: ordinal, selector_version: "revision-1",
+        }],
+      })),
     ]);
     mocks.runPatchBatch.mockResolvedValue(undefined);
     const current = {
@@ -173,43 +182,44 @@ describe("issue #82 optional traffic-control projections", () => {
       ],
       "revision-1",
     );
+    const first = screen.getByRole<HTMLOptionElement>("option", { name: /\/rollout.*match 1$/ });
+    const second = screen.getByRole<HTMLOptionElement>("option", { name: /\/rollout.*match 2$/ });
+    expect(first.value).not.toBe(second.value);
+    fireEvent.change(screen.getByLabelText("Route"), { target: { value: second.value } });
+    fireEvent.change(screen.getByLabelText("Subpool"), { target: { value: "old" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save route binding" }));
+    expect(mocks.runPatchBatch).toHaveBeenLastCalledWith(
+      [expect.objectContaining({
+        op: "location_set_download_pacing_subpool",
+        path: "/rollout", match_ordinal: 1, selector_version: "revision-1", subpool_name: "old",
+      })],
+      "revision-1",
+    );
     fireEvent.change(await screen.findByLabelText("Pool definition"), {
       target: { value: "old" },
     });
     expect(screen.getByLabelText("Reserved rate (bytes per second)")).toHaveValue(100);
     fireEvent.change(screen.getByLabelText("Rename pool to"), {
-      target: { value: "new" },
+      target: { value: "constructor" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Rename pool and rebind routes" }));
     expect(mocks.runPatchBatch).toHaveBeenCalledWith(
       [
         {
-          op: "download_pacing_subpool_set",
-          subpool_name: "new",
-          subpool: {
-            rate_bytes_per_second: 500,
-            burst_bytes: 65536,
-            reserved_rate_bytes_per_second: 100,
-          },
+          op: "download_pacing_subpool_rename",
+          subpool_name: "old",
+          new_subpool_name: "constructor",
         },
-        {
-          op: "location_set_download_pacing_subpool",
-          listen: ":443",
-          server_names: ["example.test"],
-          match_type: "prefix",
-          path: "/export",
-          route_id: "export-route",
-          subpool_name: "new",
-        },
-        { op: "download_pacing_subpool_remove", subpool_name: "old" },
       ],
       "revision-1",
     );
   });
 
-  it("hides dormant reserved-rate editing while retaining the saved value", async () => {
+  it("hides dormant reservations from hard-cap edits and restores them when lending returns", async () => {
     mocks.fetchRoutes.mockResolvedValue([]);
+    mocks.runPatchBatch.mockResolvedValue(undefined);
     const current = {
+      base_version: "revision-1",
       download_pacing: {
         enabled: false,
         available: true,
@@ -236,18 +246,52 @@ describe("issue #82 optional traffic-control projections", () => {
       },
     };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
+    const editor = (lend: boolean) => (
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <PacingSubpoolEditor current={current} />
+          <PacingSubpoolEditor current={{
+            ...current,
+            download_pacing: { ...current.download_pacing, lend_unused_capacity: lend },
+          }} />
         </MemoryRouter>
-      </QueryClientProvider>,
+      </QueryClientProvider>
     );
+    const { rerender } = render(editor(false));
     fireEvent.change(await screen.findByLabelText("Pool definition"), {
       target: { value: "saved" },
     });
     expect(screen.queryByLabelText("Reserved rate (bytes per second)")).not.toBeInTheDocument();
     expect(screen.getByText("Saved reservations are dormant while lending is off.")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Rate (bytes per second)"), { target: { value: "300" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save pool" }));
+    expect(mocks.runPatchBatch).toHaveBeenCalledWith(
+      [
+        {
+          op: "download_pacing_subpool_set",
+          subpool_name: "saved",
+          subpool: { rate_bytes_per_second: 300 },
+        },
+      ],
+      "revision-1",
+    );
+    rerender(editor(true));
+    expect(screen.getByLabelText("Reserved rate (bytes per second)")).toHaveValue(100);
+    rerender(editor(false));
+    expect(screen.queryByLabelText("Reserved rate (bytes per second)")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Rate (bytes per second)"), { target: { value: "80" } });
+    const reservation = screen.getByLabelText("Reserved rate (bytes per second)");
+    expect(reservation).toHaveValue(100);
+    expect(screen.getByRole("button", { name: "Save pool" })).toBeDisabled();
+    fireEvent.change(reservation, { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save pool" }));
+    expect(mocks.runPatchBatch).toHaveBeenLastCalledWith(
+      [{
+        op: "download_pacing_subpool_set",
+        subpool_name: "saved",
+        subpool: { rate_bytes_per_second: 80, reserved_rate_bytes_per_second: 0 },
+      }],
+      "revision-1",
+    );
   });
 
   it("disables no-op actions and explains omitted compatibility projections", async () => {

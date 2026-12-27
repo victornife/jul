@@ -8712,6 +8712,9 @@
           "method": {
             "type": "string"
           },
+          "pacing_direction": {
+            "type": "string"
+          },
           "path": {
             "type": "string"
           },
@@ -11900,6 +11903,53 @@
           "method": {
             "type": "string"
           },
+          "pacing_pool": {
+            "type": "object",
+            "properties": {
+              "direction": {
+                "type": "string"
+              },
+              "last_reserved_demand_ready_at": {
+                "type": "string"
+              },
+              "last_share_reduction_at": {
+                "type": "string"
+              },
+              "lend_unused_capacity": {
+                "type": "boolean"
+              },
+              "pool": {
+                "type": "string"
+              },
+              "reserved_demand_ready_events": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "reserved_rate_bytes_per_second": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "share_reduction_freshness": {
+                "type": "string"
+              },
+              "share_reduction_window_seconds": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "shared_rate_reduction_bytes_per_second": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "direction",
+              "lend_unused_capacity",
+              "pool",
+              "reserved_demand_ready_events",
+              "reserved_rate_bytes_per_second"
+            ],
+            "additionalProperties": false
+          },
           "path": {
             "type": "string"
           },
@@ -12392,6 +12442,9 @@
             "type": "string"
           },
           "method": {
+            "type": "string"
+          },
+          "pacing_direction": {
             "type": "string"
           },
           "path": {
@@ -13781,6 +13834,9 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "new_subpool_name": {
+                  "type": "string"
                 },
                 "op": {
                   "type": "string"

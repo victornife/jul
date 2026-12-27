@@ -245,7 +245,7 @@ func TestTieredSaturatedClassLeavesParentSlotsForSiblingAndGlobal(t *testing.T) 
 	}
 	waitFor(t, func() bool {
 		queued, waiting := h.arbiter.queueStats()
-		return classA.Snapshot().Outstanding == 8 && h.parent.Snapshot().Waiters == 2 &&
+		return classA.Snapshot().Outstanding == 8 && h.parent.Snapshot().Waiters == 8 &&
 			queued == 6 && waiting == 2
 	})
 
@@ -257,7 +257,7 @@ func TestTieredSaturatedClassLeavesParentSlotsForSiblingAndGlobal(t *testing.T) 
 	})
 	waitFor(t, func() bool {
 		queued, waiting := h.arbiter.queueStats()
-		return classB.Snapshot().Outstanding == 1 && h.parent.Snapshot().Waiters == 4 &&
+		return classB.Snapshot().Outstanding == 1 && h.parent.Snapshot().Waiters == 10 &&
 			queued == 6 && waiting == 4
 	})
 
@@ -336,7 +336,7 @@ func TestTieredSustainedMixedSmallAndAtomicGrants(t *testing.T) {
 	}
 	waitFor(t, func() bool {
 		return largeClass.Snapshot().Outstanding == 2 && smallClass.Snapshot().Outstanding == 16 &&
-			h.parent.Snapshot().Waiters == 13
+			h.parent.Snapshot().Waiters == 18
 	})
 
 	takeSmall := func(count int) {
@@ -513,12 +513,23 @@ func TestTieredClassQueueIsBounded(t *testing.T) {
 	if _, err := child.Acquire(context.Background(), 1); !errors.Is(err, ErrQueueFull) {
 		t.Fatalf("class queue overflow = %v", err)
 	}
+	if slot, err := child.ReserveTransfer(); !errors.Is(err, ErrQueueFull) {
+		if slot != nil {
+			slot.Release()
+		}
+		t.Fatalf("slotless waiters left room for an extra child transfer: %v", err)
+	}
 	cancel()
 	for _, result := range waiting {
 		got := <-result
 		if got.grant != nil || !errors.Is(got.err, context.Canceled) {
 			t.Fatalf("cancelled class waiter: %+v", got)
 		}
+		slot, err := child.ReserveTransfer()
+		if err != nil {
+			t.Fatalf("canceled waiters did not release child lanes: %v", err)
+		}
+		slot.Release()
 	}
 	if got := child.Snapshot(); got.Waiters != 0 || got.Outstanding != 0 {
 		t.Fatalf("queue did not drain: %+v", got)
@@ -544,7 +555,11 @@ func TestTieredReservedTransferSurvivesFullParentSourceQueue(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var ordinary []<-chan tieredResult
+	occupantCtx, releaseOccupant := context.WithCancel(ctx)
+	defer releaseOccupant()
+	occupant := startTieredAcquire(func() (*TieredGrant, error) { return h.Acquire(occupantCtx, 1) })
+	waitFor(t, func() bool { return h.Snapshot().Waiters == 1 })
+	ordinary := []<-chan tieredResult{occupant}
 	for len(ordinary) < MaxClassWaiters+h.arbiter.perWaiting {
 		ordinary = append(ordinary, startTieredAcquire(func() (*TieredGrant, error) {
 			return h.Acquire(ctx, 1)
@@ -562,8 +577,23 @@ func TestTieredReservedTransferSurvivesFullParentSourceQueue(t *testing.T) {
 		queued, _ := h.arbiter.queueStats()
 		return queued == MaxClassWaiters+1
 	})
+	want := len(ordinary) + 1
+	if got := h.Snapshot(); got.Waiters != want || got.Waits != uint64(want) {
+		t.Fatalf("parent snapshot omitted arbiter waiters: %+v, want %d waiting", got, want)
+	}
+	releaseOccupant()
+	if got := receiveTiered(t, occupant); got.grant != nil || !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("cancelled bucket waiter: %+v", got)
+	}
+	waitFor(t, func() bool {
+		queued, _ := h.arbiter.queueStats()
+		return queued == MaxClassWaiters && h.Snapshot().Waiters == want-1
+	})
+	if got := h.Snapshot(); got.Waits != uint64(want) {
+		t.Fatalf("moving from arbiter to bucket counted the same wait twice: %+v", got)
+	}
 	cancel()
-	for _, done := range append(ordinary, next) {
+	for _, done := range append(ordinary[1:], next) {
 		if got := receiveTiered(t, done); got.grant != nil || !errors.Is(got.err, context.Canceled) {
 			t.Fatalf("cancelled acquisition: grant=%v error=%v", got.grant, got.err)
 		}

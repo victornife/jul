@@ -446,6 +446,42 @@ func TestAskJulFindingGroundsFirstFollowUp(t *testing.T) {
 	}
 }
 
+func TestAskJulPacingFollowUpUsesRefusalTier(t *testing.T) {
+	for _, test := range []struct{ fact, nextCheck string }{
+		{"pacing_parent_refusal", "Check the shared directional parent budget"},
+		{"pacing_child_refusal", "Check the route's named child binding"},
+	} {
+		t.Run(test.fact, func(t *testing.T) {
+			req := Request{Question: "What should I check next?", FindingContext: &FindingContext{
+				Schema: "jul.diagnosis.v1", Code: "traffic.decision_observed", Conclusion: "observed", Freshness: "current",
+				Evidence: []FindingEvidence{{Kind: "observed", SourceID: "access_log.tail", FactCode: test.fact}},
+			}, FindingBinding: &FindingBinding{Target: FindingTarget{BootID: "private-boot"}}}
+			local := testService(t, false, nil, nil, nil)
+			_, got := local.prepareRequest(req, local.build, "operator")
+			if got.Status != statusDisabled || !strings.Contains(got.Answer, test.nextCheck) {
+				t.Fatalf("local pacing answer = %+v", got)
+			}
+			provider := testService(t, true, nil, &fakeCredential{data: []byte("secret")}, &fakeHelper{})
+			preview, candidate := provider.prepareRequest(req, provider.build, "operator")
+			if candidate.Status != statusAvailable ||
+				!slices.Contains(citedTopics(candidate), "download-named-pool-setup") ||
+				!slices.Contains(citedTopics(candidate), "upload-named-pool-setup") {
+				t.Fatalf("provider lacks pacing sources: %+v", candidate)
+			}
+			var found bool
+			for _, message := range preview.Payload.Messages {
+				found = found || strings.Contains(message.Content, test.fact)
+				if strings.Contains(message.Content, "private-boot") {
+					t.Fatal("private finding binding escaped into the provider payload")
+				}
+			}
+			if !found {
+				t.Fatal("provider payload lost its categorical pacing tier")
+			}
+		})
+	}
+}
+
 func TestAskJulFindingBindingIsPrivateAndPrincipalScoped(t *testing.T) {
 	s := testService(t, true, nil, &fakeCredential{data: []byte("secret")}, &fakeHelper{})
 	runtime := &Runtime{service: s}

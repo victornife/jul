@@ -4,7 +4,9 @@
 package server
 
 import (
+	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -45,8 +47,15 @@ func (p *ReloadPlan) AssessServingChange() error {
 		if live.EffectiveConfig == nil || p.Candidate.Effective == nil {
 			return lifecycle.ErrNilConfig
 		}
-		if !sameDownloadPolicy(downloadPolicy(live.EffectiveConfig), downloadPolicy(p.Candidate.Effective)) ||
-			!sameDownloadPolicy(uploadPolicy(live.EffectiveConfig), uploadPolicy(p.Candidate.Effective)) {
+		pacingChanged := false
+		for _, dir := range p.s.pacingDirections() {
+			if !sameDownloadPolicy(dir.policy(live.EffectiveConfig), dir.policy(p.Candidate.Effective)) ||
+				!poolConfigsEqual(dir, live.EffectiveConfig, p.Candidate.Effective) {
+				pacingChanged = true
+				break
+			}
+		}
+		if pacingChanged {
 			p.pacingTuningOnly = PacingTuningOnly(live.EffectiveConfig, p.Candidate.Effective)
 			p.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
 			return nil
@@ -159,6 +168,10 @@ func SameServingConfiguration(current, candidate *config.Config) bool {
 // DownloadPacingScopeEqual compares ordered route selection and the actions
 // that determine download eligibility, without relying on keyed extraction.
 func DownloadPacingScopeEqual(current, candidate *config.Config) bool {
+	return compareDownloadPacingScope(current, candidate, false)
+}
+
+func compareDownloadPacingScope(current, candidate *config.Config, allowWithdrawal bool) bool {
 	if current == nil || candidate == nil || len(current.Servers) != len(candidate.Servers) {
 		return false
 	}
@@ -174,10 +187,33 @@ func DownloadPacingScopeEqual(current, candidate *config.Config) bool {
 			yAction, yErr := router.ActionOf(y)
 			if !reflect.DeepEqual(x.Match, y.Match) || x.GRPC != y.GRPC ||
 				xErr != nil || yErr != nil || xAction != yAction ||
+				(x.Withdrawn != y.Withdrawn && (!allowWithdrawal || !y.Withdrawn)) ||
 				x.DownloadPacingPost != y.DownloadPacingPost ||
-				x.DownloadPacingSubpool != y.DownloadPacingSubpool {
+				x.DownloadPacingSubpool != y.DownloadPacingSubpool ||
+				(router.DownloadPacingEligible(x, xAction) && router.DownloadPacingEligible(y, yAction) &&
+					!sameDownloadMethodScope(current, candidate, x, y)) {
 				return false
 			}
+		}
+	}
+	return true
+}
+
+func sameDownloadMethodScope(current, candidate *config.Config, before, after config.LocationConfig) bool {
+	a, b := config.NamedPacingMethods(current, before), config.NamedPacingMethods(candidate, after)
+	methods := before.Match.Methods
+	matches := func(method string) bool { return len(methods) == 0 || slices.Contains(methods, method) }
+	if matches(http.MethodGet) && (a == nil) != (b == nil) {
+		// Extended CONNECT is routed as GET but supported only in flat mode.
+		return false
+	}
+	for _, method := range [...]string{http.MethodGet, http.MethodHead, http.MethodPost} {
+		if method == http.MethodPost && !before.DownloadPacingPost {
+			continue
+		}
+		if (matches(method) || method == http.MethodHead && matches(http.MethodGet)) &&
+			(a == nil || slices.Contains(a, method)) != (b == nil || slices.Contains(b, method)) {
+			return false
 		}
 	}
 	return true

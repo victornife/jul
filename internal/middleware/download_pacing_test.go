@@ -229,8 +229,16 @@ func TestDownloadPacingPostAdmissionQueueClosedAndCanceled(t *testing.T) {
 }
 
 func TestDownloadPostProbeReleasesSlotAndAttributesSaturation(t *testing.T) {
-	budget := pacingBudget(t, downloadbudget.MaxChunk, 1)
+	policy := downloadbudget.Policy{Rate: downloadbudget.MaxChunk, Burst: downloadbudget.MaxChunk}
+	const transfers = downloadbudget.MinimumParentWaiters
+	budget, err := downloadbudget.NewSubpoolManager(policy, transfers, transfers)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer budget.Close()
+	if err := budget.ConfigureWithLending(policy, []downloadbudget.SubpoolPolicy{{Name: "media", Policy: policy}}, false); err != nil {
+		t.Fatal(err)
+	}
 	sink := &captureSink{}
 	mw, err := DownloadPacing(budget, DownloadPacingOptions{
 		WaitTimeout: time.Second, WriteTimeout: time.Second, PostAdmissionTimeout: time.Second,
@@ -248,7 +256,10 @@ func TestDownloadPostProbeReleasesSlotAndAttributesSaturation(t *testing.T) {
 		}
 		dispatches++
 		// This is the window in which the proxy waits for upload admission.
-		other, err := budget.ReserveTransfer()
+		if got := budget.Snapshot().Transfers; got != 0 {
+			t.Errorf("upload admission held %d download transfer slots", got)
+		}
+		other, err := budget.PacingReserveTransfer()
 		if err != nil {
 			t.Errorf("unrelated download refused during upload admission: %v", err)
 		} else {
@@ -269,11 +280,13 @@ func TestDownloadPostProbeReleasesSlotAndAttributesSaturation(t *testing.T) {
 	if first.body.String() != "x" || budget.Snapshot().ChargedBytes != 1 || budget.Snapshot().Transfers != 0 {
 		t.Fatalf("response did not reacquire and settle exactly once: body=%q budget=%+v", &first.body, budget.Snapshot())
 	}
-	blocking, err := budget.ReserveTransfer()
-	if err != nil {
-		t.Fatal(err)
+	for range transfers {
+		blocking, err := budget.PacingReserveTransfer()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer blocking.Release()
 	}
-	defer blocking.Release()
 	refused := send()
 	if dispatches != 1 || len(refused.statuses) != 1 || refused.statuses[0] != http.StatusTooManyRequests ||
 		refused.Header().Get("Retry-After") != "1" || refused.body.Len() != 0 {

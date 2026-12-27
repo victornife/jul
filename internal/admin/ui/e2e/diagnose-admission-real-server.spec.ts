@@ -23,6 +23,7 @@ function stable(d: Diagnosis) {
     ...d,
     freshness: { ...d.freshness, observed_at: "" },
     provenance: { ...d.provenance, duration_ms: 0 },
+    evidence: d.evidence.filter((ev) => ev.source !== "pacing.runtime" || ev.fact !== "pool_sample"),
     admission: d.admission && {
       ...d.admission,
       transports: d.admission.transports.map((g) => ({
@@ -214,9 +215,14 @@ upload_pacing_subpool = "${pool}"`).join("\n")}
           request_id: id, status: 429, pacing_reason: "upload_admission_timeout",
           pacing_direction: "upload", pacing_tier: tier, pacing_pool: pool,
         }));
-        expect(native).toMatchObject({ code: "traffic.decision_observed", evidence: [
+        expect(native.code).toBe("traffic.decision_observed");
+        expect(native.evidence).toEqual(expect.arrayContaining([
           expect.objectContaining({ status: 429, traffic_decision: expect.objectContaining({ control: "upload_pacing", tier, pool }) }),
-        ] });
+          expect.objectContaining({
+            source: "pacing.runtime", fact: "pool_sample", time: expect.any(String),
+            pacing_pool: expect.objectContaining({ direction: "upload", pool, lend_unused_capacity: false }),
+          }),
+        ]));
       } else {
         expect(native.code).toBe("traffic.no_decision_evidence");
         expect(native.evidence.some((ev) => ev.traffic_decision !== undefined)).toBe(false);

@@ -44,6 +44,7 @@ type locationRoute struct {
 	sendTimeout         time.Duration
 	overrideSendTimeout bool
 	hasPlugins          bool
+	namedDownloadPost   string
 	// index is the location's position in its server block's declaration order,
 	// which is the only tie-breaker in selection and the coordinate the typed
 	// patch API and the route-test surface address a location by.
@@ -59,15 +60,16 @@ type serverRoute struct {
 	// past exactMapThreshold), regex and root in declaration order, non-root
 	// prefixes by descending path length with ties in declaration order
 	// (ADR 0018 §6).
-	exactLocations  []*locationRoute
-	exactByPath     map[string][]*locationRoute
-	prefixLocations []*locationRoute
-	regexLocations  []*locationRoute
-	rootLocations   []*locationRoute
-	redirectHTTPS   int // status code (301/308) to redirect HTTP->HTTPS, or 0
-	sendTimeout     time.Duration
-	writeTimeout    time.Duration
-	hasPlugins      bool
+	exactLocations       []*locationRoute
+	exactByPath          map[string][]*locationRoute
+	prefixLocations      []*locationRoute
+	regexLocations       []*locationRoute
+	rootLocations        []*locationRoute
+	redirectHTTPS        int // status code (301/308) to redirect HTTP->HTTPS, or 0
+	sendTimeout          time.Duration
+	writeTimeout         time.Duration
+	hasPlugins           bool
+	hasNamedDownloadPost bool
 	// index is the server block's position in config.Config.Servers, so a
 	// selection can be reported back in the operator's own coordinates.
 	index int
@@ -147,7 +149,7 @@ func NewIndexed(cfg *config.Config, builders map[string]Builder, fallback Builde
 			continue
 		}
 		srv.MIME = config.ResolveMIME(cfg.MIME, srv.MIME)
-		sr, err := buildServerRoute(i, srv, reg, fallback, locModifier, log)
+		sr, err := buildServerRoute(i, srv, reg, fallback, locModifier, cfg, log)
 		if err != nil {
 			return nil, err
 		}
@@ -168,7 +170,8 @@ func NewIndexed(cfg *config.Config, builders map[string]Builder, fallback Builde
 	return r, nil
 }
 
-func buildServerRoute(serverIndex int, srv config.ServerConfig, reg map[string]Builder, fallback Builder, locModifier IndexedLocationModifier, log *slog.Logger) (*serverRoute, error) {
+func buildServerRoute(serverIndex int, srv config.ServerConfig, reg map[string]Builder, fallback Builder, locModifier IndexedLocationModifier, cfg *config.Config, log *slog.Logger) (*serverRoute, error) {
+	downloadGETAdmission := cfg.DownloadPacing != nil && cfg.DownloadPacing.Enabled
 	var metricHost string
 	if len(srv.ServerNames) > 0 {
 		metricHost = normalizeHost(srv.ServerNames[0])
@@ -188,6 +191,13 @@ func buildServerRoute(serverIndex int, srv config.ServerConfig, reg map[string]B
 		lr := &locationRoute{
 			matchType: loc.Match.Type, path: loc.Match.Path, index: i,
 			hasPlugins: len(loc.Plugins) > 0 || loc.Plugin != "",
+		}
+		if downloadGETAdmission && loc.DownloadPacingSubpool != "" && !loc.Withdrawn {
+			methods := config.NamedPacingMethods(cfg, loc)
+			if len(methods) == 1 && methods[0] == http.MethodPost {
+				lr.namedDownloadPost = loc.DownloadPacingSubpool
+				sr.hasNamedDownloadPost = true
+			}
 		}
 		lr.metricRoute = "_unidentified"
 		if loc.RouteID != nil && *loc.RouteID != "" {
@@ -265,7 +275,23 @@ func buildServerRoute(serverIndex int, srv config.ServerConfig, reg map[string]B
 		if loc.ClientMaxBodySize > 0 {
 			limit = loc.ClientMaxBodySize.Bytes()
 		}
+		if downloadGETAdmission && action == ActionStatic && DownloadPacingEligible(loc, action) {
+			static := h
+			h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if middleware.AdmitDownloadDeliveryGET(w, r) {
+					static.ServeHTTP(w, r)
+				}
+			})
+		}
 		h = middleware.BodyLimitWithRejection(limit, bodyLimitRejected)(h)
+		if lr.namedDownloadPost != "" {
+			next := h
+			h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, ok := middleware.PacingPreBodyAdmission(w, r); ok {
+					next.ServeHTTP(w, r)
+				}
+			})
+		}
 
 		// Per-location modifier (e.g. rate limiting) wraps outside BodyLimit so it
 		// runs before the request body is read.
@@ -416,6 +442,11 @@ func (r *Router) forListener(addr string, requirePreselection bool) http.Handler
 		} else {
 			loc = selection.location
 		}
+		refuseHead := false
+		if loc == nil {
+			loc = srv.headPacingRefusal(req, req.URL.Path, nil)
+			refuseHead = loc != nil
+		}
 		if loc == nil {
 			w = respwriter.WithRequestSendTimeout(w, req, srv.sendTimeout, absoluteDeadline)
 			if srv.sendTimeout > 0 {
@@ -425,7 +456,7 @@ func (r *Router) forListener(addr string, requirePreselection bool) http.Handler
 			return
 		}
 		middleware.SetHTTPMetricLabels(req, metricHost, loc.metricRoute)
-		middleware.RecordServingRoute(req.Context(), loc.routeID)
+		middleware.RecordServingRoute(req.Context(), loc.routeID, srv.index, loc.index)
 		sendTimeout := srv.sendTimeout
 		if loc.overrideSendTimeout {
 			sendTimeout = loc.sendTimeout
@@ -448,6 +479,13 @@ func (r *Router) forListener(addr string, requirePreselection bool) http.Handler
 				RouteID:       loc.routeID,
 			})
 			defer releaseEx()
+		}
+		if refuseHead {
+			ctx := middleware.WithPacingPreBodyRefusal(req.Context(), func(w http.ResponseWriter, req *http.Request) int {
+				middleware.RefuseNamedPacingRequest(w, req, r.log, http.StatusMethodNotAllowed, "download", loc.namedDownloadPost, http.MethodPost)
+				return http.StatusMethodNotAllowed
+			})
+			req = req.WithContext(ctx)
 		}
 		if len(loc.rewrites) > 0 {
 			clientPath := req.URL.Path

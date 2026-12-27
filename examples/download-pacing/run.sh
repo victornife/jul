@@ -47,6 +47,15 @@ fi
 mode=$2
 source=$3
 protocol=$4
+named_lending=${JUL_DOWNLOAD_PACING_NAMED_LENDING:-0}
+case "$named_lending:$mode:$source" in
+    0:*|1:baseline:static|1:downloads:static|1:flood:static) ;;
+    *) echo "JUL_DOWNLOAD_PACING_NAMED_LENDING=1 requires a static baseline, downloads, or flood run" >&2; exit 2 ;;
+esac
+if [ "$named_lending" -eq 1 ] && [ -z "${JUL_DOWNLOAD_PACING_RATE:-}" ]; then
+    echo "named lending requires JUL_DOWNLOAD_PACING_RATE and JUL_DOWNLOAD_PACING_BURST" >&2
+    exit 2
+fi
 if [ -z "${JUL_FIXTURE_PARENT_NETNS:-}" ] ||
     [ "$(readlink /proc/self/ns/net)" = "$JUL_FIXTURE_PARENT_NETNS" ]; then
     echo "fixture requires a private network namespace" >&2
@@ -202,6 +211,15 @@ cat >>"$tmpdir/jul.toml" <<EOF
   match = { type = "prefix", path = "/" }
   root = "/content"
 EOF
+if [ "$named_lending" -eq 1 ]; then
+    cat >>"$tmpdir/jul.toml" <<'EOF'
+
+  [[servers.locations]]
+  match = { type = "exact", path = "/sample.bin" }
+  root = "/content"
+  download_pacing_subpool = "media"
+EOF
+fi
 if [ -n "${JUL_DOWNLOAD_PACING_RATE:-}" ] || [ -n "${JUL_DOWNLOAD_PACING_BURST:-}" ]; then
     for value in "${JUL_DOWNLOAD_PACING_RATE:-}" "${JUL_DOWNLOAD_PACING_BURST:-}" "${JUL_DOWNLOAD_PACING_TOLERANCE:-524288}"; do
         case "$value" in
@@ -210,6 +228,10 @@ if [ -n "${JUL_DOWNLOAD_PACING_RATE:-}" ] || [ -n "${JUL_DOWNLOAD_PACING_BURST:-
     done
     printf '\n[download_pacing]\nenabled = true\nrate_bytes_per_second = %s\nburst_bytes = %s\n' \
         "$JUL_DOWNLOAD_PACING_RATE" "$JUL_DOWNLOAD_PACING_BURST" >>"$tmpdir/jul.toml"
+    if [ "$named_lending" -eq 1 ]; then
+        printf 'lend_unused_capacity = true\n\n[download_pacing.subpools.media]\nrate_bytes_per_second = %s\nburst_bytes = %s\nreserved_rate_bytes_per_second = %s\n' \
+           "$JUL_DOWNLOAD_PACING_RATE" "$JUL_DOWNLOAD_PACING_BURST" "$((JUL_DOWNLOAD_PACING_RATE * 3 / 5))" >>"$tmpdir/jul.toml"
+    fi
 fi
 chroot "$tmpdir" /jul check -config /jul.toml >/dev/null
 

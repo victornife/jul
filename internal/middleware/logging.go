@@ -53,18 +53,19 @@ type AccessRecord struct {
 	// reached an upstream or reached one successfully.
 	UpstreamReason string
 	// PacingReason is a bounded download- or upload-pacing refusal/termination reason.
-	PacingReason    string
-	PacingDirection string
-	PacingTier      string
-	PacingPool      string
-	TrafficControl  string
-	TrafficReason   string
-	Traffic         TrafficDecision
-	RateDecision    *RateDecision
-	ServingListener string
-	TLS             bool
-	UserAgent       string
-	Proto           string
+	PacingReason            string
+	PacingDirection         string
+	PacingTier              string
+	PacingPool              string
+	DownloadDeliveryRefusal bool
+	TrafficControl          string
+	TrafficReason           string
+	Traffic                 TrafficDecision
+	RateDecision            *RateDecision
+	ServingListener         string
+	TLS                     bool
+	UserAgent               string
+	Proto                   string
 	// Generation is the serving handler generation that dispatched the
 	// request, or 0 when the request was not dispatched by a serving generation.
 	Generation uint64
@@ -335,6 +336,9 @@ func AccessLogSet(set *AccessSinkSet) Middleware {
 				record.Upstream = UpstreamAttemptsFrom(r.Context())
 				emit := func() {
 					record.PacingReason = PacingReasonFrom(r.Context())
+					if scope := requestScopeFrom(r.Context()); scope != nil {
+						record.DownloadDeliveryRefusal = scope.downloadDeliveryRefusal.Load()
+					}
 					if attribution, ok := PacingAttributionFrom(r.Context()); ok {
 						record.PacingDirection = attribution.Direction
 						record.PacingTier = attribution.Tier

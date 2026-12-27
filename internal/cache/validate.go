@@ -104,7 +104,12 @@ func (c *Cache) leadValidation(w http.ResponseWriter, r *http.Request, next http
 		return true
 	}
 	defer rec.releaseCapture()
-	next.ServeHTTP(rec, vreq)
+	fetch, refused := middleware.DownloadGETCapture(w, r, vreq)
+	next.ServeHTTP(rec, fetch)
+	if refused() {
+		call.finish(nil, outcomeAdmissionRefused, nil)
+		return
+	}
 	now := c.clock()
 
 	_, isRange := rangeSpecFromRequest(r)
@@ -313,6 +318,9 @@ func writeRecorded(w http.ResponseWriter, r *http.Request, rec *recorder, publis
 			return false
 		}
 		defer func() { _ = diskBody.Close() }()
+	}
+	if !middleware.AdmitDownloadDeliveryGET(w, r) {
+		return true
 	}
 
 	h := w.Header()

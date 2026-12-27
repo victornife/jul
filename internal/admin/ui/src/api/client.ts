@@ -879,6 +879,16 @@ export const LocationCacheEffectiveStateSchema = z.object({
 });
 export type LocationCacheEffectiveState = z.infer<typeof LocationCacheEffectiveStateSchema>;
 
+const RoutePacingServingSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("none") }),
+  z.object({ mode: z.literal("global"), methods: z.array(z.string()).min(1) }),
+  z.object({
+    mode: z.literal("named"),
+    pool: z.string().min(1),
+    methods: z.array(z.string()).min(1),
+  }),
+]);
+
 export const LocationProjectionSchema = z.object({
   index: z.number().default(0),
   match: z.string(),
@@ -926,6 +936,8 @@ export const LocationProjectionSchema = z.object({
   upload_max_duration: z.string().optional(),
   download_pacing_subpool: z.string().optional(),
   upload_pacing_subpool: z.string().optional(),
+  download_pacing_serving: RoutePacingServingSchema.optional(),
+  upload_pacing_serving: RoutePacingServingSchema.optional(),
   rate_limit_detail: z
     .object({
       enabled: z.boolean(),
@@ -3397,6 +3409,11 @@ export type ConfigPatch =
       };
     }
   | { op: "upload_pacing_subpool_remove"; subpool_name: string }
+  | {
+      op: "download_pacing_subpool_rename" | "upload_pacing_subpool_rename";
+      subpool_name: string;
+      new_subpool_name: string;
+    }
   | ({
       op: "location_set_download_pacing_subpool";
       subpool_name: string;
@@ -5039,7 +5056,7 @@ export function inspectCache(
 export type DiagnoseQuestion = NonNullable<Diagnosis["scope"]["question"]>;
 
 export function allowsDiagnosisHandoff(question?: DiagnoseQuestion): boolean {
-  return question === undefined || question === "route" || question === "cache";
+  return question === undefined || question === "route" || question === "cache" || question === "traffic";
 }
 
 export interface DiagnoseInput {
@@ -5050,6 +5067,7 @@ export interface DiagnoseInput {
   path?: string;
   pool?: string;
   pool_scheme?: "http" | "https";
+  pacing_direction?: "download" | "upload";
   route_id?: string;
   event_id?: string;
   trace_id?: string;

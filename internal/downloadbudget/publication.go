@@ -28,6 +28,18 @@ func (m *Manager) PreparePublication(ctx context.Context, policy *Policy) (*Publ
 	return m.preparePublication(ctx, policy, true, policy != nil)
 }
 
+// PrepareFlatFence preserves the global download fence when the byte budget
+// belongs to the subpool manager, rather than the selection tracker.
+func (m *Manager) PrepareFlatFence(ctx context.Context, drain bool) (*Publication, error) {
+	return m.preparePublication(ctx, nil, true, drain)
+}
+
+// PrepareFlatScopedFence fences the entire listener but drains only matching
+// in-flight selections, using the same pending-lease rules as a scoped fence.
+func (m *Manager) PrepareFlatScopedFence(ctx context.Context, drain func(any) bool) (*Publication, error) {
+	return m.prepareScopedPublication(ctx, nil, func(any) bool { return false }, drain, scopedPublicationOptions{global: true})
+}
+
 // PrepareTuning reserves an enabled policy update without fencing selections.
 // The caller must prove that the publication does not change serving scope.
 func (m *Manager) PrepareTuning(ctx context.Context, policy Policy) (*Publication, error) {
@@ -47,11 +59,31 @@ func (m *Manager) PrepareUnchangedScopePublication(ctx context.Context, policy P
 // matches are refused with ErrTransition until Release. drain reports whether
 // the candidate makes an unpaced request newly eligible: such leases that have
 // begun their body phase are drained, and those that have not are refused at
-// Begin while prepared and permanently once committed. Both predicates run
-// under the manager lock and must be fast, non-blocking and must not call the
-// manager or budget. Cancellation lifts the fence and keeps every lease.
+// Begin while prepared and permanently once committed. A scope matched by
+// drain must also match fence. Both predicates run outside the manager lock
+// and must be safe to call concurrently.
 func (m *Manager) PrepareScopedPublication(ctx context.Context, policy *Policy, fence, drain func(any) bool) (*Publication, error) {
-	if fence == nil || drain == nil {
+	return m.prepareScopedPublication(ctx, policy, fence, drain, scopedPublicationOptions{})
+}
+
+// PrepareFlatUploadPublication retains admitted Global uploads on the same
+// parent while draining newly eligible unpaced bodies.
+func (m *Manager) PrepareFlatUploadPublication(ctx context.Context, fence, drain func(any) bool) (*Publication, error) {
+	return m.prepareScopedPublication(ctx, nil, fence, drain, scopedPublicationOptions{retainPaced: true})
+}
+
+// PrepareUploadDisable revokes affected selections that have not begun reading
+// without draining uploads that already own the body phase.
+func (m *Manager) PrepareUploadDisable(ctx context.Context, fence func(any) bool) (*Publication, error) {
+	return m.prepareScopedPublication(ctx, nil, fence, fence, scopedPublicationOptions{revokeOnly: true})
+}
+
+type scopedPublicationOptions struct {
+	global, retainPaced, revokeOnly bool
+}
+
+func (m *Manager) prepareScopedPublication(ctx context.Context, policy *Policy, fence, affectedScope func(any) bool, opts scopedPublicationOptions) (*Publication, error) {
+	if fence == nil || affectedScope == nil {
 		return nil, ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
@@ -69,19 +101,51 @@ func (m *Manager) PrepareScopedPublication(ctx context.Context, policy *Policy, 
 		m.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if m.enabling || m.publicationDone != nil || m.scopeFence != nil {
+	if m.enabling || m.publicationDone != nil || m.scopeFence.Load() != nil {
 		m.mu.Unlock()
 		return nil, ErrTransition
 	}
 	p := &Publication{manager: m, policy: policy, scoped: true}
-	m.scopeFence = fence
+	m.enabling = opts.global
+	m.scopeFence.Store(&scopedFence{matches: fence})
 	m.drained = make(chan struct{})
 	drained := m.drained
+	snapshot := make([]*UnpacedLease, 0, len(m.scoped))
 	for lease := range m.scoped {
-		if !drain(lease.scope) {
+		snapshot = append(snapshot, lease)
+	}
+	m.mu.Unlock()
+	affected := snapshot[:0]
+	for _, lease := range snapshot {
+		if ctx.Err() != nil {
+			break
+		}
+		if affectedScope(lease.scope) {
+			affected = append(affected, lease)
+		}
+	}
+	m.mu.Lock()
+	abort := func() {
+		m.clearScopedLocked(p)
+		m.drained = nil
+	}
+	if m.closed || ctx.Err() != nil {
+		abort()
+		closed := m.closed
+		m.mu.Unlock()
+		if closed {
+			return nil, ErrClosed
+		}
+		return nil, ctx.Err()
+	}
+	for _, lease := range affected {
+		if _, live := m.scoped[lease]; !live || opts.retainPaced && lease.paced {
 			continue
 		}
 		if lease.begun {
+			if opts.revokeOnly {
+				continue
+			}
 			lease.draining = true
 			m.scopedDraining++
 			p.draining = append(p.draining, lease)
@@ -100,10 +164,6 @@ func (m *Manager) PrepareScopedPublication(ctx context.Context, policy *Policy, 
 	case <-drained:
 	}
 	m.mu.Lock()
-	abort := func() {
-		m.clearScopedLocked(p)
-		m.drained = nil
-	}
 	if m.closed {
 		abort()
 		m.mu.Unlock()
@@ -168,7 +228,8 @@ func (m *Manager) reservePublication(policy *Policy) (*Publication, error) {
 // clearScopedLocked lifts a scoped fence. Leases still pending become
 // revocable again only through a later publication.
 func (m *Manager) clearScopedLocked(p *Publication) {
-	m.scopeFence = nil
+	m.enabling = false
+	m.scopeFence.Store(nil)
 	for _, lease := range p.draining {
 		if lease.draining {
 			lease.draining = false
@@ -197,7 +258,7 @@ func (m *Manager) preparePublication(ctx context.Context, policy *Policy, fence,
 		m.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if m.enabling || m.publicationDone != nil || (!fence && m.current.Load() == nil) {
+	if m.enabling || m.publicationDone != nil || m.scopeFence.Load() != nil || (!fence && m.current.Load() == nil) {
 		m.mu.Unlock()
 		return nil, ErrTransition
 	}
@@ -310,6 +371,9 @@ func (p *Publication) CommitWith(publish func()) {
 	for _, lease := range p.pending {
 		if lease.pending {
 			lease.revoked = true
+			if lease.cancelAdmission != nil {
+				lease.cancelAdmission(ErrTransition)
+			}
 		}
 	}
 	p.committed = true

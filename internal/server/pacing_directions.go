@@ -4,7 +4,9 @@
 package server
 
 import (
+	"crypto/tls"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -53,12 +55,13 @@ func (d pacingDirection) selectionInputsChanged(before, after *config.Config) (p
 	return !sameDownloadPolicy(d.policy(before), d.policy(after)), !d.scopeEqual(before, after)
 }
 
-// NamedPacingFenceInputs describes configuration inputs to scoped publication.
+// PacingFenceInputs describes configuration inputs to scoped publication.
 // It does not predict external-input changes or match future requests.
-func NamedPacingFenceInputs(direction string, before, after *config.Config) (policy, routes bool) {
+func PacingFenceInputs(direction string, before, after *config.Config) (policy, routes bool) {
 	for _, d := range pacingDirections() {
 		if d.name == direction {
-			return d.selectionInputsChanged(before, after)
+			policy, routes = d.selectionInputsChanged(before, after)
+			return policy || (d.scoped && uploadGlobalTimersChanged(before, after)), routes
 		}
 	}
 	return false, false
@@ -88,32 +91,52 @@ func pacingRouteIdentities(cfg *config.Config) map[[2]int]string {
 	return ids
 }
 
-type downloadScope struct {
-	addr string
-	req  *http.Request
+// pacingRequestScope retains only immutable inputs used for route selection.
+type pacingRequestScope struct {
+	addr, method, host, proto string
+	url                       url.URL
+	header                    http.Header
+	inlineHeaders             [4]struct{ name, value string }
+	inlineCount               int
+	tls                       *tls.ConnectionState
+	major, minor              int
 }
 
-func newDownloadScope(addr string, r *http.Request) *downloadScope {
-	u := *r.URL
-	return &downloadScope{addr: addr, req: &http.Request{
-		Method: r.Method, Host: r.Host, URL: &u, Header: r.Header.Clone(), TLS: r.TLS,
-		Proto: r.Proto, ProtoMajor: r.ProtoMajor, ProtoMinor: r.ProtoMinor,
-	}}
+func newPacingRequestScope(addr string, r *http.Request) *pacingRequestScope {
+	scope := &pacingRequestScope{
+		addr: addr, method: r.Method, host: r.Host, proto: r.Proto,
+		url: *r.URL, tls: r.TLS,
+		major: r.ProtoMajor, minor: r.ProtoMinor,
+	}
+	// Store small snapshots inline; only publication needs a header map.
+	for name, values := range r.Header {
+		if len(values) == 0 || len(values) > len(scope.inlineHeaders)-scope.inlineCount {
+			scope.header = r.Header.Clone()
+			clear(scope.inlineHeaders[:])
+			scope.inlineCount = 0
+			break
+		}
+		for _, value := range values {
+			entry := &scope.inlineHeaders[scope.inlineCount]
+			entry.name, entry.value = name, value
+			scope.inlineCount++
+		}
+	}
+	return scope
 }
 
-// uploadScope is the immutable routing input of one upload candidate, so a
-// publication can ask the candidate's router whether it would pace it.
-type uploadScope struct {
-	addr string
-	req  *http.Request
-}
-
-func newUploadScope(addr string, r *http.Request) *uploadScope {
-	u := *r.URL
-	return &uploadScope{addr: addr, req: &http.Request{
-		Method: r.Method, Host: r.Host, URL: &u, Header: r.Header.Clone(), TLS: r.TLS,
-		Proto: r.Proto, ProtoMajor: r.ProtoMajor, ProtoMinor: r.ProtoMinor,
-	}}
+func (s *pacingRequestScope) request() http.Request {
+	header := s.header
+	if s.inlineCount != 0 {
+		header = make(http.Header, s.inlineCount)
+		for _, entry := range s.inlineHeaders[:s.inlineCount] {
+			header[entry.name] = append(header[entry.name], entry.value)
+		}
+	}
+	return http.Request{
+		Method: s.method, Host: s.host, URL: &s.url, Header: header, TLS: s.tls,
+		Proto: s.proto, ProtoMajor: s.major, ProtoMinor: s.minor,
+	}
 }
 
 // uploadEligibility reports whether cfg paces a scoped upload: upload pacing
@@ -127,15 +150,16 @@ func uploadEligibility(cfg *config.Config) (func(any) bool, error) {
 		return nil, err
 	}
 	return func(scope any) bool {
-		s, ok := scope.(*uploadScope)
+		s, ok := scope.(*pacingRequestScope)
 		if !ok {
 			return true
 		}
-		server, location, ok := rt.Select(s.addr, s.req)
+		req := s.request()
+		server, location, ok := rt.Select(s.addr, &req)
 		if !ok || server >= len(cfg.Servers) || location >= len(cfg.Servers[server].Locations) {
 			return false
 		}
-		return slices.Contains(cfg.Servers[server].Locations[location].UploadPacingMethods, s.req.Method)
+		return slices.Contains(cfg.Servers[server].Locations[location].UploadPacingMethods, s.method)
 	}, nil
 }
 
@@ -167,12 +191,12 @@ func uploadPoolConfig(cfg *config.Config) (downloadbudget.Policy, []downloadbudg
 }
 
 func (d pacingDirection) resolvedPoolConfig(cfg *config.Config) (downloadbudget.Policy, []downloadbudget.SubpoolPolicy, bool) {
-	parent, children, lending := d.poolConfig(cfg)
-	if parent.Rate == 0 || parent.Burst == 0 {
-		// Disabled or absent policy must not throttle already admitted transfers.
-		parent = d.pools.Snapshot().Policy
+	if d.policy(cfg) == nil {
+		// Saved disabled settings are not a policy for draining transfers.
+		// Retired children keep their own limits until their last slot settles.
+		return d.pools.Snapshot().Policy, nil, false
 	}
-	return parent, children, lending
+	return d.poolConfig(cfg)
 }
 
 func pacingPoolConfig(rate, burst int64, configured map[string]config.PacingSubpoolConfig, lendUnused bool) (downloadbudget.Policy, []downloadbudget.SubpoolPolicy, bool) {
@@ -197,24 +221,32 @@ func downloadRouteScope(cfg *config.Config) (func(any) pacingRouteState, error) 
 	}
 	identities := pacingRouteIdentities(cfg)
 	return func(scope any) pacingRouteState {
-		s, ok := scope.(*downloadScope)
+		s, ok := scope.(*pacingRequestScope)
 		if !ok {
 			return pacingRouteState{}
 		}
-		i, j, found := rt.Select(s.addr, s.req)
+		req := s.request()
+		i, j, found := rt.Select(s.addr, &req)
 		if !found || i >= len(cfg.Servers) || j >= len(cfg.Servers[i].Locations) {
 			return pacingRouteState{}
 		}
 		loc := cfg.Servers[i].Locations[j]
 		action, actionErr := router.ActionOf(loc)
-		if actionErr != nil || loc.GRPC || (action != router.ActionStatic && action != router.ActionProxy) {
+		if actionErr != nil || !router.DownloadPacingEligible(loc, action) {
 			return pacingRouteState{}
 		}
-		methodEligible := s.req.Method == http.MethodGet || s.req.Method == http.MethodHead ||
-			(s.req.Method == http.MethodPost && loc.DownloadPacingPost) ||
-			websocketx.ValidExtendedRequest(s.req)
+		methodEligible := s.method == http.MethodGet || s.method == http.MethodHead ||
+			(s.method == http.MethodPost && loc.DownloadPacingPost) ||
+			websocketx.ValidExtendedRequest(&req)
+		if restricted := config.NamedPacingMethods(cfg, loc); restricted != nil {
+			methodEligible = methodEligible && slices.Contains(restricted, s.method)
+		}
+		binding := loc.DownloadPacingSubpool
+		if s.method == http.MethodHead {
+			binding = ""
+		}
 		return pacingRouteState{
-			eligible: methodEligible, binding: loc.DownloadPacingSubpool,
+			eligible: methodEligible, binding: binding,
 			identity: identities[[2]int{i, j}],
 		}
 	}, nil
@@ -227,18 +259,22 @@ func uploadRouteScope(cfg *config.Config) (func(any) pacingRouteState, error) {
 	}
 	identities := pacingRouteIdentities(cfg)
 	return func(scope any) pacingRouteState {
-		s, ok := scope.(*uploadScope)
+		s, ok := scope.(*pacingRequestScope)
 		if !ok {
 			return pacingRouteState{}
 		}
-		i, j, found := rt.Select(s.addr, s.req)
+		req := s.request()
+		i, j, found := rt.Select(s.addr, &req)
 		if !found || i >= len(cfg.Servers) || j >= len(cfg.Servers[i].Locations) {
 			return pacingRouteState{}
 		}
 		loc := cfg.Servers[i].Locations[j]
 		action, actionErr := router.ActionOf(loc)
-		if actionErr != nil || loc.GRPC || action != router.ActionProxy ||
-			!slices.Contains(loc.UploadPacingMethods, s.req.Method) {
+		if actionErr != nil || loc.GRPC || loc.Withdrawn || action != router.ActionProxy ||
+			!slices.Contains(loc.UploadPacingMethods, s.method) {
+			return pacingRouteState{}
+		}
+		if restricted := config.NamedPacingMethods(cfg, loc); restricted != nil && !slices.Contains(restricted, s.method) {
 			return pacingRouteState{}
 		}
 		return pacingRouteState{
@@ -260,15 +296,36 @@ func (d pacingDirection) scopePredicates(current, candidate *config.Config) (fun
 	beforePolicy, afterPolicy := d.policy(current), d.policy(candidate)
 	beforeActive, afterActive := beforePolicy != nil, afterPolicy != nil
 	globalChanged := !sameDownloadPolicy(beforePolicy, afterPolicy)
+	if d.scoped {
+		globalChanged = globalChanged || uploadGlobalTimersChanged(current, candidate)
+	}
+	_, beforePools, _ := d.poolConfig(current)
+	_, afterPools, _ := d.poolConfig(candidate)
+	sameGlobalCanContinue := !d.scoped || (len(beforePools) == 0 && len(afterPools) == 0)
 	return func(scope any) (bool, bool) {
 		beforeState, afterState := beforeStateFn(scope), afterStateFn(scope)
 		stateChanged := beforeState.eligible != afterState.eligible ||
 			beforeState.binding != afterState.binding ||
 			beforeState.identity != afterState.identity
 		affected := globalChanged || stateChanged
+		// Rate or burst edits keep the pacing budget for unchanged routes.
+		// Fence new selections while publishing, but let those streams finish
+		// on the same budget without delaying the reload.
+		drain := afterActive && afterState.eligible && (!beforeActive || stateChanged)
+		// An already-paced Global request retains the same parent even if
+		// a different handler would serve it after publication.
+		if sameGlobalCanContinue && beforeActive && beforeState.eligible && beforeState.binding == "" && afterState.binding == "" {
+			drain = false
+		}
 		return affected && (beforeActive && beforeState.eligible || afterActive && afterState.eligible),
-			affected && afterActive && afterState.eligible
+			drain
 	}, nil
+}
+
+func uploadGlobalTimersChanged(current, candidate *config.Config) bool {
+	a, b := current.UploadPacing, candidate.UploadPacing
+	return a != nil && b != nil && (a.AdmissionTimeout != b.AdmissionTimeout ||
+		a.ReadStallTimeout != b.ReadStallTimeout || a.MaxUploadDuration != b.MaxUploadDuration)
 }
 
 func poolConfigsEqual(dir pacingDirection, a, b *config.Config) bool {
@@ -306,8 +363,10 @@ func UploadPacingScopeEqual(current, candidate *config.Config) bool {
 			yAction, yErr := router.ActionOf(y)
 			if !reflect.DeepEqual(x.Match, y.Match) || x.GRPC != y.GRPC ||
 				xErr != nil || yErr != nil || xAction != yAction ||
+				x.Withdrawn != y.Withdrawn ||
 				!reflect.DeepEqual(normalizedMethods(x.UploadPacingMethods), normalizedMethods(y.UploadPacingMethods)) ||
-				x.UploadPacingSubpool != y.UploadPacingSubpool {
+				x.UploadPacingSubpool != y.UploadPacingSubpool ||
+				!reflect.DeepEqual(config.NamedPacingMethods(current, x), config.NamedPacingMethods(candidate, y)) {
 				return false
 			}
 		}
@@ -387,13 +446,58 @@ func PacingTuningOnly(current, candidate *config.Config) bool {
 }
 
 // UploadOnlyChange proves that the candidate changes at least one upload
-// pacing input (the [upload_pacing] section, route opt-ins or route timer
-// overrides) and nothing else in the serving configuration. Download budget,
-// policy and eligibility are then unchanged. Externally loaded inputs are not
-// visible here; publication also requires them proven unchanged.
+// pacing input (the [upload_pacing] section, route bindings, opt-ins or timer
+// overrides) and nothing else in the serving configuration. Named upload
+// inputs can still change download eligibility. Publication checks that
+// scope separately and also requires unchanged externally loaded inputs.
 func UploadOnlyChange(current, candidate *config.Config) bool {
 	normalized, ok := withUploadInputs(candidate, current, true, true)
 	return ok && !sameUploadInputs(current, candidate, true, true) && SameServingConfiguration(current, normalized)
+}
+
+// DownloadPoolOnlyChange proves that the only serving edits are to download
+// pool scheduling, definitions, or route bindings.
+func DownloadPoolOnlyChange(current, candidate *config.Config) bool {
+	if current == nil || candidate == nil || len(current.Servers) != len(candidate.Servers) {
+		return false
+	}
+	normalized := *candidate
+	normalized.Servers = slices.Clone(candidate.Servers)
+	changed := false
+	if before, after := current.DownloadPacing, candidate.DownloadPacing; before != nil && after != nil &&
+		(before.LendUnusedCapacity != after.LendUnusedCapacity || !reflect.DeepEqual(before.Subpools, after.Subpools)) {
+		policy := *after
+		policy.LendUnusedCapacity = before.LendUnusedCapacity
+		policy.Subpools = before.Subpools
+		normalized.DownloadPacing = &policy
+		changed = true
+	}
+	for i := range normalized.Servers {
+		before, after := current.Servers[i].Locations, candidate.Servers[i].Locations
+		if len(before) != len(after) {
+			return false
+		}
+		var locations []config.LocationConfig
+		for j := range after {
+			if before[j].DownloadPacingSubpool == after[j].DownloadPacingSubpool {
+				continue
+			}
+			if locations == nil {
+				locations = slices.Clone(after)
+				normalized.Servers[i].Locations = locations
+			}
+			locations[j].DownloadPacingSubpool = before[j].DownloadPacingSubpool
+			changed = true
+		}
+	}
+	return changed && SameServingConfiguration(current, &normalized)
+}
+
+// FlatDownloadPacingDrains reports when the legacy flat fence may need to
+// drain previously unpaced requests. In-place tuning is handled separately.
+func FlatDownloadPacingDrains(current, candidate *config.Config) bool {
+	before, after := downloadPolicy(current), downloadPolicy(candidate)
+	return after != nil && (!sameDownloadPolicy(before, after) || !compareDownloadPacingScope(current, candidate, true))
 }
 
 // UploadOverrideOnlyChange proves that the candidate changes only route
@@ -411,7 +515,7 @@ func UploadOverrideOnlyChange(current, candidate *config.Config) bool {
 
 // withUploadInputs copies cfg with from's upload timers: the section's
 // timeouts and each route's overrides. With section it copies the whole
-// section, and with methods the route opt-ins too.
+// section, and with methods the route opt-ins and bindings too.
 func withUploadInputs(cfg, from *config.Config, section, methods bool) (*config.Config, bool) {
 	if cfg == nil || from == nil || len(cfg.Servers) != len(from.Servers) {
 		return nil, false
@@ -441,6 +545,7 @@ func withUploadInputs(cfg, from *config.Config, section, methods bool) (*config.
 				src.UploadAdmissionTimeout, src.UploadReadStallTimeout, src.UploadMaxDuration
 			if methods {
 				loc.UploadPacingMethods = src.UploadPacingMethods
+				loc.UploadPacingSubpool = src.UploadPacingSubpool
 			}
 		}
 		normalized.Servers[i] = srv
@@ -468,7 +573,8 @@ func sameUploadInputs(a, b *config.Config, section, methods bool) bool {
 			x, y := a.Servers[i].Locations[j], b.Servers[i].Locations[j]
 			if x.UploadAdmissionTimeout != y.UploadAdmissionTimeout || x.UploadReadStallTimeout != y.UploadReadStallTimeout ||
 				x.UploadMaxDuration != y.UploadMaxDuration ||
-				(methods && !reflect.DeepEqual(normalizedMethods(x.UploadPacingMethods), normalizedMethods(y.UploadPacingMethods))) {
+				(methods && (x.UploadPacingSubpool != y.UploadPacingSubpool ||
+					!reflect.DeepEqual(normalizedMethods(x.UploadPacingMethods), normalizedMethods(y.UploadPacingMethods)))) {
 				return false
 			}
 		}

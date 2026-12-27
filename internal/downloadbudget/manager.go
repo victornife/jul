@@ -6,6 +6,7 @@ package downloadbudget
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,26 +37,63 @@ type Manager struct {
 	// scoped selections it matches while a scoped publication is prepared,
 	// and scopedDraining counts the begun leases that publication waits for.
 	scoped         map[*UnpacedLease]struct{}
-	scopeFence     func(any) bool
+	scopeFence     atomic.Pointer[scopedFence]
 	scopedDraining int
+}
+
+type scopedFence struct {
+	matches func(any) bool
 }
 
 // ErrTransition means selection or configuration cannot proceed while an
 // enable transition is being prepared or while unpaced responses are active.
 var ErrTransition = errors.New("download budget: enable transition in progress")
 
+// ErrScopedTransition is a transition refusal for a selected request scope.
+var ErrScopedTransition = fmt.Errorf("%w for this request", ErrTransition)
+
 // UnpacedLease tracks one selection until it is known to be paced or its
 // unpaced response finishes. It does not wait for server or transport
 // finalization and does not bound later network emission.
 type UnpacedLease struct {
-	manager *Manager
-	once    sync.Once
+	manager   *Manager
+	once      sync.Once
+	bodyOwned atomic.Bool
 	// Scoped leases only, protected by manager.mu.
-	scope    any
-	begun    bool
-	draining bool
-	pending  bool // unbegun and newly eligible under a prepared candidate
-	revoked  bool // unbegun and newly eligible under a committed candidate
+	scope           any
+	begun           bool
+	paced           bool
+	draining        bool
+	pending         bool // unbegun and newly eligible under a prepared candidate
+	revoked         bool // unbegun and newly eligible under a committed candidate
+	cancelAdmission context.CancelCauseFunc
+}
+
+// TakeBodyOwnership transfers release to the wrapper that tracks active reads.
+func (l *UnpacedLease) TakeBodyOwnership() { l.bodyOwned.Store(true) }
+
+// DoneUnlessBodyOwned releases a listener selection that never reached a body wrapper.
+func (l *UnpacedLease) DoneUnlessBodyOwned() {
+	if !l.bodyOwned.Load() {
+		l.Done()
+	}
+}
+
+// MarkResponsePaced removes a scoped response from the global unpaced drain
+// while retaining its lease for route-specific publication checks.
+func (l *UnpacedLease) MarkResponsePaced() {
+	m := l.manager
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l.markPacedLocked()
+}
+
+func (l *UnpacedLease) markPacedLocked() {
+	m := l.manager
+	if _, live := m.scoped[l]; live && !l.paced {
+		l.paced = true
+		m.finishUnpacedLocked()
+	}
 }
 
 // Selection carries a serving decision across the handler-generation boundary.
@@ -100,7 +138,9 @@ func (l *UnpacedLease) Done() {
 		m := l.manager
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		m.unpaced--
+		if !l.paced {
+			m.finishUnpacedLocked()
+		}
 		if l.scope != nil {
 			delete(m.scoped, l)
 			if l.draining {
@@ -111,10 +151,14 @@ func (l *UnpacedLease) Done() {
 				}
 			}
 		}
-		if m.unpaced == 0 && m.enabling && m.scopeFence == nil {
-			m.signalDrained()
-		}
 	})
+}
+
+func (m *Manager) finishUnpacedLocked() {
+	m.unpaced--
+	if m.unpaced == 0 && m.enabling && m.scopeFence.Load() == nil {
+		m.signalDrained()
+	}
 }
 
 // Begin marks the start of the lease's body phase, before its first body
@@ -122,18 +166,69 @@ func (l *UnpacedLease) Done() {
 // without reading, when a prepared or committed scoped publication makes this
 // not-yet-started request newly eligible. Unscoped leases always succeed.
 func (l *UnpacedLease) Begin() error {
+	return l.begin(false)
+}
+
+// BeginGlobalUpload marks a request body admitted on the shared parent budget.
+func (l *UnpacedLease) BeginGlobalUpload() error {
+	return l.begin(true)
+}
+
+func (l *UnpacedLease) begin(paced bool) error {
 	m := l.manager
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if l.scope == nil || l.begun {
-		return nil
-	}
-	if l.revoked || (l.pending && m.scopeFence != nil) {
+	if l.revokedLocked() {
 		return ErrTransition
 	}
 	l.pending = false
 	l.begun = true
+	if paced {
+		l.markPacedLocked()
+	}
 	return nil
+}
+
+// Check reports a revoked selection without marking its body phase started.
+func (l *UnpacedLease) Check() error {
+	m := l.manager
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if l.revokedLocked() {
+		return ErrTransition
+	}
+	return nil
+}
+
+// AdmissionContext makes the single initial grant wait interruptible when
+// publication commits a revocation. Aborting Prepare leaves the wait intact.
+func (l *UnpacedLease) AdmissionContext(parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(parent)
+	m := l.manager
+	m.mu.Lock()
+	if l.revokedLocked() {
+		cancel(ErrTransition)
+	} else {
+		l.cancelAdmission = cancel
+	}
+	m.mu.Unlock()
+	return ctx, func() {
+		m.mu.Lock()
+		l.cancelAdmission = nil
+		m.mu.Unlock()
+		cancel(nil)
+	}
+}
+
+// CommittedRevocation reports whether this selection was revoked at commit.
+func (l *UnpacedLease) CommittedRevocation() bool {
+	l.manager.mu.Lock()
+	defer l.manager.mu.Unlock()
+	return l.revoked
+}
+
+func (l *UnpacedLease) revokedLocked() bool {
+	return l.scope != nil && !l.begun && (l.revoked || (l.pending && l.manager.scopeFence.Load() != nil))
 }
 
 // Select obtains either the active budget or an unpaced lease. Selection fails
@@ -171,19 +266,72 @@ func (m *Manager) SelectScopedWith(pin func(), scope any) (*Budget, *UnpacedLeas
 }
 
 func (m *Manager) selectScoped(pin func(), scope any) (*Budget, *UnpacedLease, error) {
+	for {
+		fence := m.scopeFence.Load()
+		refused := fence != nil && fence.matches(scope)
+		result, stable := m.trySelectScoped(pin, scope, fence, refused)
+		if stable {
+			return result.Budget, result.Lease, result.Err
+		}
+	}
+}
+
+func (m *Manager) trySelectScoped(pin func(), scope any, fence *scopedFence, refused bool) (Selection, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.scopeFence.Load() != fence {
+		return Selection{}, false
+	}
 	if pin != nil {
 		defer pin()
 	}
-	if m.closed {
-		return nil, nil, ErrClosed
+	return m.selectScopedLocked(scope, refused), true
+}
+
+// SelectScopedPair classifies both scopes before taking either lock and pins
+// the generation atomically with both selections. outer must precede inner
+// in the caller's publication lock order.
+func SelectScopedPair(outer, inner *Manager, scope any, pin func()) (Selection, Selection) {
+	if outer == nil || inner == nil || outer == inner || scope == nil {
+		return Selection{Err: ErrInvalid}, Selection{Err: ErrInvalid}
 	}
-	if m.enabling || (m.scopeFence != nil && m.scopeFence(scope)) {
-		return nil, nil, ErrTransition
+	for {
+		outerFence, innerFence := outer.scopeFence.Load(), inner.scopeFence.Load()
+		outerRefused := outerFence != nil && outerFence.matches(scope)
+		innerRefused := innerFence != nil && innerFence.matches(scope)
+		a, b, stable := trySelectScopedPair(outer, inner, scope, outerFence, innerFence, outerRefused, innerRefused, pin)
+		if stable {
+			return a, b
+		}
+	}
+}
+
+func trySelectScopedPair(outer, inner *Manager, scope any, outerFence, innerFence *scopedFence, outerRefused, innerRefused bool, pin func()) (Selection, Selection, bool) {
+	outer.mu.Lock()
+	defer outer.mu.Unlock()
+	inner.mu.Lock()
+	defer inner.mu.Unlock()
+	if outer.scopeFence.Load() != outerFence || inner.scopeFence.Load() != innerFence {
+		return Selection{}, Selection{}, false
+	}
+	if pin != nil {
+		defer pin()
+	}
+	return outer.selectScopedLocked(scope, outerRefused), inner.selectScopedLocked(scope, innerRefused), true
+}
+
+func (m *Manager) selectScopedLocked(scope any, refused bool) Selection {
+	if m.closed {
+		return Selection{Err: ErrClosed}
+	}
+	if m.enabling {
+		return Selection{Err: ErrTransition}
+	}
+	if refused {
+		return Selection{Err: ErrScopedTransition}
 	}
 	if m.unpaced == ^uint64(0) {
-		return nil, nil, ErrQueueFull
+		return Selection{Err: ErrQueueFull}
 	}
 	m.unpaced++
 	lease := &UnpacedLease{manager: m, scope: scope}
@@ -191,7 +339,7 @@ func (m *Manager) selectScoped(pin func(), scope any) (*Budget, *UnpacedLease, e
 		m.scoped = make(map[*UnpacedLease]struct{})
 	}
 	m.scoped[lease] = struct{}{}
-	return m.current.Load(), lease, nil
+	return Selection{Budget: m.current.Load(), Lease: lease}
 }
 
 func (m *Manager) selectBudget(trackEnabled bool, pin func()) (*Budget, *UnpacedLease, error) {
@@ -243,7 +391,7 @@ func (m *Manager) PrepareEnable(ctx context.Context) (*EnableGuard, error) {
 		m.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if m.enabling || m.publicationDone != nil || m.current.Load() != nil {
+	if m.enabling || m.publicationDone != nil || m.scopeFence.Load() != nil || m.current.Load() != nil {
 		m.mu.Unlock()
 		return nil, ErrTransition
 	}
@@ -426,7 +574,7 @@ func (m *Manager) ConfigureWithFinalizer(policy *Policy, publish func() (func(),
 	if m.closed {
 		return ErrClosed
 	}
-	if m.enabling || m.publicationDone != nil || (policy != nil && m.current.Load() == nil) {
+	if m.enabling || m.publicationDone != nil || m.scopeFence.Load() != nil || (policy != nil && m.current.Load() == nil) {
 		return ErrTransition
 	}
 	return m.configureWithLocked(policy, func() error {
@@ -491,7 +639,7 @@ func (m *Manager) Close() {
 	m.closed = true
 	m.current.Store(nil)
 	// Wake an enable or scoped drain so its publication aborts with ErrClosed.
-	if m.enabling || (m.scopeFence != nil && m.drained != nil) {
+	if m.enabling || (m.scopeFence.Load() != nil && m.drained != nil) {
 		m.signalDrained()
 	}
 	if m.budget != nil {

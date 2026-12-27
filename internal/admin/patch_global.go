@@ -457,20 +457,17 @@ func applyDownloadPacingSet(c *config.Config, p *downloadPacingPatch) (string, e
 
 func applyPacingSubpoolSet(c *config.Config, download bool, rawName string, p *pacingSubpoolPatch) (string, error) {
 	direction := "upload"
-	var parentRate, parentBurst int64
 	var pools map[string]config.PacingSubpoolConfig
 	if download {
 		direction = "download"
 		if c.DownloadPacing == nil {
 			return "", fmt.Errorf("download_pacing_subpool_set: download_pacing policy is required")
 		}
-		parentRate, parentBurst = c.DownloadPacing.RateBytesPerSecond, c.DownloadPacing.BurstBytes
 		pools = c.DownloadPacing.Subpools
 	} else {
 		if c.UploadPacing == nil {
 			return "", fmt.Errorf("upload_pacing_subpool_set: upload_pacing policy is required")
 		}
-		parentRate, parentBurst = c.UploadPacing.RateBytesPerSecond, c.UploadPacing.BurstBytes
 		pools = c.UploadPacing.Subpools
 	}
 	op := direction + "_pacing_subpool_set"
@@ -492,14 +489,15 @@ func applyPacingSubpoolSet(c *config.Config, download bool, rawName string, p *p
 	if p.ReservedRateBytesPerSecond != nil {
 		next.ReservedRateBytesPerSecond = *p.ReservedRateBytesPerSecond
 	}
-	if next.RateBytesPerSecond < 0 || next.RateBytesPerSecond > parentRate {
-		return "", fmt.Errorf("%s: rate_bytes_per_second must be between 0 and the parent rate (%d)", op, parentRate)
+	// Parent/child relationships are validated on the completed batch.
+	if next.RateBytesPerSecond < 0 || next.RateBytesPerSecond > downloadbudget.MaxRate {
+		return "", fmt.Errorf("%s: rate_bytes_per_second must be between 0 and %d", op, downloadbudget.MaxRate)
 	}
-	if next.BurstBytes < 0 || next.BurstBytes > parentBurst {
-		return "", fmt.Errorf("%s: burst_bytes must be between 0 and the parent burst (%d)", op, parentBurst)
+	if next.BurstBytes < 0 || next.BurstBytes > downloadbudget.MaxBurst {
+		return "", fmt.Errorf("%s: burst_bytes must be between 0 and %d", op, downloadbudget.MaxBurst)
 	}
-	if next.ReservedRateBytesPerSecond < 0 || next.ReservedRateBytesPerSecond > next.RateBytesPerSecond {
-		return "", fmt.Errorf("%s: reserved_rate_bytes_per_second must be between 0 and the subpool rate", op)
+	if next.ReservedRateBytesPerSecond < 0 || next.ReservedRateBytesPerSecond > downloadbudget.MaxRate {
+		return "", fmt.Errorf("%s: reserved_rate_bytes_per_second must be between 0 and %d", op, downloadbudget.MaxRate)
 	}
 	if pools == nil {
 		pools = make(map[string]config.PacingSubpoolConfig)
@@ -544,6 +542,45 @@ func removePacingSubpool(c *config.Config, download bool, rawName string) (strin
 		delete(c.UploadPacing.Subpools, name)
 	}
 	return fmt.Sprintf("%s pacing subpool %q removed", direction, name), nil
+}
+
+func renamePacingSubpool(c *config.Config, req patchRequest) (string, error) {
+	old, next := strings.TrimSpace(req.SubpoolName), strings.TrimSpace(req.NewSubpoolName)
+	if !downloadbudget.ValidSubpoolName(old) || !downloadbudget.ValidSubpoolName(next) || old == next {
+		return "", fmt.Errorf("%s: subpool_name and new_subpool_name must be distinct valid pool names", req.Op)
+	}
+	download := req.Op == "download_pacing_subpool_rename"
+	var pools map[string]config.PacingSubpoolConfig
+	switch {
+	case download && c.DownloadPacing != nil:
+		pools = c.DownloadPacing.Subpools
+	case !download && c.UploadPacing != nil:
+		pools = c.UploadPacing.Subpools
+	}
+	pool, exists := pools[old]
+	if !exists {
+		return "", fmt.Errorf("%s: subpool %q does not exist", req.Op, old)
+	}
+	if _, exists := pools[next]; exists {
+		return "", fmt.Errorf("%s: subpool %q already exists", req.Op, next)
+	}
+	pools[next] = pool
+	delete(pools, old)
+	bindings := 0
+	for si := range c.Servers {
+		for li := range c.Servers[si].Locations {
+			loc := &c.Servers[si].Locations[li]
+			binding := &loc.UploadPacingSubpool
+			if download {
+				binding = &loc.DownloadPacingSubpool
+			}
+			if *binding == old {
+				*binding = next
+				bindings++
+			}
+		}
+	}
+	return fmt.Sprintf("pacing subpool %q renamed to %q (%d route bindings updated)", old, next, bindings), nil
 }
 
 // applyUploadPacingTimers sets a route's upload timer overrides. They apply to
@@ -636,7 +673,9 @@ func applyUploadPacingSet(c *config.Config, p *uploadPacingPatch) (string, error
 		}
 		*d.out = config.Duration(v)
 	}
-	if errs := config.ValidateUploadPacing(&next); len(errs) != 0 {
+	fields := next
+	fields.Subpools = nil
+	if errs := config.ValidateUploadPacing(&fields); len(errs) != 0 {
 		return "", fmt.Errorf("upload_pacing_set: %w", errs[0])
 	}
 	var changed []string

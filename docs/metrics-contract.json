@@ -343,14 +343,14 @@
     {
       "name": "jul_download_pacing_waiters",
       "type": "gauge",
-      "help": "Current requests waiting for download budget grants.",
+      "help": "Current requests waiting at the download parent arbiter or byte budget.",
       "labels": [],
       "state": "merged_release_pending"
     },
     {
       "name": "jul_download_pacing_waits_total",
       "type": "counter",
-      "help": "Download budget acquisitions that entered the bounded wait queue.",
+      "help": "Download acquisitions that waited at either parent stage, counted once.",
       "labels": [],
       "state": "merged_release_pending"
     },
@@ -1040,14 +1040,14 @@
     {
       "name": "jul_upload_pacing_waiters",
       "type": "gauge",
-      "help": "Current requests waiting for upload budget grants.",
+      "help": "Current requests waiting at the upload parent arbiter or byte budget.",
       "labels": [],
       "state": "merged_release_pending"
     },
     {
       "name": "jul_upload_pacing_waits_total",
       "type": "counter",
-      "help": "Upload budget acquisitions that entered the bounded wait queue.",
+      "help": "Upload acquisitions that waited at either parent stage, counted once.",
       "labels": [],
       "state": "merged_release_pending"
     },

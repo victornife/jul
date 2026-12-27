@@ -131,7 +131,7 @@ func TestDownloadSubpoolTuningDoesNotChangeRouteFenceScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodGet, "http://example.test/file", nil)
-	affected, candidateEligible := predicates(newDownloadScope(initial.Servers[0].Listen, request))
+	affected, candidateEligible := predicates(newPacingRequestScope(initial.Servers[0].Listen, request))
 	if affected || candidateEligible {
 		t.Fatalf("pool tuning or reindexing an unchanged route fenced it: affected=%t candidateEligible=%t", affected, candidateEligible)
 	}
@@ -290,6 +290,132 @@ func TestDownloadPacingServingChangeFencesUnchangedPolicy(t *testing.T) {
 	}
 }
 
+func TestProductionFlatPacingFencesChangedInputsWithoutDraining(t *testing.T) {
+	initial := cfgWithReturn(":0", http.StatusOK)
+	initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	candidate, err := config.NewCandidate(initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(candidate.Effective, candidate.Raw, lifecycle.ComputeFingerprint(candidate.Effective), quietLogger(), nil, nil, nil)
+	tracker, err := downloadbudget.NewManager(2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+	srv.DownloadBudget = tracker
+	pools, err := downloadbudget.NewSubpoolManager(*downloadPolicy(candidate.Effective), 3, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pools.Close()
+	srv.DownloadSubpools = pools
+	_, old, err := tracker.SelectScopedWith(nil, "old request")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Done()
+	if err := old.Begin(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	plan := srv.newReloadPlan(ctx, candidate.Raw, candidate, nil)
+	defer plan.Abort()
+	plan.ServingChange = ServingChangeAssessment{Evidence: ServingRuntimeInputChanged}
+	if err := plan.PreparePacingPublication(); err != nil {
+		t.Fatalf("unchanged flat policy drained an existing request: %v", err)
+	}
+	if _, lease, err := tracker.SelectScopedWith(nil, "new request"); !errors.Is(err, downloadbudget.ErrTransition) {
+		lease.Done()
+		t.Fatalf("new selection was not fenced: %v", err)
+	}
+}
+
+func TestProductionFlatPacingDrainsPreviouslyUnpacedSelection(t *testing.T) {
+	for _, alreadyEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("already_enabled=%t", alreadyEnabled), func(t *testing.T) {
+			testProductionFlatPacingDrains(t, alreadyEnabled)
+		})
+	}
+}
+
+func testProductionFlatPacingDrains(t *testing.T, alreadyEnabled bool) {
+	t.Helper()
+	initial := config.ProxyTarget("http://127.0.0.1:9001", ":0")
+	next := config.ProxyTarget("http://127.0.0.1:9001", ":0")
+	next.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	if alreadyEnabled {
+		initial.DownloadPacing = next.DownloadPacing
+		next.Servers[0].Locations[0].DownloadPacingPost = true
+	}
+	candidate, err := config.NewCandidate(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker, err := downloadbudget.NewManager(2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tracker.Close)
+	pools, err := downloadbudget.NewSubpoolManager(*downloadPolicy(candidate.Effective), 3, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pools.Close)
+	srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
+	srv.DownloadBudget, srv.DownloadSubpools = tracker, pools
+	scope := newPacingRequestScope(":0", httptest.NewRequest(http.MethodPost, "http://example.test/unpaced", nil))
+	_, held, err := tracker.SelectScopedWith(nil, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Done()
+	if err := held.Begin(); err != nil {
+		t.Fatal(err)
+	}
+	if alreadyEnabled {
+		getScope := newPacingRequestScope(":0", httptest.NewRequest(http.MethodGet, "http://example.test/paced", nil))
+		_, paced, err := tracker.SelectScopedWith(nil, getScope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer paced.Done()
+		if err := paced.Begin(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	plan := srv.newReloadPlan(ctx, candidate.Raw, candidate, nil)
+	result := make(chan error, 1)
+	go func() { result <- plan.PreparePacingPublication() }()
+	for {
+		_, lease, err := tracker.SelectScopedWith(nil, scope)
+		if lease != nil {
+			lease.Done()
+		}
+		if errors.Is(err, downloadbudget.ErrTransition) && !errors.Is(err, downloadbudget.ErrScopedTransition) {
+			break
+		}
+		select {
+		case err := <-result:
+			plan.Abort()
+			t.Fatalf("flat publication did not drain an old unpaced selection: %v", err)
+		case <-ctx.Done():
+			<-result
+			plan.Abort()
+			t.Fatal("flat publication did not globally fence an unrelated request")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	held.Done()
+	if err := <-result; err != nil {
+		t.Fatalf("flat publication did not resume after the held selection finished: %v", err)
+	}
+	defer plan.Abort()
+}
+
 func TestDownloadPacingSamePolicyPublicationFenceDecisions(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
@@ -417,6 +543,63 @@ func TestDownloadPacingSameScopeFenceDoesNotWaitForOldSelection(t *testing.T) {
 	}
 }
 
+func TestFlatStaticToProxyPublicationDoesNotDrainActiveDownload(t *testing.T) {
+	initial := config.ProxyTarget("http://127.0.0.1:9001", ":0")
+	loc := &initial.Servers[0].Locations[0]
+	loc.ProxyPass, loc.Root = "", t.TempDir()
+	initial.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536}
+	before, err := config.NewCandidate(initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := initial.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc = &next.Servers[0].Locations[0]
+	loc.ProxyPass, loc.Root = "http://127.0.0.1:9001", ""
+	after, err := config.NewCandidate(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(before.Effective, before.Raw, lifecycle.ComputeFingerprint(before.Effective), quietLogger(), nil, nil, nil)
+	tracker, err := downloadbudget.NewManager(3, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+	srv.DownloadBudget = tracker
+	pools, err := downloadbudget.NewSubpoolManager(*downloadPolicy(before.Effective), 3, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pools.Close()
+	srv.DownloadSubpools = pools
+	scope := newPacingRequestScope(":0", httptest.NewRequest(http.MethodGet, "http://example.test/", nil))
+	_, active, err := tracker.SelectScopedWith(nil, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Done()
+	if err := active.Begin(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	plan := srv.newReloadPlan(ctx, after.Raw, after, nil)
+	defer plan.Abort()
+	plan.ServingChange = ServingChangeAssessment{Evidence: ServingConfigChanged}
+	if err := plan.PreparePacingPublication(); err != nil {
+		t.Fatalf("static-to-proxy publication waited for an active flat download: %v", err)
+	}
+	if _, lease, err := tracker.SelectScopedWith(nil, scope); !errors.Is(err, downloadbudget.ErrTransition) {
+		if lease != nil {
+			lease.Done()
+		}
+		t.Fatalf("static-to-proxy publication did not fence the changed route: %v", err)
+	}
+}
+
 func TestDownloadPacingDisabledReloadWithoutManager(t *testing.T) {
 	initial := config.ProxyTarget("http://127.0.0.1:9001", ":0")
 	next, err := initial.Clone()
@@ -471,6 +654,14 @@ func TestDownloadPacingDisablePublicationDoesNotDrainUnrelatedRequests(t *testin
 			defer held.Done()
 			srv := New(initial, initial, lifecycle.ComputeFingerprint(initial), quietLogger(), nil, nil, nil)
 			srv.DownloadBudget = manager
+			if !enabled {
+				pools, err := downloadbudget.NewSubpoolManager(downloadbudget.Policy{Rate: 100, Burst: 65536}, downloadbudget.MaxWaiters, downloadbudget.MaxOutstanding)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pools.Close()
+				srv.DownloadSubpools = pools
+			}
 			srv.baseCtx = context.Background()
 			srv.handlers.Store(newHandlerGen(srv.baseCtx, time.Second, map[string]http.Handler{
 				":0": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }),
@@ -507,6 +698,88 @@ func TestDownloadPacingDisablePublicationDoesNotDrainUnrelatedRequests(t *testin
 				}
 			}
 		})
+	}
+}
+
+func TestNamedUploadBindingScopesFlatDownloadFence(t *testing.T) {
+	t.Run("unrestricted route", func(t *testing.T) { testNamedUploadBindingScopesFlatDownloadFence(t, nil) })
+	t.Run("upload-only route", func(t *testing.T) { testNamedUploadBindingScopesFlatDownloadFence(t, []string{http.MethodPut}) })
+}
+
+func testNamedUploadBindingScopesFlatDownloadFence(t *testing.T, methods []string) {
+	before := config.ProxyTarget("http://127.0.0.1:9001", ":0")
+	const rate = 1 << 20
+	before.DownloadPacing = &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: rate, BurstBytes: downloadbudget.MaxChunk}
+	before.UploadPacing = &config.UploadPacingConfig{
+		Enabled: true, RateBytesPerSecond: rate, BurstBytes: downloadbudget.MaxChunk,
+		Subpools: map[string]config.PacingSubpoolConfig{"exports": {RateBytesPerSecond: rate, BurstBytes: downloadbudget.MaxChunk}},
+	}
+	before.Servers[0].Locations[0].UploadPacingMethods = []string{http.MethodPut}
+	before.Servers[0].Locations[0].Match = config.MatchConfig{Type: "exact", Path: "/exports", Methods: methods}
+	unrelated := before.Servers[0].Locations[0]
+	unrelated.Match = config.MatchConfig{Type: "exact", Path: "/unrelated"}
+	unrelated.UploadPacingMethods = nil
+	before.Servers[0].Locations = append(before.Servers[0].Locations, unrelated)
+	before, err := before.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := before.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after.Servers[0].Locations[0].UploadPacingSubpool = "exports"
+	tracker, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+	downloads, err := downloadbudget.NewSubpoolManager(*downloadPolicy(before), 4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer downloads.Close()
+	uploads, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uploads.Close()
+	uploadPools, err := downloadbudget.NewSubpoolManager(*uploadPolicy(before), 4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uploadPools.Close()
+	loaded := &LoadedAccessFiles{handlerInputs: make([]LoadedHandlerInput, 2)}
+	s := &Server{
+		cfg: before, rawCfg: before, loadedAccessFiles: loaded,
+		DownloadBudget: tracker, DownloadSubpools: downloads, UploadBudget: uploads,
+		UploadSubpools: uploadPools,
+	}
+	s.handlers.Store(&handlerGen{})
+	plan := &ReloadPlan{s: s, ctx: t.Context(), Candidate: &config.Candidate{Raw: after, Effective: after}, nextAccessFiles: loaded}
+	if !UploadOnlyChange(before, after) {
+		t.Fatal("test candidate is not an upload-only change")
+	}
+	if got, want := DownloadPacingScopeEqual(before, after), len(methods) != 0; got != want {
+		t.Fatalf("download scope equal = %t, want %t", got, want)
+	}
+	if err := plan.PreparePacingPublication(); err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Abort()
+	for _, path := range []string{"/exports", "/unrelated"} {
+		scope := newPacingRequestScope(":0", httptest.NewRequest(http.MethodGet, path, nil))
+		_, lease, err := tracker.SelectScopedWith(nil, scope)
+		if lease != nil {
+			lease.Done()
+		}
+		if path == "/exports" && len(methods) == 0 {
+			if !errors.Is(err, downloadbudget.ErrTransition) {
+				t.Errorf("%s was not fenced: %v", path, err)
+			}
+		} else if err != nil {
+			t.Errorf("%s was unexpectedly fenced: %v", path, err)
+		}
 	}
 }
 
@@ -1157,6 +1430,74 @@ func TestDownloadPacingReloadPublishPreservesBudgetAcrossRollback(t *testing.T) 
 	}
 	if available, maximum := budget.Snapshot().AvailableBytes, before+2*int64(time.Since(start)/time.Second)+2; available > maximum {
 		t.Fatalf("reload minted burst credit: %d bytes available", available)
+	}
+}
+
+func TestPoolLendingApplyAndRollbackKeepHandlerGeneration(t *testing.T) {
+	initial := cfgWithReturn(":0", http.StatusOK)
+	initial.DownloadPacing = &config.DownloadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 100, BurstBytes: 65536,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"exports": {RateBytesPerSecond: 80, BurstBytes: 65536, ReservedRateBytesPerSecond: 40},
+		},
+	}
+	live, err := config.NewCandidate(initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(live.Effective, live.Raw, lifecycle.ComputeFingerprint(live.Effective), quietLogger(), nil, nil, nil)
+	ctx := context.Background()
+	generation := newHandlerGen(ctx, time.Second, nil, nil, 1)
+	srv.handlers.Store(generation)
+	srv.loadedAccessFiles = newEmptyLoadedAccessFiles()
+	srv.loadedAccessFiles.servingInputsKnown = true
+	dir := pacingDirections()[1]
+	parent, children, lend := dir.resolvedPoolConfig(live.Effective)
+	pools, err := downloadbudget.NewSubpoolManager(parent, 3, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pools.Close()
+	srv.DownloadSubpools = pools
+	if err := pools.ConfigureWithLending(parent, children, lend); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pools.Select("exports")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{true, false} {
+		cfg, err := live.Raw.Clone()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.DownloadPacing.LendUnusedCapacity = enabled
+		candidate, err := config.NewCandidate(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := srv.newReloadPlan(ctx, candidate.Raw, candidate, nil)
+		t.Cleanup(plan.Abort)
+		if err := plan.Resolve(); err != nil {
+			t.Fatal(err)
+		}
+		if err := plan.AssessServingChange(); err != nil {
+			t.Fatal(err)
+		}
+		if !plan.pacingTuningOnly {
+			t.Fatal("lending-only update was classified as requiring a new handler generation")
+		}
+		plan.nextAccessFiles = newEmptyLoadedAccessFiles()
+		plan.nextAccessFiles.servingInputsKnown = true
+		plan.nextAccessFiles.poolsUnchanged = true
+		if _, err := plan.Publish(); err != nil {
+			t.Fatal(err)
+		}
+		selected, err := pools.Select("exports")
+		if err != nil || selected != pool || srv.handlers.Load() != generation || pools.LendingEnabled() != enabled ||
+			srv.LiveSnapshot().RawConfig.DownloadPacing.LendUnusedCapacity != enabled {
+			t.Fatalf("publishing lend_unused_capacity=%t did not tune the retained generation: %v", enabled, err)
+		}
 	}
 }
 

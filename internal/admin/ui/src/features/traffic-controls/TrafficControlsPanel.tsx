@@ -7,6 +7,7 @@ import { Suspense, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { fetchTrafficControls, type PacingSubpoolRuntime } from "@/api/client.ts";
+import { usePermission } from "@/auth/usePermission.ts";
 import { GlobalSettingsEditor } from "@/features/config/GlobalSettingsEditor.tsx";
 import {
   CacheInspectorPanel,
@@ -85,10 +86,13 @@ function lendingState(enabled: boolean | undefined): string {
 }
 
 function PacingPoolActivity({
+  direction,
   pools,
 }: {
+  readonly direction: "download" | "upload";
   readonly pools?: readonly PacingSubpoolRuntime[] | undefined;
 }) {
+  const { has } = usePermission();
   if (!pools?.length) return null;
   return (
     <details className="pt-2">
@@ -106,6 +110,17 @@ function PacingPoolActivity({
         {pools.map((pool) => (
           <li key={pool.name}>
             <span className="text-sm font-medium text-jul-text">{pool.name}</span>
+            {has("observability:read") && (
+              <Link
+                to={{ pathname: "/operations/diagnose", search: new URLSearchParams({
+                  pacing_pool: pool.name,
+                  pacing_direction: direction,
+                }).toString() }}
+                className="ml-2 text-sm text-jul-accent underline"
+              >
+                Diagnose {direction} pool {pool.name}
+              </Link>
+            )}
             <KV k="maximum bytes/s" v={pool.rate_bytes_per_second} />
             <KV k="burst bytes" v={pool.burst_bytes} />
             <KV k="saved reserve bytes/s" v={pool.reserved_rate_bytes_per_second} />
@@ -290,7 +305,7 @@ export function TrafficControlsPanel() {
                 <KV k="waits since start" v={data.download_pacing_runtime.waits} />
                 <KV k="queue refusals" v={data.download_pacing_runtime.queue_rejected} />
                 <KV k="POST refusals" v={data.download_pacing_runtime.post_admission_refusals} />
-                <PacingPoolActivity pools={data.download_pacing_runtime.subpools} />
+                <PacingPoolActivity direction="download" pools={data.download_pacing_runtime.subpools} />
               </>
             ) : (
               data.download_pacing !== undefined && (
@@ -343,7 +358,7 @@ export function TrafficControlsPanel() {
                 <KV k="queue refusals" v={data.upload_pacing_runtime.queue_rejected} />
                 <KV k="refusals since start" v={data.upload_pacing_runtime.refusals} />
                 <KV k="timeouts since start" v={data.upload_pacing_runtime.failures} />
-                <PacingPoolActivity pools={data.upload_pacing_runtime.subpools} />
+                <PacingPoolActivity direction="upload" pools={data.upload_pacing_runtime.subpools} />
               </>
             ) : (
               data.upload_pacing !== undefined && (

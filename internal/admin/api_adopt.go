@@ -9,8 +9,10 @@ package admin
 //   POST /api/config/adopt-external         — the authenticated adoption
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 )
 
 // handleAdoptExternalPreview assesses the current external configuration
@@ -29,12 +31,35 @@ func (s *Server) handleAdoptExternalPreview(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "501 Not Implemented", http.StatusNotImplemented)
 		return
 	}
-	result, err := s.deps.AdoptExternalPreview()
+	result, err := s.previewExternalAdoption(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) previewExternalAdoption(ctx context.Context) (AdoptPreviewResult, error) {
+	result, err := s.deps.AdoptExternalPreview()
+	if err != nil || !result.OK || result.RestartRequired {
+		return result, err
+	}
+	if result.Diff != nil {
+		s.addPacingRetirementWarnings(ctx, result.Diff, result.pacingCandidate)
+		return result, nil
+	}
+	var runtimeDiff ConfigDiff
+	s.addPacingRetirementWarnings(ctx, &runtimeDiff, result.pacingCandidate)
+	for _, warning := range runtimeDiff.Warnings {
+		path := "download_pacing"
+		if strings.HasPrefix(warning, "upload ") {
+			path = "upload_pacing"
+		}
+		result.Lint = append(result.Lint, validationError{
+			Code: path + "_retiring_pool", Path: path, Summary: warning, Severity: "warning",
+		})
+	}
+	return result, nil
 }
 
 // handleAdoptExternal performs the authenticated adopt-external operation

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 )
 
 // MaxFindingProjectionBytes caps the serialized categorical projection.
@@ -113,6 +114,10 @@ func ProjectDiagnosis(d Diagnosis) (FindingProjection, error) {
 		if len(finding.Evidence) == maxFindingEvidence {
 			break
 		}
+		if d.Scope.Question == DiagnosisQuestionTraffic && ev.Type == "observed" &&
+			ev.Source == "pacing.runtime" && ev.Fact == "pool_sample" && ev.PacingPool != nil {
+			continue
+		}
 		fact := ""
 		switch {
 		case ev.Type == "unavailable":
@@ -128,13 +133,18 @@ func ProjectDiagnosis(d Diagnosis) (FindingProjection, error) {
 		case ev.Fact == "responder":
 			fact = "upstream_responder"
 		case ev.Traffic != nil:
-			switch {
-			case (ev.Traffic.Control == "download_pacing" || ev.Traffic.Control == "upload_pacing") &&
-				ev.Traffic.Decision == "refused" && ev.Traffic.Tier == "parent":
-				fact = "pacing_parent_refusal"
-			case (ev.Traffic.Control == "download_pacing" || ev.Traffic.Control == "upload_pacing") &&
-				ev.Traffic.Decision == "refused" && ev.Traffic.Tier == "child":
-				fact = "pacing_child_refusal"
+			traffic := ev.Traffic
+			if (traffic.Control == "download_pacing" || traffic.Control == "upload_pacing") && traffic.Decision == "refused" {
+				prefix := strings.TrimSuffix(traffic.Control, "_pacing") + "_admission_"
+				switch traffic.Reason {
+				case prefix + "queue_full", prefix + "timeout", prefix + "unavailable":
+					switch traffic.Tier {
+					case "parent":
+						fact = "pacing_parent_refusal"
+					case "child":
+						fact = "pacing_child_refusal"
+					}
+				}
 			}
 		case ev.Type == "simulated" && ev.Selected != nil:
 			fact = "route_selection"

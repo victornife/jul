@@ -31,8 +31,11 @@ With `lend_unused_capacity = true`, `reserved_rate_bytes_per_second` sets the
 child's share under contention. Direct-global traffic has no reservation and
 can lose borrowed capacity when reserved owners become ready. A readiness event
 means reserved demand became schedulable while another source held a parent
-permit; it does not prove reclaim or provide request evidence. Diagnose a
-refusal with its exact ID and scope.
+permit; it does not prove reclaim or identify a request cause. For a parent
+refusal, check shared credit, waiters and grants. For a child refusal, check
+the route's pool binding, caps, waiters and grants. Turning lending off leaves
+reservations dormant and hard caps active; issued grants stay accounted until
+settled. Pool samples are aggregate evidence, not request attribution.
 
 ### Download pool policy and rollout
 
@@ -43,6 +46,29 @@ directly. Child maximum rates and bursts may oversubscribe the parent, but
 neither a child nor direct-global traffic can exceed the parent accounting
 envelope. See the runnable
 [Media and Exports example](../examples/download-pacing/named-pools.toml).
+Named bindings do not support terminal redirect rewrites. Preview and `jul
+check` warn separately when the summed child maximum rates or summed child
+bursts exceed the corresponding parent value. Preview also shows
+changes to allowed route methods separately from paced methods, including
+methods that can begin returning `405`.
+
+Named download bindings allow GET, HEAD on routes that also allow GET, and
+opted-in POST, subject to route matching. Otherwise they return bodyless `405` with `Allow`, except
+approved, bodyless CORS preflight. If no route matches HEAD but a POST
+to the same target would select a named download route whose only eligible
+application method is POST, Jul returns `405` with `Allow: POST` after
+the route's applicable pre-body checks, without dispatching its action.
+A normal HEAD match takes precedence. Route Test and Diagnose identify
+the policy-only selection without predicting the outcome of those checks.
+Over HTTP/2, end the stream with HEADERS
+or declare a valid `Content-Length: 0`. Jul presents these preflights to
+inspection with an empty body while retaining header checks. It cannot safely probe an open,
+unknown-length HTTP/2 stream: Go hides `Expect: 100-continue` from handlers
+but may send `100` on a zero-length read. HTTP/3 checks for end of stream
+within 50 ms without consuming payload bytes. WebSocket Extended CONNECT is refused as
+`CONNECT`, even though Jul uses GET matching to locate the route. Unsupported
+modes of allowed methods receive `503`. A HEAD request does not hold up a
+pool-name-only rebind.
 
 Each direction has its own `lend_unused_capacity` switch, defaulting to
 `false`. With it off, saved reservations are dormant and ready pools compete
@@ -55,20 +81,54 @@ direct-global traffic as best effort. Zero-reservation pools and direct-global
 traffic receive no minimum share. If all reservations are active and sum to
 the parent rate, there is no unreserved headroom under simultaneous demand;
 reserve less than the parent rate when direct-global traffic needs headroom.
+Readiness requires queued parent demand and room for a physical grant.
+Settled bytes buy a short handoff credit (settled bytes divided by the
+reserved rate, capped at 20 ms of saved time). It is spent between queued
+acquisitions, not while the owner is waiting for its next grant. This can
+pause new best-effort grants; a stalled body or refunded grant cannot renew it.
+When full reservation demand pauses best-effort traffic, a waiting atomic
+grant keeps any bytes reserved for it during an earlier idle window. It
+cannot receive another batch until spare capacity returns. Cancelling it
+refunds the held bytes, subject to the parent burst.
 
 Turning lending off makes reservations dormant without revoking grants already
 issued. The pool and parent remain charged for an in-flight grant until it is
 settled, and the transfer continues under its existing grant. Rate and
 reservation changes retain the child bucket identity; route eligibility or
 binding changes use scoped publication. A removed name cannot be re-added
-while an older transfer still holds that pool.
+while an older transfer still holds that pool. A request pinned to an earlier
+generation cannot attach to a different pool recreated with the same name.
 
 With lending on, parent admission protects the first transfer for each reserved pool.
-If a live change enables or adds reservations while earlier transfers still
-occupy the ordinary limit, those owners may temporarily exceed that limit by
-up to 32 transfers per direction. They share the same parent byte budget;
-existing transfers are not evicted. With lending off, saved reservations hold
-no slots and ordinary admission resumes as any excess drains.
+When named pools are configured, the first transfer per source can temporarily
+exceed the ordinary limit by at most 65 transfers per direction: one each
+for up to 32 live pools, 32 retiring pools, and direct-global traffic.
+Existing transfers are not evicted, and all sources share the parent byte
+budget. With lending off, saved reservations do not hold
+ordinary slots; first-source admission still prevents one class monopolizing
+the transfer limit.
+
+Existing grants aren't revoked. Retained flat transfers compete as Global
+for new grants. Apply needs one free parent grant slot per protected source
+without a grant across both policies: every named pool and Global, whether
+lending is on or off. Both modes also need free waiter lanes for these sources.
+Admission headroom is not a reservation of byte credit.
+With no room, Apply leaves policy unchanged; retry when grants or waiters clear.
+
+GET transfer saturation is checked after route authorization, request
+inspection and, for proxy misses and synchronous cache fills or revalidation,
+upstream admission. A request queued for an upstream does not hold a download
+transfer slot, and a rebind can revoke it before dispatch instead of draining
+it. Static and cached responses check admission before delivery. Diagnose
+distinguishes a static or cached delivery refusal from a pre-dispatch refusal.
+Scoped publication refusals and retired named
+selections preserve route authorization. A refusal records its serving route
+even when header or query predicates selected it and it has no configured
+`route_id`.
+Named-route compatibility refusals identify the binding without assigning a
+parent or child budget tier.
+Ask Jul can review the parent or child refusal category from a current exact
+traffic finding; the pool sample, request identity and timestamps stay local.
 
 In **Traffic Controls → Download pacing → Observed for named pools**, child
 grants include work waiting for the parent. Settled throughput uses the last
@@ -79,8 +139,22 @@ do not establish that any bytes were reclaimed, a wire rate, or why a
 particular request was slow or refused. Use request Diagnose separately for
 an attributable parent or child refusal.
 
+Open **Diagnose download pool NAME** from the pool's activity, or run:
+
+```sh
+jul diagnose --question pacing_pool --pool media --pacing-direction download --json
+```
+
+`POST /api/v1/diagnose` accepts
+`{"question":"pacing_pool","pool":"media","pacing_direction":"download"}`.
+With `status:read` and `observability:read`, it samples lending and the latest
+drop in shared scheduler rate when the owner became ready alongside another
+source. Evidence expires after 30 seconds or at the next serving generation.
+This does not measure reclaimed bytes or recovery time, read request history,
+or hand off to Ask Jul.
+
 The [named-pool metrics](observability.md#named-pacing-pool-metrics) expose current waiters, grants,
-child queue rejections, charged bytes, and reclaim activity. Use a named
+child queue rejections, charged bytes, and reserved-demand readiness. Use a named
 window such as `rate(jul_download_pacing_subpool_charged_bytes_total[30s])`
 to estimate settled body-byte throughput, not network emission. Only live
 configured pools are exported, using the `pool` label. After a rename the
@@ -98,6 +172,9 @@ throughput and interactive latency against workload-specific limits chosen
 before rollout. If a limit is missed, switch lending off via Preview and
 Apply, or set `lend_unused_capacity = false` and reload. This keeps hard
 caps active and reservations saved for later re-enablement.
+In the Console, a hard-cap edit below a saved reservation reveals the
+conflicting reservation so you can explicitly lower or clear it without
+turning lending on.
 
 ## Capacity calculations
 
@@ -133,23 +210,18 @@ route method predicates still decide whether the location matches. Static
 handlers keep their normal method restrictions, including 405 for POST, and
 POST opt-in does not make POST responses cacheable. HEAD has no body; PUT,
 PATCH and other methods are unshaped on routes without a named binding.
-Named download bindings allow GET, its HEAD, and opted-in POST, subject to
-route matching. Otherwise they return bodyless `405` with `Allow`, except
-approved bodyless CORS preflight. Unsupported modes receive `503`. Unbound
-WebSocket frames remain unpaced, but handshake refusals can be paced.
-Eligible plugin-bearing routes are rejected when pacing is enabled.
+Unbound WebSocket frames remain unpaced. Pacing rejects eligible plugin-bearing routes.
 
-Turning off `lend_unused_capacity` makes `reserved_rate_bytes_per_second`
-dormant; hard caps and issued grants stay in effect. Readiness counters are
-pool evidence, not request attribution.
-Request bodies can use the separate process-wide
-[upload pacing](upload-pacing.md) budget.
+With named pools, GET policy refusals precede transfer admission. Jul limits
+their grant wait to 100 ms, then preserves the refusal without pacing.
 
 An opted-in proxy POST probes credit for up to 100 ms before dispatch.
 A full queue or timeout returns a bodyless `429` with `Retry-After: 1`;
 unavailable credit infrastructure returns `503`. The probe refunds its
 grant immediately and reserves neither a response byte nor a concurrency
-slot beyond the probe. Bound origin work independently with `max_active_requests`,
+slot beyond the probe. An admitted POST keeps its selected budget through
+publication, even if pacing is disabled before the origin replies.
+Bound origin work independently with `max_active_requests`,
 `max_pending_requests` and `pending_timeout`; a zero active limit is unlimited.
 After response commitment, a pacing failure ends the stream without changing
 its status. Jul does not retry the POST, and a failed response does not prove
@@ -160,14 +232,16 @@ For an ordinary selected proxy route, the existing early admission, route
 certificate, authentication, rate/quota, WAF and declared-length body-limit
 checks precede upstream admission and the POST credit probe. Streaming
 body-limit failures can instead occur while the body is read. These checks
-retain their own status and attribution. A publication fence rejects before
-route selection: it rechecks the listener certificate policy, but precedes
-route-specific certificate checks, authentication, WAF, quotas and upstream
-admission. Unsupported framing, deadlines or runtime plugin conflicts are
-also rejected before route middleware. These exceptional 503 paths do not
-dispatch the request; they can take precedence over a route's usual 4xx
-refusal. Fence and listener-certificate refusal bodies are outside the
-selected response budget.
+retain their own status and attribution. With named pools, a local POST
+refusal before the credit probe is sent without requiring a transfer slot.
+An unscoped publication fence rejects
+before route selection, rechecking the listener certificate policy. Scoped
+fences defer the refusal through the selected route's header checks without
+dispatching or reading the body. Unsupported framing, deadlines or runtime
+plugin conflicts can also be rejected before route middleware. These
+exceptional 503 paths do not dispatch the request; they can take precedence
+over a route's usual 4xx refusal. Fence and listener-certificate refusal
+bodies are outside the selected response budget.
 
 ## Protocol-specific deadlines
 
@@ -210,15 +284,25 @@ its old generation and budget, while new disabled-generation requests select no
 budget. Editing a dormant POST opt-in while pacing remains disabled neither
 fences admission nor produces a preview warning about pacing transition `503`s.
 
-Grants are at most 65,536 bytes; the process allows at most 1,024 waiters and
-1,024 outstanding grants. A full wait queue rejects additional grant requests.
+A first binding or rebind fences the affected route and eligible methods while
+already-started responses drain under their old budget. Unrelated routes keep
+serving. If the drain exceeds `reload_timeout`, Jul keeps the old binding and
+lifts the fence. Preview lists the affected route and its before/after methods.
+
+Grants are at most 65,536 bytes. The parent caps outstanding grants and
+scheduler lanes at 1,024 each. Retained flat waiters share those lanes.
+Tiered transfers and slotless acquisitions share 1,024 ordinary places;
+up to 65 extra first-source slots can each park one acquisition outside
+the scheduler without holding credit.
+Each named child has 64 waiter lanes, shared by admitted transfers and
+waiters without a transfer slot.
 Tiny, short and large requests use bounded-overtaking queues. Progress depends
 on the clock advancing and outstanding writers completing; a slow downstream
 writer can hold a grant and a paced proxy response can hold an upstream
 admission slot.
 
 In addition to rate and burst, delayed use of existing grants can add up to
-65,536 bytes times the sum of the waiter and outstanding limits to a later
+65,536 bytes times the sum of the parent byte-budget limits to a later
 writer-acceptance interval. The 1,024 outstanding grants alone can reserve
 64 MiB (1,024 x 65,536 bytes); queued minimum-grant waiters can conservatively
 add up to another 64 MiB. At 10 Mbit/s (1,250,000 bytes/s), 64 MiB represents
@@ -278,7 +362,10 @@ scope. Externally loaded inputs include static roots, backend trust policies and
 certificates; inputs that cannot be proven unchanged also take the fenced path.
 When the policy and eligible scope are unchanged, the fence does not wait for
 existing selections; normal generation retirement and route revocation still
-apply. Scope changes and enablement instead wait for tracked unpaced work.
+apply. When flat pacing is already enabled, scope changes wait for previously
+unpaced responses that become eligible, not for responses already using the
+same parent budget. Initial enablement still waits for tracked unpaced work.
+Re-enablement does not wait on older responses already using that budget.
 While pacing is disabled, editing retained values or unrelated serving inputs
 without changing eligibility does not fence selections. A tuning reload keeps
 the current handlers, authentication caches, and their resources; a later
@@ -299,6 +386,12 @@ current reload timeout. A timed-out or rejected enable leaves the live policy
 unchanged and releases the fence. Rolling back to disabled also fences new
 selections briefly; already-paced downloads continue on the retained budget.
 Re-enabling uses that budget rather than granting a fresh burst.
+Re-enabling the direction or rolling back to a removed pool can be temporarily
+blocked if an old response still retains that pool, including a POST waiting
+for the upstream reply. If Apply reports that a named pool is still retiring,
+let that pool's existing work finish before retrying. The failed publication
+does not change the active policy. An off-switch edit that only disables
+lending keeps the named pools live and does not have this restriction.
 
 ## Operate and verify
 
