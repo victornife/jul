@@ -2,6 +2,9 @@
 """Assign each go list package to one CI shard."""
 
 import argparse
+import json
+from pathlib import Path
+import re
 import sys
 
 
@@ -16,6 +19,35 @@ RACE_SECONDS = {
     "jul/internal/admin": 74,
     "jul/cmd/jul": 73,
 }
+
+
+# Weighting only. The fuzz harness still compiles every Go test package and
+# discovers its actual targets with go test -list.
+NONSPACE = re.compile(r"\S")
+FUZZ_DECLARATION = re.compile(r"(?m)^[ \t]*func[ \t]+Fuzz[A-Z0-9_]\w*[ \t]*\(")
+
+
+def package_weights(stream, suite):
+    decoder = json.JSONDecoder()
+    packages = {}
+    document = stream.read()
+    index = 0
+    while index < len(document):
+        match = NONSPACE.search(document, index)
+        if not match:
+            break
+        package, index = decoder.raw_decode(document, match.start())
+        name = package["ImportPath"]
+        if name in packages:
+            raise ValueError(f"duplicate package {name}")
+        sources = package.get("TestGoFiles", []) + package.get("XTestGoFiles", [])
+        weight = 1 + len(sources)
+        if suite == "fuzz":
+            directory = Path(package["Dir"])
+            hits = sum(len(FUZZ_DECLARATION.findall((directory / file).read_text())) for file in sources)
+            weight += 20 * hits
+        packages[name] = RACE_SECONDS.get(name, weight) if suite == "race" else weight
+    return packages
 
 
 def assign(packages, count):
@@ -37,15 +69,10 @@ def main():
     if not 1 <= args.index <= args.count:
         parser.error("shard index must be between 1 and the shard count")
 
-    packages = {}
-    for line in sys.stdin:
-        package, test_files, external_test_files = line.split()
-        if package in packages:
-            parser.error(f"duplicate package {package}")
-        # Splitting by test-file count spreads fuzz target discovery across
-        # runners. Target discovery still runs for every package.
-        files = 1 + int(test_files) + int(external_test_files)
-        packages[package] = RACE_SECONDS.get(package, files) if args.suite == "race" else files
+    try:
+        packages = package_weights(sys.stdin, args.suite)
+    except (OSError, KeyError, ValueError) as error:
+        parser.error(str(error))
 
     if len(packages) < args.count:
         parser.error("package discovery returned fewer packages than shards")

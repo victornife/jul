@@ -130,9 +130,9 @@ class HarnessContracts(unittest.TestCase):
 
 
 class CIShardContracts(unittest.TestCase):
-    def invoke(self, suite, index, packages):
+    def invoke(self, suite, index, packages, count=3):
         return subprocess.run(
-            [sys.executable, str(ROOT / "scripts/ci-go-shard.py"), suite, str(index), "3"],
+            [sys.executable, str(ROOT / "scripts/ci-go-shard.py"), suite, str(index), str(count)],
             input=packages, text=True, capture_output=True, timeout=10,
         )
 
@@ -142,27 +142,39 @@ class CIShardContracts(unittest.TestCase):
             "jul/internal/server", "jul/internal/config", "jul/internal/lifecycle",
             "jul/new/package",
         ]
-        for suite in ("race", "fuzz"):
+        for suite, count in (("race", 3), ("fuzz", 2)):
             with self.subTest(suite=suite):
-                shards = []
-                for index in range(1, 4):
-                    packages = "\n".join(f"{name} {i} 1" for i, name in enumerate(names))
-                    result = self.invoke(suite, index, packages)
+                packages = "\n".join(json.dumps({"ImportPath": name, "Dir": str(ROOT)}) for name in names)
+                results = [self.invoke(suite, index, packages, count) for index in range(1, count + 1)]
+                for result in results:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    shard = result.stdout.splitlines()
-                    self.assertTrue(shard)
-                    shards.append(shard)
-                self.assertCountEqual([name for shard in shards for name in shard], names)
+                    self.assertTrue(result.stdout.splitlines())
+                self.assertCountEqual([name for result in results for name in result.stdout.splitlines()], names)
                 if suite == "race":
                     slow = names[:3]
-                    self.assertEqual([sum(name in shard for name in slow) for shard in shards], [1, 1, 1])
+                    self.assertEqual([sum(name in result.stdout.splitlines() for name in slow)
+                                      for result in results], [1, 1, 1])
+
+    def test_fuzz_shards_balance_targets_across_internal_and_external_files(self):
+        with tempfile.TemporaryDirectory(prefix="jul fuzz packages ") as directory:
+            packages = []
+            weights = {"jul/a": 8, "jul/b": 6, "jul/c": 3, "jul/d": 1, "jul/no-tests": 0}
+            for number, (name, weight) in enumerate(weights.items()):
+                source = f"package{number}_test.go"
+                Path(directory, source).write_text(
+                    "".join(f"func FuzzTarget{i}(f *testing.F) {{}}\n" for i in range(weight))
+                )
+                key = "TestGoFiles" if number % 2 == 0 else "XTestGoFiles"
+                packages.append(json.dumps({"ImportPath": name, "Dir": directory, key: [source]}))
+            result = [self.invoke("fuzz", index, "\n".join(packages), 2) for index in (1, 2)]
+            for shard in result:
+                self.assertEqual(shard.returncode, 0, shard.stderr)
+            totals = [sum(weights[name] for name in shard.stdout.splitlines()) for shard in result]
+            self.assertEqual(totals, [9, 9])
 
     def test_invalid_discovery_does_not_produce_a_passing_empty_shard(self):
-        for index, packages in (
-            (0, "jul/a 0 0\njul/b 1 0\njul/c 0 1"),
-            (1, ""),
-            (1, "jul/a 0 0\njul/a 1 0\njul/b 0 1"),
-        ):
+        repeated = json.dumps({"ImportPath": "jul/a", "Dir": str(ROOT)})
+        for index, packages in ((0, repeated), (1, ""), (1, repeated + "\n" + repeated), (1, "{")):
             with self.subTest(index=index, packages=packages):
                 result = self.invoke("fuzz", index, packages)
                 self.assertNotEqual(result.returncode, 0)

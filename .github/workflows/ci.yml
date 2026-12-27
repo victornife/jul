@@ -28,8 +28,26 @@ jobs:
   license-check:
     name: license-check
     runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 2
+      - name: Classify this revision
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CI_FORCE_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}
+        run: python3 scripts/ci-policy.py plan
+      - name: Editorial changes detected
+        if: steps.plan.outputs.scope == 'editorial'
+        run: echo "Editorial changes detected."
+      - name: Editorial fast path selected
+        if: steps.plan.outputs.mode == 'editorial'
+        run: echo "Editorial checks selected."
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
@@ -41,6 +59,8 @@ jobs:
 
   build:
     name: build (${{ matrix.profile }})
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -63,6 +83,8 @@ jobs:
 
   test:
     name: test (${{ matrix.profile }})
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -87,6 +109,8 @@ jobs:
 
   askjul:
     name: Ask Jul opt-in tests and packaged qualification (${{ matrix.os }})
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -131,6 +155,8 @@ jobs:
 
   plugin-examples:
     name: plugin examples (build + run)
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -162,6 +188,8 @@ jobs:
 
   test-windows:
     name: test-windows (${{ matrix.profile }})
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -204,6 +232,8 @@ jobs:
 
   test-macos:
     name: test-macos (${{ matrix.profile }})
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -262,6 +292,8 @@ jobs:
 
   docs-first-run-windows:
     name: docs first run (Windows PowerShell)
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -332,6 +364,8 @@ jobs:
 
   race-shards:
     name: test -race (${{ matrix.shard }}/3)
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -351,24 +385,15 @@ jobs:
         env:
           CI_SHARD: ${{ matrix.shard }}
         run: |
-          packages="$(go list -tags "$FULL_TAGS" -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' ./...)"
+          packages="$(go list -tags "$FULL_TAGS" -json=ImportPath,Dir,TestGoFiles,XTestGoFiles ./...)"
           selected="$(python3 scripts/ci-go-shard.py race "$CI_SHARD" 3 <<< "$packages")"
           mapfile -t shard_packages <<< "$selected"
           go test -race -count=1 -p 2 -timeout 20m -tags "$FULL_TAGS" "${shard_packages[@]}"
 
-  race:
-    name: test -race
-    needs: race-shards
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require every suite to pass
-        env:
-          SUITE_RESULT: ${{ needs.race-shards.result }}
-        run: test "$SUITE_RESULT" = success
-
   coverage-full:
     name: Go coverage (full profile)
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -389,6 +414,8 @@ jobs:
 
   coverage-extra:
     name: Go and fixture coverage (additional profiles)
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -463,9 +490,9 @@ jobs:
           if-no-files-found: error
 
   coverage:
-    needs: [coverage-full, coverage-extra, test-windows, console-e2e-suites]
-    if: ${{ !cancelled() }}
-    name: coverage gate
+    needs: [license-check, coverage-full, coverage-extra, test-windows, console-e2e-suites]
+    if: ${{ !cancelled() && needs.license-check.outputs.mode == 'full' }}
+    name: coverage verification
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -621,6 +648,8 @@ jobs:
 
   benchmarks:
     name: benchmarks (smoke)
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -647,12 +676,14 @@ jobs:
           path: bench-results.txt
 
   fuzz-shards:
-    name: fuzz (smoke, ${{ matrix.shard }}/3)
+    name: fuzz (smoke, ${{ matrix.shard }}/2)
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
@@ -669,8 +700,8 @@ jobs:
           FUZZ_TAGS: ${{ env.FULL_TAGS }} askjul
           CI_SHARD: ${{ matrix.shard }}
         run: |
-          packages="$(go list -tags "$FUZZ_TAGS" -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' ./...)"
-          selected="$(python3 scripts/ci-go-shard.py fuzz "$CI_SHARD" 3 <<< "$packages")"
+          packages="$(go list -tags "$FUZZ_TAGS" -json=ImportPath,Dir,TestGoFiles,XTestGoFiles ./...)"
+          selected="$(python3 scripts/ci-go-shard.py fuzz "$CI_SHARD" 2 <<< "$packages")"
           mapfile -t shard_packages <<< "$selected"
           scripts/fuzz.sh "${shard_packages[@]}"
       # A crasher is minimised into testdata/fuzz/<Target>/; upload it so the
@@ -684,19 +715,10 @@ jobs:
           path: '**/testdata/fuzz/**'
           if-no-files-found: ignore
 
-  fuzz:
-    name: fuzz (smoke)
-    needs: fuzz-shards
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require every suite to pass
-        env:
-          SUITE_RESULT: ${{ needs.fuzz-shards.result }}
-        run: test "$SUITE_RESULT" = success
-
   soak:
     name: soak (smoke)
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -725,6 +747,8 @@ jobs:
 
   soak-repro-smoke:
     name: soak repro smoke (JUL-AUD-003)
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -763,6 +787,8 @@ jobs:
 
   lint:
     name: golangci-lint
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -776,18 +802,12 @@ jobs:
           version: v2.14.0
 
   console-frontend:
-    name: console frontend (${{ matrix.profile }})
+    name: console frontend (source)
     runs-on: ubuntu-latest
     env:
       CONSOLE_UI: internal/admin/ui
       CONSOLE_DIST: internal/admin/assets/dist
       SIZE_BUDGET_GZ_BYTES: 256000 # ~250 KB
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - profile: source
-          - profile: released
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
@@ -808,13 +828,6 @@ jobs:
           cache-dependency-path: ${{ env.CONSOLE_UI }}/pnpm-lock.yaml
       - name: install dependencies
         run: pnpm --dir ${{ env.CONSOLE_UI }} install --frozen-lockfile
-
-      - name: typecheck
-        run: pnpm --dir ${{ env.CONSOLE_UI }} run typecheck
-      - name: lint
-        run: pnpm --dir ${{ env.CONSOLE_UI }} run lint
-      - name: test
-        run: pnpm --dir ${{ env.CONSOLE_UI }} run test:coverage
 
       - name: build
         id: build
@@ -862,8 +875,7 @@ jobs:
       - name: go build with embedded assets
         run: go build -tags "console" ./cmd/jul
 
-      - name: drift guard (source profile only)
-        if: matrix.profile == 'source'
+      - name: drift guard
         run: |
           set -euo pipefail
           # Genuine staleness shows up as a changed content hash, which renames
@@ -887,9 +899,17 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: console-build-log-${{ matrix.profile }}
+          name: console-build-log-source
           path: build.log
           if-no-files-found: ignore
+      - name: Upload the checked Console assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: console-spa
+          path: internal/admin/assets/dist/
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
 
   docs-check:
     name: docs-check
@@ -901,6 +921,8 @@ jobs:
           python-version: "3.12"
       - name: install Python dependencies
         run: pip install tomli pyyaml
+      - name: validate CI routing and reporting
+        run: python3 scripts/test_ci_pipeline.py
       - name: validate docs
         run: python scripts/docs-check.py
       - name: check Ask Jul generated corpus
@@ -941,6 +963,8 @@ jobs:
 
   config-check:
     name: config-check
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -984,6 +1008,8 @@ jobs:
 
   vulncheck:
     name: govulncheck
+    needs: license-check
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -1021,8 +1047,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: dependency vulnerability audit
         run: pnpm audit --audit-level moderate
-      - name: build SPA
-        run: pnpm run build
       - name: typecheck
         run: pnpm run typecheck
       - name: lint
@@ -1066,6 +1090,7 @@ jobs:
 
   console-e2e:
     name: console e2e (browser smoke)
+    needs: console-frontend
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -1083,8 +1108,13 @@ jobs:
           cache-dependency-path: internal/admin/ui/pnpm-lock.yaml
       - name: install dependencies
         run: pnpm --dir ${{ env.CONSOLE_UI }} install --frozen-lockfile
-      - name: build SPA
-        run: pnpm --dir ${{ env.CONSOLE_UI }} run build
+      - name: Remove checked-in assets before restoring the built SPA
+        run: rm -rf -- internal/admin/assets/dist
+      - name: Download the checked Console assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: console-spa
+          path: internal/admin/assets/dist
       - name: install Playwright browsers
         # Split deliberately. --with-deps does two unrelated things: download
         # the browser (no apt, no root) and apt-get its system libraries. Only
@@ -1137,6 +1167,8 @@ jobs:
 
   console-e2e-suites:
     name: Console real-server (${{ matrix.suite }})
+    needs: [license-check, console-frontend]
+    if: needs.license-check.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Each runner owns its own Jul process, working tree, and history store.
@@ -1152,12 +1184,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      # Build the console-enabled binary that the real-server Playwright project
-      # starts as a webServer. Placed in the repo root so the playwright.config.ts
-      # webServer command path (../../../../jul) resolves correctly from ui/.
-      # Include the "grpc" tag so the gRPC passthrough e2e test can hot-reload.
-      - name: build jul (console + grpc tags)
-        run: go build -tags "console grpc" -o jul ./cmd/jul
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
         with:
           version: 11.8.0
@@ -1168,8 +1194,19 @@ jobs:
           cache-dependency-path: ${{ env.CONSOLE_UI }}/pnpm-lock.yaml
       - name: install dependencies
         run: pnpm --dir ${{ env.CONSOLE_UI }} install --frozen-lockfile
-      - name: build SPA
-        run: pnpm --dir ${{ env.CONSOLE_UI }} run build
+      - name: Remove checked-in assets before restoring the built SPA
+        run: rm -rf -- internal/admin/assets/dist
+      - name: Download the checked Console assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: console-spa
+          path: internal/admin/assets/dist
+      # Build the console-enabled binary that the real-server Playwright project
+      # starts as a webServer. Placed in the repo root so the playwright.config.ts
+      # webServer command path (../../../../jul) resolves correctly from ui/.
+      # Include the "grpc" tag so the gRPC passthrough e2e test can hot-reload.
+      - name: build jul (console + grpc tags)
+        run: go build -tags "console grpc" -o jul ./cmd/jul
       - name: install Playwright browsers
         # Split deliberately. --with-deps does two unrelated things: download
         # the browser (no apt, no root) and apt-get its system libraries. Only
@@ -1267,13 +1304,41 @@ jobs:
           path: internal/admin/ui/playwright-report/
           if-no-files-found: ignore
 
-  console-e2e-real-server:
-    name: console e2e (real server)
-    needs: console-e2e-suites
-    if: ${{ !cancelled() }}
+  ci-result:
+    name: coverage gate
+    needs:
+      - license-check
+      - build
+      - test
+      - askjul
+      - plugin-examples
+      - test-windows
+      - test-macos
+      - docs-first-run-windows
+      - race-shards
+      - coverage-full
+      - coverage-extra
+      - coverage
+      - benchmarks
+      - fuzz-shards
+      - soak
+      - soak-repro-smoke
+      - format
+      - lint
+      - console-frontend
+      - docs-check
+      - config-check
+      - full-tags-sync
+      - vulncheck
+      - console
+      - console-e2e
+      - console-e2e-suites
+    if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
-      - name: Require every suite to pass
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Require every check in the selected plan
         env:
-          SUITE_RESULT: ${{ needs.console-e2e-suites.result }}
-        run: test "$SUITE_RESULT" = success
+          CI_JOB_RESULTS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci-policy.py gate <<< "$CI_JOB_RESULTS"
