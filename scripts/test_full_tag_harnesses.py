@@ -129,5 +129,92 @@ class HarnessContracts(unittest.TestCase):
             target.write_text(source)
 
 
+class CIShardContracts(unittest.TestCase):
+    def invoke(self, suite, index, packages):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "scripts/ci-go-shard.py"), suite, str(index), "3"],
+            input=packages, text=True, capture_output=True, timeout=10,
+        )
+
+    def test_every_package_is_assigned_once_in_both_suites(self):
+        names = [
+            "jul/internal/app", "jul/internal/plugins", "jul/internal/waf",
+            "jul/internal/server", "jul/internal/config", "jul/internal/lifecycle",
+            "jul/new/package",
+        ]
+        for suite in ("race", "fuzz"):
+            with self.subTest(suite=suite):
+                shards = []
+                for index in range(1, 4):
+                    packages = "\n".join(f"{name} {i} 1" for i, name in enumerate(names))
+                    result = self.invoke(suite, index, packages)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    shard = result.stdout.splitlines()
+                    self.assertTrue(shard)
+                    shards.append(shard)
+                self.assertCountEqual([name for shard in shards for name in shard], names)
+                if suite == "race":
+                    slow = names[:3]
+                    self.assertEqual([sum(name in shard for name in slow) for shard in shards], [1, 1, 1])
+
+    def test_invalid_discovery_does_not_produce_a_passing_empty_shard(self):
+        for index, packages in (
+            (0, "jul/a 0 0\njul/b 1 0\njul/c 0 1"),
+            (1, ""),
+            (1, "jul/a 0 0\njul/a 1 0\njul/b 0 1"),
+        ):
+            with self.subTest(index=index, packages=packages):
+                result = self.invoke("fuzz", index, packages)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+
+class SharedGoContracts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="jul-shared-go-")
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        self.git("init", "--quiet")
+        self.git("config", "user.name", "CI fixture")
+        self.git("config", "user.email", "ci@example.invalid")
+        self.source = self.repo / "main.go"
+        self.source.write_text("package jul\n")
+        self.git("add", "main.go")
+        self.git("commit", "--quiet", "-m", "head")
+        self.git("commit", "--quiet", "--allow-empty", "-m", "equivalent merge tree")
+        self.same = self.git("rev-parse", "HEAD").strip()
+        self.source.write_text("package other\n")
+        self.git("commit", "--quiet", "-am", "base introduces a change")
+        self.changed = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "--quiet", "HEAD~2")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.repo, text=True, timeout=10)
+
+    def invoke(self, sha, event="pull_request", base="main"):
+        output = self.repo / "output"
+        output.unlink(missing_ok=True)
+        result = subprocess.run(
+            ["bash", str(ROOT / "scripts/ci-shared-go-tests.sh")],
+            cwd=self.repo, text=True, capture_output=True, timeout=10,
+            env=dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_BASE_REF=base,
+                     GITHUB_SHA=sha, GITHUB_OUTPUT=str(output)),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return output.read_text().strip()
+
+    def test_equivalent_tree_can_reuse_go_checks(self):
+        for base in ("main", "feat/diagnose-http3", "feat/diagnose-waf-verification"):
+            with self.subTest(base=base):
+                self.assertEqual(self.invoke(self.same, base=base), "reuse=true")
+
+    def test_unproven_or_standalone_tree_keeps_its_checks(self):
+        self.assertEqual(self.invoke(self.changed), "reuse=false")
+        self.assertEqual(self.invoke("a" * 40), "reuse=false")
+        self.assertEqual(self.invoke(self.same, event="workflow_dispatch"), "reuse=false")
+        self.assertEqual(self.invoke(self.same, event="push"), "reuse=false")
+        self.assertEqual(self.invoke(self.same, base="feature"), "reuse=false")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
