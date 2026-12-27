@@ -30,6 +30,12 @@ on:
       - 'CHANGELOG.md'
       - '.github/workflows/issue94-quality.yml'
 
+# Superseded PR commits release their runners. Pushes and manual runs keep
+# independent groups so their evidence can finish.
+concurrency:
+  group: issue94-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -70,11 +76,17 @@ jobs:
           if [ "${#changed[@]}" -gt 0 ]; then
             test -z "$(gofmt -d "${changed[@]}")"
           fi
+      - name: Check whether CI already covers this tree
+        id: shared-go
+        run: bash scripts/ci-shared-go-tests.sh
       - name: Targeted lean tests
+        if: steps.shared-go.outputs.reuse != 'true'
         run: go test -count=1 ./internal/egress ./internal/auth ./internal/upstream ./internal/app
       - name: Full configured-consumer matrix
+        if: steps.shared-go.outputs.reuse != 'true'
         run: go test -count=1 -tags "${FULL_TAGS}" ./internal/egress ./internal/auth ./internal/upstream ./internal/plugins ./internal/server ./internal/app
       - name: Race matrix
+        if: steps.shared-go.outputs.reuse != 'true'
         # Full-tag plugin and app suites approach or exceed Go's default 10-minute timeout under -race.
         run: go test -race -count=1 -p 2 -timeout=20m -tags "${FULL_TAGS}" ./internal/egress ./internal/auth ./internal/upstream ./internal/plugins ./internal/server ./internal/app
       - name: Explicit H1/H2 generation isolation and churn
