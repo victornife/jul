@@ -667,6 +667,58 @@ func TestPatchPreviewAndPreparedMutationUseVersionedSparseContract(t *testing.T)
 		prepared.Query.Get("mode") != "stage_restart" {
 		t.Fatalf("prepared patch = %+v", prepared)
 	}
+	req.CacheCutover = "invalidate"
+	hot, err := c.PreparePatch(req, "hot", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body ConfigPatchRequest
+	if err := json.Unmarshal(hot.Body, &body); err != nil || body.CacheCutover != "invalidate" ||
+		!ValidIdempotencyKey(hot.IdempotencyKey) || hot.Query.Get("mode") != "hot" {
+		t.Fatalf("prepared hot patch lost its generated key or cutover choice: %+v, %v", hot, err)
+	}
+}
+
+func TestPatchClientRejectsInvalidMutationBeforeSending(t *testing.T) {
+	valid := ConfigPatchRequest{
+		BaseVersion: "base-1",
+		Ops:         []json.RawMessage{json.RawMessage(`{"op":"download_pacing_set"}`)},
+	}
+	c, err := New(Config{Endpoint: "http://127.0.0.1:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, mode, key, want string
+		alter                 func(*ConfigPatchRequest)
+	}{
+		{name: "missing base", mode: "hot", want: "base_version", alter: func(r *ConfigPatchRequest) { r.BaseVersion = " " }},
+		{name: "unknown mode", mode: "reload", want: "mode must be"},
+		{name: "no operations", mode: "hot", want: "patch operation", alter: func(r *ConfigPatchRequest) { r.Ops = nil }},
+		{name: "invalid key", mode: "hot", key: "bad key", want: "idempotency key"},
+		{name: "staged cache cutover", mode: "stage_restart", want: "cache_cutover", alter: func(r *ConfigPatchRequest) { r.CacheCutover = "invalidate" }},
+		{name: "invalid JSON", mode: "hot", want: "unexpected end of JSON", alter: func(r *ConfigPatchRequest) {
+			r.Ops = []json.RawMessage{json.RawMessage(`{`)}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := valid
+			if tc.alter != nil {
+				tc.alter(&req)
+			}
+			key := tc.key
+			if key == "" {
+				key = "stable-key"
+			}
+			if _, err := c.PreparePatch(req, tc.mode, key); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("PreparePatch error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	valid.Ops = []json.RawMessage{json.RawMessage(`{`)}
+	if _, err := c.PreviewPatch(context.Background(), valid); err == nil || !strings.Contains(err.Error(), "unexpected end of JSON") {
+		t.Fatalf("PreviewPatch did not reject invalid JSON before sending: %v", err)
+	}
 }
 
 func TestX509SystemPoolSanityForCoverage(t *testing.T) {
