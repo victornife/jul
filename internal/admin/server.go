@@ -556,6 +556,11 @@ type Deps struct {
 	// when a staged restart is pending. This is the structured source of truth
 	// for the overview banner and the /api/config/pending-restart endpoint.
 	PendingRestart func() *PendingRestartStatus
+	// PendingRestartOverview is the inexpensive cached projection for
+	// Runtime Overview. It must not refresh the source or marker state. Apply,
+	// discard and the dedicated pending-restart endpoint continue to use the
+	// synchronous PendingRestart callback above.
+	PendingRestartOverview func() *PendingRestartStatus
 	// LastManagedApply returns the terminal outcome of the most recent managed
 	// apply, including async restoration state (H-05). Nil when no apply has
 	// finalized since startup.

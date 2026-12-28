@@ -943,6 +943,9 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		deps.PendingRestart = func() *admin.PendingRestartStatus {
 			return coordinator.PlannedRestartStatus()
 		}
+		deps.PendingRestartOverview = func() *admin.PendingRestartStatus {
+			return coordinator.PlannedRestartStatusOverview()
+		}
 		deps.AdoptExternalPreview = func() (admin.AdoptPreviewResult, error) {
 			a, err := coordinator.AssessAdoptExternal()
 			if err != nil {

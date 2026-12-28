@@ -683,3 +683,28 @@ func TestRuntimeOverviewIncludesPendingRestartStatus(t *testing.T) {
 		t.Errorf("staged_version = %q, want staged-v", out.PendingRestartStatus.StagedVersion)
 	}
 }
+
+func TestRuntimeOverviewUsesCachedPendingRestartProjection(t *testing.T) {
+	fresh, cached := 0, 0
+	status := &PendingRestartStatus{Managed: true, Staged: true, StagedVersion: "staged-v"}
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		PendingRestart: func() *PendingRestartStatus {
+			fresh++
+			return status
+		},
+		PendingRestartOverview: func() *PendingRestartStatus {
+			cached++
+			return status
+		},
+	})
+	for range 20 {
+		rr := httptest.NewRecorder()
+		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"staged_version":"staged-v"`) {
+			t.Fatalf("runtime overview: %d %s", rr.Code, rr.Body.String())
+		}
+	}
+	if fresh != 0 || cached != 20 {
+		t.Fatalf("pending restart projections: fresh=%d cached=%d, want 0/20", fresh, cached)
+	}
+}

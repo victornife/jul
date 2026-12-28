@@ -240,7 +240,9 @@ func (s *Server) handleRuntimeOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	// Structured managed planned-restart status (P2-04). Present only when a
 	// managed staged restart is pending; supplements the flat subsystem list.
-	if s.deps.PendingRestart != nil {
+	if s.deps.PendingRestartOverview != nil {
+		out.PendingRestartStatus = s.deps.PendingRestartOverview()
+	} else if s.deps.PendingRestart != nil {
 		out.PendingRestartStatus = s.deps.PendingRestart()
 	}
 	// Last correlated reload result (P2-04).
