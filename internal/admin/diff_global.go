@@ -1054,6 +1054,14 @@ func diffQuotaPolicies(before, after *config.Config, d *ConfigDiff) {
 	d.cover("quota_policies")
 }
 
+func diffAgentTraffic(before, after *config.Config, d *ConfigDiff) {
+	d.cover("agent_traffic")
+	if !reflect.DeepEqual(before.AgentTraffic, after.AgentTraffic) {
+		d.mod(DiffEntry{Kind: "agent_traffic", Name: "global", Detail: "Change browser-agent traffic policies"}, "agent traffic policies")
+		d.warn("Review browser-agent signer trust and routing actions before publishing. Rolling back local keys can restore a previously removed signer.")
+	}
+}
+
 func diffGlobalWAF(before, after *config.Config, d *ConfigDiff) {
 	b, a := before.WAF, after.WAF
 	if b.Enabled != a.Enabled {

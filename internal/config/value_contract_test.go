@@ -109,6 +109,7 @@ func TestConfigValueContractCoversEveryNumericPublicLeaf(t *testing.T) {
 	// String enum/grammar fields cannot be inferred from their Go type. Keep the
 	// expected set explicit so a future edit cannot silently drop their metadata.
 	expectedStringConstraints := []string{
+		"AgentTrafficAction.Class", "AgentTrafficFeed.Format", "AgentTrafficPolicy.Mode",
 		"ACMEConfig.CA", "ACMEConfig.Challenge", "AccessLogConfig.Format",
 		"BackendTLSConfig.CAMode", "BackendTLSConfig.MinVersion",
 		"BackendTLSConfig.PeerIdentities",

@@ -6,7 +6,12 @@
 import { Suspense, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { fetchTrafficControls, type PacingSubpoolRuntime } from "@/api/client.ts";
+import {
+  fetchStats,
+  fetchTrafficControls,
+  type PacingSubpoolRuntime,
+  type TrafficControls,
+} from "@/api/client.ts";
 import { usePermission } from "@/auth/usePermission.ts";
 import { GlobalSettingsEditor } from "@/features/config/GlobalSettingsEditor.tsx";
 import {
@@ -78,6 +83,156 @@ function KV({ k, v }: { readonly k: string; readonly v: string | number | undefi
       <span className="w-32 shrink-0 text-jul-muted">{k}</span>
       <span className="font-mono text-jul-text">{v}</span>
     </div>
+  );
+}
+
+function AgentTraffic({
+  policies,
+}: {
+  readonly policies: NonNullable<TrafficControls["agent_traffic"]>;
+}) {
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ["stats"],
+    queryFn: fetchStats,
+    refetchInterval: 5_000,
+  });
+  const decisions = data?.agentTraffic ?? [];
+  const observed = decisions.filter((value) => value.action === "evaluated");
+  const actions = decisions.filter(
+    (value) => value.action !== "evaluated" && value.action !== "admitted",
+  );
+  const sources = data?.agentTrafficSources ?? [];
+  const freshness = data?.agentTrafficHealth ?? [];
+  const total = observed.reduce((sum, value) => sum + value.count, 0);
+  return (
+    <section
+      aria-labelledby="agent-traffic-heading"
+      className="space-y-3 rounded-lg border border-jul-border bg-jul-surface p-4"
+    >
+      <h2 id="agent-traffic-heading" className="font-medium">
+        Browser-agent traffic
+      </h2>
+      <ul className="space-y-1 text-sm">
+        {policies.map((policy) => (
+          <li key={policy.name}>
+            <strong>{policy.name}</strong> · {policy.mode} · {policy.routes} routes ·{" "}
+            {policy.signers} signers · {policy.feeds} network feeds
+            {policy.attachments && policy.attachments.length > 0 && (
+              <details className="mt-1">
+                <summary>Attached routes</summary>
+                <ul className="ml-4">
+                  {policy.attachments.map((route, index) => (
+                    <li
+                      key={
+                        route.route_id ??
+                        [route.listen, route.match_type, route.path, index].join(":")
+                      }
+                    >
+                      {route.listen} · {route.match_type} · {route.path}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </li>
+        ))}
+      </ul>
+      {isLoading ? (
+        <Loading label="Loading agent traffic activity…" />
+      ) : isError ? (
+        <p role="status" className="text-sm text-jul-muted">
+          Agent traffic activity is unavailable.
+        </p>
+      ) : (
+        <>
+          <p className="text-sm text-jul-muted">
+            {total.toLocaleString()} eligible requests reached the verifier since this process
+            started. Unsigned requests have unknown signer identity.
+          </p>
+          {observed.length > 0 && (
+            <table className="w-full text-left text-sm">
+              <caption className="sr-only">Observed browser-agent classifications</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Class</th>
+                  <th scope="col">Verification</th>
+                  <th scope="col">Network</th>
+                  <th scope="col" className="text-right">
+                    Requests
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {observed.map((value) => (
+                  <tr
+                    key={[value.class, value.verification, value.reason, value.network].join(":")}
+                  >
+                    <td>{value.class.replaceAll("_", " ")}</td>
+                    <td>
+                      {value.verification.replaceAll("_", " ")}
+                      {value.reason && (
+                        <span className="block text-xs text-jul-muted">
+                          {value.reason.replaceAll("_", " ")}
+                        </span>
+                      )}
+                    </td>
+                    <td>{value.network}</td>
+                    <td className="text-right tabular-nums">{value.count.toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {actions.length > 0 && (
+            <ul aria-label="Policy actions" className="space-y-1 text-sm">
+              {actions.map((value) => (
+                <li
+                  key={[
+                    value.class,
+                    value.verification,
+                    value.reason,
+                    value.action,
+                    value.network,
+                  ].join(":")}
+                >
+                  {value.class.replaceAll("_", " ")} · {value.action.replaceAll("_", " ")} ·{" "}
+                  {value.count.toLocaleString()}
+                </li>
+              ))}
+            </ul>
+          )}
+          {freshness.length > 0 && (
+            <ul aria-label="Source freshness" className="space-y-1 text-sm">
+              {freshness.map((value) => (
+                <li key={[value.policy, value.kind, value.ordinal].join(":")}>
+                  {value.policy} · {value.kind.replaceAll("_", " ")} {value.ordinal} ·{" "}
+                  {value.state.replaceAll("_", " ")}
+                  {value.lastSuccess && (
+                    <>
+                      {" "}
+                      · Last success{" "}
+                      <time dateTime={value.lastSuccess}>
+                        {new Date(value.lastSuccess).toLocaleString()}
+                      </time>
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {sources.length > 0 && (
+            <ul aria-label="Source refresh history" className="space-y-1 text-sm">
+              {sources.map((value) => (
+                <li key={value.source + ":" + value.state}>
+                  {value.source.replaceAll("_", " ")} · {value.state.replaceAll("_", " ")} ·{" "}
+                  {value.count.toLocaleString()} refreshes
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -204,6 +359,10 @@ export function TrafficControlsPanel() {
           Single-node traffic protection guide
         </a>
       </div>
+
+      {data.agent_traffic && data.agent_traffic.length > 0 && (
+        <AgentTraffic policies={data.agent_traffic} />
+      )}
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <SectionCard

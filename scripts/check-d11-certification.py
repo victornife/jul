@@ -9,6 +9,43 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+CONSOLE_ASSETS = Path("internal/admin/assets/dist/assets")
+CONSOLE_CHUNK = re.compile(r"([A-Za-z0-9_-]+)-[A-Za-z0-9_-]{8}(\.js(?:\.map)?)")
+
+
+def console_asset_moves(root: Path, rows: list[dict], errors: list[str]) -> dict[str, Path]:
+    """Resolve certified Console chunks after a build, without changing audit evidence."""
+    manifest = root / "scripts/d11-console-assets.json"
+    if not manifest.exists():
+        return {}
+    try:
+        moves = json.loads(manifest.read_text())
+    except (OSError, ValueError):
+        errors.append("D11-104: invalid Console asset rebuild manifest")
+        return {}
+    if not isinstance(moves, dict):
+        errors.append("D11-104: invalid Console asset rebuild manifest")
+        return {}
+    certified = {p for row in rows if row["id"] == "D11-104" for p in row.get("current_paths", [])}
+    replacements = {}
+    seen = set()
+    directory = root / CONSOLE_ASSETS
+    for old, new in moves.items():
+        if not isinstance(new, str):
+            errors.append(f"D11-104: invalid Console asset replacement {old}")
+            continue
+        old_stem, new_stem = CONSOLE_CHUNK.fullmatch(old), CONSOLE_CHUNK.fullmatch(new)
+        original = str(CONSOLE_ASSETS / old)
+        replacement = directory / new
+        if (not old_stem or not new_stem or old_stem.groups() != new_stem.groups()
+                or original not in certified or (root / original).exists() or new in seen
+                or not replacement.is_file() or replacement.is_symlink()
+                or not replacement.resolve().is_relative_to(root.resolve())):
+            errors.append(f"D11-104: invalid Console asset replacement {old}")
+            continue
+        replacements[original] = CONSOLE_ASSETS / new
+        seen.add(new)
+    return replacements
 
 
 def check(root: Path, complete: bool = False) -> list[str]:
@@ -34,6 +71,7 @@ def check(root: Path, complete: bool = False) -> list[str]:
         errors.append("Frozen original row IDs were replaced or reordered")
     expected = {r["id"]: r for r in frozen["frozen_rows"]}
     actual = current["rows"]
+    console_moves = console_asset_moves(root, actual, errors)
     if len(actual) != len(expected) or {r["id"] for r in actual} != set(expected):
         errors.append("Original row missing, duplicated or denominator replaced")
     new_ids = [r["id"] for r in current["new_rows"]]
@@ -57,7 +95,7 @@ def check(root: Path, complete: bool = False) -> list[str]:
         if not row.get("current_paths") and not row.get("path_reconciliation"):
             errors.append(f"{name}: current paths missing without reconciliation")
         for path in row.get("current_paths", []):
-            relative = Path(path)
+            relative = console_moves.get(path, Path(path)) if name == "D11-104" else Path(path)
             if relative.is_absolute() or ".." in relative.parts or not (root / relative).exists():
                 errors.append(f"{name}: missing or invalid current path {path}")
         if row.get("verdict") is None:

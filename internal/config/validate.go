@@ -79,6 +79,7 @@ func Validate(c *Config) error {
 	}
 
 	errs = append(errs, validateWebSocketUpstreamConsumers(c)...)
+	errs = append(errs, validateAgentTraffic(c, upstreamNames)...)
 
 	// Detect listen addresses used by both a TLS and a non-TLS server block,
 	// which cannot share one listener. Separately track ACME vs static TLS per

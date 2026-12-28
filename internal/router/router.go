@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"jul/internal/agenttraffic"
 	"jul/internal/config"
 	"jul/internal/middleware"
 	"jul/internal/respwriter"
@@ -71,6 +72,7 @@ type serverRoute struct {
 	writeTimeout         time.Duration
 	hasPlugins           bool
 	hasNamedDownloadPost bool
+	preserveAgentTarget  bool
 	// index is the server block's position in config.Config.Servers, so a
 	// selection can be reported back in the operator's own coordinates.
 	index int
@@ -188,6 +190,7 @@ func buildServerRoute(serverIndex int, srv config.ServerConfig, reg map[string]B
 
 	bodyLimit := srv.ClientMaxBodySize.Bytes()
 	for i, loc := range srv.Locations {
+		sr.preserveAgentTarget = sr.preserveAgentTarget || loc.AgentTraffic != ""
 		loc.MIME = config.ResolveMIME(srv.MIME, loc.MIME)
 		lr := &locationRoute{
 			matchType: loc.Match.Type, path: loc.Match.Path, index: i,
@@ -436,6 +439,9 @@ func (r *Router) forListener(addr string, requirePreselection bool) http.Handler
 			}
 			redirectToHTTPS(w, req, srv.redirectHTTPS)
 			return
+		}
+		if srv.preserveAgentTarget {
+			req = agenttraffic.PreserveTarget(req)
 		}
 		canonicalizeRequest(req)
 		var loc *locationRoute

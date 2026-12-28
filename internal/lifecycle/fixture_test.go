@@ -72,6 +72,18 @@ func fullConfig() *config.Config {
 				BodyTimeout:              durationPtr(60 * time.Second),
 			},
 		},
+		AgentTraffic: map[string]config.AgentTrafficPolicy{
+			"browser": {
+				Mode: "enforce", Probe: true, Decoy: true, ForwardClass: true,
+				Signers: []config.AgentTrafficSigner{
+					{Directory: "https://agent.example/keys", PublicKeys: []string{"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}},
+					{Directory: "https://agent-remote.example/keys", Refresh: true},
+				},
+				Networks: []config.AgentTrafficNetwork{{CIDR: "192.0.2.0/24", ASN: 64500}},
+				Feeds:    []config.AgentTrafficFeed{{URL: "https://networks.example/list", Format: "cidr_asn", ASNs: []uint32{64500}}},
+				Actions:  []config.AgentTrafficAction{{Class: "unknown", Rate: 10, Burst: 12, Alternate: "http://shadow"}},
+			},
+		},
 		AdmissionPolicies: map[string]config.AdmissionPolicyConfig{
 			"edge": {
 				MaxCallers: 64,
@@ -287,6 +299,7 @@ func fullConfig() *config.Config {
 
 				RateLimit:       &config.RateLimitConfig{Enabled: true, Rate: 10, Burst: 20, Key: "ip"},
 				QuotaPolicy:     "api",
+				AgentTraffic:    "browser",
 				QuotaOperation:  "export",
 				AdmissionPolicy: "edge",
 				Auth: &config.AuthConfig{

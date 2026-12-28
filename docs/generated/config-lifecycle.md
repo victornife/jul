@@ -17,11 +17,11 @@ are deterministic renderings of it. Conceptual reload behavior is described in
 
 | Measure | Count |
 | --- | --- |
-| Schema paths (containers included) | 580 |
-| Schema leaves (configurable values) | 485 |
-| Registry entries | 485 |
+| Schema paths (containers included) | 602 |
+| Schema leaves (configurable values) | 502 |
+| Registry entries | 502 |
 | Startup-consumed entries | 49 |
-| Class `hot_reload` | 423 |
+| Class `hot_reload` | 440 |
 | Class `restart_required` | 49 |
 | Class `new_listener_only` | 7 |
 | Class `ignored_deprecated` | 4 |
@@ -57,6 +57,7 @@ set, so preview and apply reach the same verdict.
 | `acme` | Automatic certificate management (ACME) for a TLS listener. |
 | `admin` | The admin/observability listener and its startup-owned resources. |
 | `admission` | Pre-authentication request-attempt budgets and class-isolated in-flight capacity. |
+| `agent_traffic` | Browser-agent verification, classification and policy |
 | `auth` | Per-location credential checks (CIDR, Basic, JWT, forward-auth). |
 | `backend_tls` | Outbound TLS trust for backend connections: roots, client certificate, verified name and peer identities. |
 | `cache` | The two-tier response cache backend. |
@@ -185,6 +186,22 @@ value is compared as a digest so no secret material leaves the process.
 | `admission_policies.*.classes.*.per_caller_attempts.burst` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
 | `admission_policies.*.classes.*.per_caller_attempts.rate` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
 | `admission_policies.*.max_callers` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| `agent_traffic.*.actions.*.alternate` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.actions.*.burst` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.actions.*.class` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.actions.*.rate` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.decoy` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.feeds.*.asns` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.feeds.*.format` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.feeds.*.url` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.forward_class` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.mode` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.networks.*.asn` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.networks.*.cidr` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.probe` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.signers.*.directory` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.signers.*.public_keys` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
+| `agent_traffic.*.signers.*.refresh` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `cache.decision_samples` | `hot_reload` | `cache` | — | the scalar policy/capacity snapshot is rebuilt and installed atomically on each successful reload, resizing the memory/disk stores in place without rebuilding the cache or resetting its counters/LRU state (#92) |
 | `cache.default_ttl` | `hot_reload` | `cache` | — | the scalar policy/capacity snapshot is rebuilt and installed atomically on each successful reload, resizing the memory/disk stores in place without rebuilding the cache or resetting its counters/LRU state (#92) |
 | `cache.disk_max_size` | `hot_reload` | `cache` | — | the scalar policy/capacity snapshot is rebuilt and installed atomically on each successful reload, resizing the memory/disk stores in place without rebuilding the cache or resetting its counters/LRU state (#92) |
@@ -315,6 +332,7 @@ value is compared as a digest so no secret material leaves the process.
 | `servers.*.idle_timeout` | `new_listener_only` | `listener_timeouts` | cond. | the value is read once when the socket binds; an address kept across the reload keeps the value it bound with |
 | `servers.*.listen` | `new_listener_only` | `listener` | cond. | moving to a different address binds a new socket; the old address is drained |
 | `servers.*.locations.*.admission_policy` | `hot_reload` | `admission` | — | the process-owned admission registry publishes policy and route bindings with each successful handler generation while preserving attempt buckets and active-slot state |
+| `servers.*.locations.*.agent_traffic` | `hot_reload` | `agent_traffic` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.allow_hidden` | `hot_reload` | `static_files` | — | the handler tree is rebuilt from the effective config on each successful reload |
 | `servers.*.locations.*.auth.allow` | `hot_reload` | `auth` | — | auth modifiers are rebuilt around each location action on every successful reload |
 | `servers.*.locations.*.auth.basic.file` | `hot_reload` | `auth` | — | auth modifiers are rebuilt around each location action on every successful reload |

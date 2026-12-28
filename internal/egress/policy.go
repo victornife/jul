@@ -39,11 +39,12 @@ import (
 // Subsystem names for scoped guards and bounded metric labels. Call sites use
 // these constants instead of free-form strings.
 const (
-	SubsystemAuth      = "auth"      // JWKS retrieval and forward-auth subrequests
-	SubsystemDiscovery = "discovery" // Consul and Kubernetes service discovery
-	SubsystemACME      = "acme"      // ACME directory/order/challenge calls
-	SubsystemOCSP      = "ocsp"      // OCSP responder retrieval
-	SubsystemPlugin    = "plugin"    // WASM plugin fetch capability
+	SubsystemAuth         = "auth"          // JWKS retrieval and forward-auth subrequests
+	SubsystemDiscovery    = "discovery"     // Consul and Kubernetes service discovery
+	SubsystemACME         = "acme"          // ACME directory/order/challenge calls
+	SubsystemOCSP         = "ocsp"          // OCSP responder retrieval
+	SubsystemAgentTraffic = "agent_traffic" // configured agent directories and network feeds
+	SubsystemPlugin       = "plugin"        // WASM plugin fetch capability
 )
 
 // DialFunc matches net.Dialer.DialContext. Subsystems accept a value of this
@@ -168,14 +169,16 @@ func (p *Policy) dial(ctx context.Context, subsystem string, baseDial DialFunc, 
 		p.observeAllow(subsystem, nhost, ip.String(), 0)
 		return baseDial(ctx, network, net.JoinHostPort(host, port))
 	}
-	// A hostname listed by name is trusted; normal resolution proceeds.
-	if p.allowHost(nhost) {
+	// Agent sources are periodically contacted by the gateway. Resolve even an
+	// approved name here so its DNS answers cannot silently reach internal
+	// addresses. Explicit CIDR approvals still support private directories.
+	named := p.allowHost(nhost)
+	agentSource := subsystem == SubsystemAgentTraffic
+	if named && !agentSource {
 		p.observeAllow(subsystem, nhost, "", 0)
 		return baseDial(ctx, network, net.JoinHostPort(host, port))
 	}
-	// Otherwise the hostname is permitted only when every resolved IP falls
-	// inside an allowed CIDR. Resolving here also means a rebinding record that
-	// mixes an allowed and a disallowed address is rejected rather than raced.
+	// Check the complete set of answers before substituting a dial target.
 	resolver := p.resolver
 	if resolver == nil {
 		resolver = net.DefaultResolver
@@ -190,7 +193,7 @@ func (p *Policy) dial(ctx context.Context, subsystem string, baseDial DialFunc, 
 	allowed := 0
 	var firstBad string
 	for _, ip := range ips {
-		if p.allowIP(ip.IP) {
+		if p.allowIP(ip.IP) || named && agentSource && publicAgentSourceIP(ip.IP) {
 			allowed++
 		} else if firstBad == "" {
 			firstBad = ip.IP.String()
@@ -217,6 +220,20 @@ func (p *Policy) dial(ctx context.Context, subsystem string, baseDial DialFunc, 
 		return nil, lastErr
 	}
 	return nil, p.block(subsystem, nhost, "", ReasonHostNotAllowed, len(ips))
+}
+
+// publicAgentSourceIP excludes non-public address space from hostname-only
+// approvals. The generic egress policy continues to handle explicit CIDRs.
+func publicAgentSourceIP(ip net.IP) bool {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		carrierNAT := v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127
+		benchmarking := v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)
+		return v4[0] != 0 && v4[0] < 240 && !carrierNAT && !benchmarking
+	}
+	return true
 }
 
 // block records a blocked decision and returns the typed error.

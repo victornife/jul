@@ -16,6 +16,8 @@ import (
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 	"golang.org/x/net/http/httpguts"
+
+	"jul/internal/agenttraffic"
 )
 
 // jul-abi/v2 wire constants. Every numeric value here is frozen by
@@ -511,6 +513,14 @@ func registerJulV2HostModule(ctx context.Context, r wazero.Runtime, p *plugin) e
 			return codeWrongPhase
 		}
 		return int32(v2write(inv, m, buf, limit, inv.state))
+	})
+
+	exp("get_agent_class", func(ctx context.Context, m api.Module, buf, limit uint32) int32 {
+		inv := invocationFrom(ctx)
+		if inv == nil {
+			return codeWrongPhase
+		}
+		return int32(v2write(inv, m, buf, limit, []byte(agenttraffic.Class(inv.r.Context()))))
 	})
 
 	// ---- response phase ---------------------------------------------------

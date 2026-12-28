@@ -487,8 +487,10 @@ func testPacingSubpoolSustainedReclaim(t *testing.T, parent downloadbudget.Polic
 					lending := reclaimMeasurements{competitors: competitors}
 					testBlockedPacingBorrower(t, protocol, upload, true, false, parent, origins, payload, digest, &baseline)
 					testBlockedPacingBorrower(t, protocol, upload, true, true, parent, origins, payload, digest, &lending)
+					// These 250 ms samples compare relative recovery. Each run also
+					// checks actual elapsed recovery against the two-second limit.
 					if lending.firstGrant > baseline.firstGrant+100*time.Millisecond ||
-						(baseline.rateRecovery != 0 && lending.rateRecovery > baseline.rateRecovery+500*time.Millisecond) {
+						(baseline.ownerRecoveryWindow != 0 && lending.ownerRecoveryWindow > baseline.ownerRecoveryWindow+2) {
 						t.Fatalf("lending materially lagged hard-cap baseline: lending=%+v baseline=%+v", lending, baseline)
 					}
 				})
@@ -498,7 +500,7 @@ func testPacingSubpoolSustainedReclaim(t *testing.T, parent downloadbudget.Polic
 					testBlockedPacingBorrower(t, protocol, upload, true, false, parent, origins, payload, digest, &baseline)
 					testBlockedPacingBorrower(t, protocol, upload, true, true, parent, origins, payload, digest, &lending)
 					if lending.firstGrant > baseline.firstGrant+100*time.Millisecond ||
-						(baseline.rateRecovery != 0 && lending.rateRecovery > baseline.rateRecovery+500*time.Millisecond) {
+						(baseline.ownerRecoveryWindow != 0 && lending.ownerRecoveryWindow > baseline.ownerRecoveryWindow+2) {
 						t.Fatalf("serving path lagged the blocked hard-cap baseline: lending=%+v baseline=%+v", lending, baseline)
 					}
 					t.Logf("while Exports remained blocked: first grant hard cap=%s lending=%s; settled-rate recovery hard cap=%s lending=%s",
@@ -511,6 +513,7 @@ func testPacingSubpoolSustainedReclaim(t *testing.T, parent downloadbudget.Polic
 
 type reclaimMeasurements struct {
 	firstGrant, rateRecovery          time.Duration
+	ownerRecoveryWindow               int
 	globalPause, confirmed            time.Duration
 	exportsBound, exportsConfirmation time.Duration
 	keepBlocked                       bool
@@ -1236,6 +1239,7 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 					if matchingWindows >= 2 && measurement.rateRecovery == 0 &&
 						(competitors == 1 || delta+previousRateError >= -tolerance) {
 						measurement.rateRecovery = now.Sub(started)
+						measurement.ownerRecoveryWindow = len(ownerWindows)
 					}
 				} else {
 					matchingWindows = 0
