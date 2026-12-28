@@ -74,7 +74,7 @@ func (e *ErrorPages) Render(w http.ResponseWriter, r *http.Request, code int) {
 			if body, err := readErrorPage(target); err == nil {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(code)
-				_, _ = respwriter.WriteBody(w, r, body)
+				_, _ = respwriter.WriteBufferedBody(w, r, body)
 				return
 			}
 		}

@@ -24,8 +24,7 @@ import (
 	"jul/internal/router"
 )
 
-// This characterizes a parity gap in the unwired prototype, not desired behavior.
-func TestDownloadPacingPluginGeneratedOverlongMismatch(t *testing.T) {
+func TestDownloadPacingPluginGeneratedOverlongParity(t *testing.T) {
 	page := filepath.Join(t.TempDir(), "error.html")
 	if err := os.WriteFile(page, bytes.Repeat([]byte("x"), 160<<10), 0o600); err != nil {
 		t.Fatal(err)
@@ -85,14 +84,14 @@ func TestDownloadPacingPluginGeneratedOverlongMismatch(t *testing.T) {
 				}
 				received[i] = len(body)
 			}
-			if received[0] != int(downloadbudget.MaxChunk)+1000 || received[1] >= received[0] {
-				t.Fatalf("expected known parity gap: unpaced %d bytes, paced %d bytes", received[0], received[1])
+			if received[0] != int(downloadbudget.MaxChunk)+1000 || received[1] != received[0] {
+				t.Fatalf("malformed Content-Length delivery differed: unpaced %d bytes, paced %d bytes", received[0], received[1])
 			}
 		})
 	}
 }
 
-func TestDownloadPacingRejectsPluginRouteBeforeGeneratedResponse(t *testing.T) {
+func TestDownloadPacingAllowsPluginRouteGeneratedResponse(t *testing.T) {
 	page := filepath.Join(t.TempDir(), "error.html")
 	if err := os.WriteFile(page, bytes.Repeat([]byte("x"), 160<<10), 0o600); err != nil {
 		t.Fatal(err)
@@ -101,7 +100,7 @@ func TestDownloadPacingRejectsPluginRouteBeforeGeneratedResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	length := fmt.Sprint(downloadbudget.MaxChunk + 1000)
+	length := fmt.Sprint(160 << 10)
 	for _, abi := range bothABIs {
 		for _, scope := range []string{"server", "location"} {
 			t.Run(abi+"/"+scope, func(t *testing.T) {
@@ -135,7 +134,7 @@ func TestDownloadPacingRejectsPluginRouteBeforeGeneratedResponse(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk}, 1, 1)
+				budget, err := downloadbudget.New(downloadbudget.Policy{Rate: 1, Burst: 4 * downloadbudget.MaxChunk}, 1, 1)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -148,8 +147,8 @@ func TestDownloadPacingRejectsPluginRouteBeforeGeneratedResponse(t *testing.T) {
 						return ok
 					},
 					RouteSupported: func(req *http.Request) bool {
-						hasPlugins, ok := router.PreselectedRouteHasPlugins(req)
-						return ok && !hasPlugins
+						_, _, ok := router.PreselectedLocation(req)
+						return ok
 					},
 					OnSelection: func(s middleware.DownloadPacingSelection) { selections <- s },
 				})
@@ -168,19 +167,20 @@ func TestDownloadPacingRejectsPluginRouteBeforeGeneratedResponse(t *testing.T) {
 				}
 				body, readErr := io.ReadAll(response.Body)
 				_ = response.Body.Close()
-				if readErr != nil || response.ProtoMajor != 2 || response.StatusCode != http.StatusServiceUnavailable || len(body) != 0 {
+				wantLength := 160 << 10
+				if readErr != nil || response.ProtoMajor != 2 || response.StatusCode != http.StatusNotFound || len(body) != wantLength {
 					t.Fatalf("response: %s %d %q, error %v", response.Proto, response.StatusCode, body, readErr)
 				}
 				select {
 				case got := <-selections:
-					if got != middleware.DownloadPacingRejectedUnsupportedRoute {
+					if got != middleware.DownloadPacingSelected {
 						t.Fatalf("selection = %v", got)
 					}
 				case <-time.After(time.Second):
 					t.Fatal("selection was not reported")
 				}
-				if calls.Load() != 0 || budget.Snapshot().AvailableBytes != downloadbudget.MaxChunk {
-					t.Fatal("incompatible route ran or spent budget")
+				if calls.Load() != 1 || budget.Snapshot().AvailableBytes >= 4*downloadbudget.MaxChunk {
+					t.Fatal("plugin route did not run with paced bytes")
 				}
 				request, err := http.NewRequest(http.MethodHead, server.URL, nil)
 				if err != nil {
@@ -205,7 +205,7 @@ func TestDownloadPacingRejectsPluginRouteBeforeGeneratedResponse(t *testing.T) {
 				case <-time.After(time.Second):
 					t.Fatal("HEAD selection was not reported")
 				}
-				if calls.Load() != 1 || budget.Snapshot().AvailableBytes != downloadbudget.MaxChunk {
+				if calls.Load() != 2 || budget.Snapshot().AvailableBytes >= 4*downloadbudget.MaxChunk {
 					t.Fatal("HEAD did not reach the handler or spent budget")
 				}
 			})

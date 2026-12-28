@@ -206,13 +206,10 @@ const (
 // HTTP/1 POST body handling leaves a bounded deadline installed for server-owned
 // post-handler finalization, including buffered bytes and trailers.
 // HTTP/1 whole-write Content-Length checks assume Go's net/http server and
-// a transparent writer chain below pacing. HTTP/2 writes stay atomic to
-// preserve per-call Content-Length behavior. The configured burst must cover
-// each eligible handler's largest write, which must not exceed MaxChunk.
-// The request carries that limit for cooperating body producers; the caller
-// must still exclude routes and transforms that can issue larger writes.
-// Splitting a cooperating producer's write can also change truncation behavior
-// if a request-phase plugin has set an incorrect Content-Length.
+// a transparent writer chain below pacing. HTTP/2 writes larger than MaxChunk
+// retain one atomic underlying write backed by multiple bounded grants, so
+// net/http keeps control of Content-Length and error behavior. The configured
+// burst must cover MaxChunk.
 // Bypassed requests retain all existing downstream behavior, including any
 // compression/Expect interaction.
 // Hijack requires a deadline-aware writer whose successful hijack clears the
@@ -742,6 +739,27 @@ type downloadPacingWriter struct {
 	h1BodyStop         *pacingHTTP1BodyStop
 }
 
+type compoundPacingGrant struct {
+	grants []downloadbudget.PacingGrant
+	size   int64
+}
+
+func (g *compoundPacingGrant) Size() int64 { return g.size }
+
+func (g *compoundPacingGrant) Settle(written int64) error {
+	var errs []error
+	remaining := written
+	for _, grant := range g.grants {
+		charge := min(remaining, grant.Size())
+		remaining -= charge
+		errs = append(errs, grant.Settle(charge))
+	}
+	if remaining != 0 {
+		errs = append(errs, http.ErrContentLength)
+	}
+	return errors.Join(errs...)
+}
+
 func (w *downloadPacingWriter) acquire(ctx context.Context, want int64) (downloadbudget.PacingGrant, error) {
 	if err := w.ensureTransferSlot(); err != nil {
 		return nil, err
@@ -750,6 +768,35 @@ func (w *downloadPacingWriter) acquire(ctx context.Context, want int64) (downloa
 		return w.slot.Acquire(ctx, want)
 	}
 	return w.budget.PacingAcquire(ctx, want)
+}
+
+func (w *downloadPacingWriter) acquireH2AtomicGrant(want int64) (downloadbudget.PacingGrant, error) {
+	compound := &compoundPacingGrant{}
+	for compound.size < want {
+		chunk := min(downloadbudget.MaxChunk, want-compound.size)
+		waitTimeout, waitCause := w.opts.WaitTimeout, error(ErrDownloadPacingWaitTimeout)
+		if w.sendTimeout > 0 && w.sendTimeout < waitTimeout {
+			waitTimeout, waitCause = w.sendTimeout, context.DeadlineExceeded
+		}
+		waitCtx, cancel := context.WithTimeoutCause(w.deadlines.ctx, waitTimeout, waitCause)
+		grant, err := w.acquireAtLeast(waitCtx, chunk, chunk)
+		waitCause = context.Cause(waitCtx)
+		waitErr := waitCtx.Err()
+		cancel()
+		if err == nil && waitErr != nil {
+			err = errors.Join(waitErr, grant.Settle(0))
+		}
+		if err != nil {
+			settleErr := compound.Settle(0)
+			if waitCause != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+				err = errors.Join(err, waitCause)
+			}
+			return nil, errors.Join(err, settleErr)
+		}
+		compound.grants = append(compound.grants, grant)
+		compound.size += grant.Size()
+	}
+	return compound, nil
 }
 
 func (w *downloadPacingWriter) ensureTransferSlot() error {
@@ -1391,8 +1438,12 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 		return w.writeUnbudgeted(p)
 	}
 	if w.h2 && int64(len(p)) > downloadbudget.MaxChunk {
-		w.err = fmt.Errorf("download pacing: HTTP/2 write exceeds atomic grant bound: %w", downloadbudget.ErrInvalid)
-		return 0, w.err
+		grant, err := w.acquireH2AtomicGrant(int64(len(p)))
+		if err != nil {
+			w.err = err
+			return 0, err
+		}
+		return w.writeGrant(p, grant)
 	}
 	total := 0
 	for total < len(p) {

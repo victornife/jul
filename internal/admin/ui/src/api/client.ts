@@ -446,26 +446,38 @@ export const StatsSnapshotSchema = z.object({
   methods: z.record(z.string(), z.number()).optional(),
   rateLimited: z.record(z.string(), z.number()).optional(),
   quotaDecisions: z.record(z.string(), z.record(z.string(), z.number())).optional(),
-  agentTraffic: z.array(z.object({
-    network: z.string(),
-    class: z.string(),
-    verification: z.string(),
-    reason: z.string().optional(),
-    action: z.string(),
-    count: z.number().nonnegative(),
-  })).optional(),
-  agentTrafficHealth: z.array(z.object({
-    policy: z.string(),
-    kind: z.string(),
-    ordinal: z.number(),
-    state: z.string(),
-    lastSuccess: z.string().optional(),
-  })).optional(),
-  agentTrafficSources: z.array(z.object({
-    source: z.string(),
-    state: z.string(),
-    count: z.number().nonnegative(),
-  })).optional(),
+  agentTraffic: z
+    .array(
+      z.object({
+        network: z.string(),
+        class: z.string(),
+        verification: z.string(),
+        reason: z.string().optional(),
+        action: z.string(),
+        count: z.number().nonnegative(),
+      }),
+    )
+    .optional(),
+  agentTrafficHealth: z
+    .array(
+      z.object({
+        policy: z.string(),
+        kind: z.string(),
+        ordinal: z.number(),
+        state: z.string(),
+        lastSuccess: z.string().optional(),
+      }),
+    )
+    .optional(),
+  agentTrafficSources: z
+    .array(
+      z.object({
+        source: z.string(),
+        state: z.string(),
+        count: z.number().nonnegative(),
+      }),
+    )
+    .optional(),
   quotaCapacity: z
     .record(
       z.string(),
@@ -1629,19 +1641,27 @@ export const TrafficControlsSchema = z.object({
     .optional(),
   quota_policies: z.array(QuotaPolicyProjectionSchema).optional(),
   admission_policies: z.array(AdmissionPolicyProjectionSchema).optional(),
-  agent_traffic: z.array(z.object({
-    name: z.string(),
-    mode: z.string(),
-    routes: z.number(),
-    signers: z.number(),
-    feeds: z.number(),
-    attachments: z.array(z.object({
-      listen: z.string(),
-      route_id: z.string().optional(),
-      match_type: z.string(),
-      path: z.string(),
-    })).optional(),
-  })).optional(),
+  agent_traffic: z
+    .array(
+      z.object({
+        name: z.string(),
+        mode: z.string(),
+        routes: z.number(),
+        signers: z.number(),
+        feeds: z.number(),
+        attachments: z
+          .array(
+            z.object({
+              listen: z.string(),
+              route_id: z.string().optional(),
+              match_type: z.string(),
+              path: z.string(),
+            }),
+          )
+          .optional(),
+      }),
+    )
+    .optional(),
   cache: CacheProjectionSchema.optional(),
   servers: z.array(ServerLimitsProjectionSchema).default([]),
   tracing: TracingProjectionSchema.optional(),
@@ -2873,6 +2893,53 @@ export const ConfigDiffSchema = z.object({
     .optional(),
 });
 export type ConfigDiff = z.infer<typeof ConfigDiffSchema>;
+
+export const AdoptExternalPreviewSchema = z.object({
+  ok: z.boolean(),
+  origin: z.string(),
+  inconsistent_reason: z.string().optional(),
+  observed_digest: z.string(),
+  base_version: z.string().optional(),
+  candidate_version: z.string().optional(),
+  restart_required: z.boolean(),
+  validation_errors: z.array(z.string()).optional(),
+  lint: z
+    .array(
+      z.object({
+        code: z.string().optional(),
+        path: z.string().optional(),
+        summary: z.string(),
+        severity: z.string().optional(),
+        detail: z.string().optional(),
+      }),
+    )
+    .optional(),
+  diff: ConfigDiffSchema.optional(),
+  diff_unavailable_reason: z.string().optional(),
+});
+export type AdoptExternalPreview = z.infer<typeof AdoptExternalPreviewSchema>;
+
+export function previewAdoptExternal(): Promise<AdoptExternalPreview> {
+  return api<unknown>("/config/adopt-external/preview").then((data) =>
+    AdoptExternalPreviewSchema.parse(data),
+  );
+}
+
+export function adoptExternal(
+  preview: AdoptExternalPreview,
+  mode: ApplyMode,
+): Promise<ApplyResult> {
+  return api<unknown>("/config/adopt-external", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      observed_digest: preview.observed_digest,
+      base_version: preview.base_version,
+      mode,
+      confirm: true,
+    }),
+  }).then((data) => ApplyResultSchema.parse(data));
+}
 
 export async function diffConfig(
   candidate: string,
@@ -5089,7 +5156,9 @@ export function inspectCache(
 export type DiagnoseQuestion = NonNullable<Diagnosis["scope"]["question"]>;
 
 export function allowsDiagnosisHandoff(question?: DiagnoseQuestion): boolean {
-  return question === undefined || question === "route" || question === "cache" || question === "traffic";
+  return (
+    question === undefined || question === "route" || question === "cache" || question === "traffic"
+  );
 }
 
 export interface DiagnoseInput {

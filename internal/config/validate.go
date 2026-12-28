@@ -148,9 +148,6 @@ func Validate(c *Config) error {
 				if !static && !LocationUsesHTTPProxy(loc) {
 					errs = append(errs, fmt.Errorf("%s.download_pacing_post: requires a static or non-gRPC proxy route", locWhere))
 				}
-				if len(srv.Plugins) > 0 || len(loc.Plugins) > 0 || loc.Plugin != "" {
-					errs = append(errs, fmt.Errorf("%s.download_pacing_post: plugins are not supported", locWhere))
-				}
 			}
 			errs = append(errs, validateUploadPacingMethods(srv, loc, locWhere)...)
 			errs = append(errs, validatePacingSubpoolBindings(c, srv, loc, locWhere)...)
@@ -386,9 +383,6 @@ func validatePacingSubpoolBindings(c *Config, srv ServerConfig, loc LocationConf
 			loc.FastCGIPass == "" && loc.UWSGIPass == "" && loc.GRPCTranscode == nil && loc.Plugin == ""
 		if !static && !LocationUsesHTTPProxy(loc) {
 			errs = append(errs, fmt.Errorf("%s.download_pacing_subpool: requires a static or non-gRPC proxy route", where))
-		}
-		if len(srv.Plugins) > 0 || len(loc.Plugins) > 0 || loc.Plugin != "" {
-			errs = append(errs, fmt.Errorf("%s.download_pacing_subpool: plugins are not supported", where))
 		}
 	}
 	if loc.UploadPacingSubpool != "" {
