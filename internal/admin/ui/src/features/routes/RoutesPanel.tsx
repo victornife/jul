@@ -61,7 +61,6 @@ function LocationRow({
 }) {
   return (
     <tr
-      role="button"
       tabIndex={0}
       aria-label={`Open ${loc.type} ${loc.match}`}
       onClick={onOpen}

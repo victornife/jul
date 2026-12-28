@@ -2040,6 +2040,13 @@ describe("diagnose panel", () => {
     renderDiagnosePanel();
     selectDiagnostic("Is the reviewed WAF policy change or recovery verified?");
     const review = screen.getByLabelText("Signed WAF review JSON");
+    expect(review.closest("label")).toHaveClass("sm:col-span-2");
+    expect(screen.getByText(/Use the signed review from jul waf evaluate/)).toHaveClass(
+      "sm:col-span-2",
+    );
+    expect(screen.getByLabelText("Verify exact recovery").closest("label")).toHaveClass(
+      "sm:col-span-2",
+    );
     const submit = screen.getByRole("button", { name: "Diagnose" });
     fireEvent.change(review, { target: { value: "not JSON" } });
     fireEvent.click(submit);

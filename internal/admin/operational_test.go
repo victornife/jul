@@ -79,6 +79,28 @@ func TestConsoleHealthDegradesOnHighLatency(t *testing.T) {
 	}
 }
 
+func TestConsoleHealthExcludesSSEConnectionLifetime(t *testing.T) {
+	s := newTestServer(t, config.AdminConfig{}, Deps{})
+	handler := s.observeConsole(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/events", nil))
+	handler.ServeHTTP(
+		httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodGet, "/api/observability/logs/stream", nil),
+	)
+	requests, errors, p50, p95, p99 := s.health.snapshot()
+	if requests != 0 || errors != 0 || p50 != 0 || p95 != 0 || p99 != 0 {
+		t.Fatalf("stream requests entered latency samples: %d %d %.1f %.1f %.1f", requests, errors, p50, p95, p99)
+	}
+
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	requests, _, _, _, _ = s.health.snapshot()
+	if requests != 1 {
+		t.Fatalf("ordinary request count = %d, want 1", requests)
+	}
+}
+
 // ── /api/admin/client-errors (Milestone 5.7) ─────────────────────────────────
 
 func TestClientErrorReportRedactsAndStores(t *testing.T) {

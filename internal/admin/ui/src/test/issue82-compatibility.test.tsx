@@ -707,13 +707,14 @@ describe("issue #82 optional traffic-control projections", () => {
       },
     };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onClose = vi.fn();
     render(
       <QueryClientProvider client={client}>
         <MemoryRouter>
           <TrafficControlEditor
             kind="download_pacing"
             current={current}
-            onClose={() => undefined}
+            onClose={onClose}
           />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -729,7 +730,10 @@ describe("issue #82 optional traffic-control projections", () => {
     fireEvent.change(selector, { target: { value: secondValue } });
     const dialog = screen.getByRole("dialog", { name: "Discard unsaved route edit?" });
     expect(within(dialog).getByText(/unsaved POST pacing edit/)).toBeVisible();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Discard unsaved route edit?" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Edit download pacing" })).toBeVisible();
+    expect(onClose).not.toHaveBeenCalled();
     expect(selector).toHaveValue(firstValue);
     expect(screen.getByLabelText("Pace this route's POST responses")).toBeChecked();
     expect(screen.getByRole("button", { name: "Review changes" })).toBeEnabled();

@@ -91,4 +91,60 @@ describe("certificate health identity", () => {
       );
     });
   });
+
+  it("refreshes certificate names when the risk summary changes", async () => {
+    const fetch = vi.fn().mockImplementation(() => {
+      const response =
+        fetch.mock.calls.length === 1
+          ? [
+              {
+                listen: ":443",
+                server_names: ["old.test"],
+                source: "acme",
+                not_after: "2026-01-01",
+                days_left: -1,
+              },
+            ]
+          : [
+              {
+                listen: ":443",
+                server_names: ["new.test"],
+                source: "acme",
+                not_after: "2026-01-01",
+                days_left: -1,
+              },
+              {
+                listen: ":8443",
+                server_names: ["second.test"],
+                source: "file",
+                not_after: "2026-01-01",
+                days_left: -1,
+              },
+            ];
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(response) });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <CertAlertBanner certRisk={{ count: 1, expired: 1, expiring_soon: 0, errors: 0 }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("old.test (:443)");
+    });
+
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <CertAlertBanner certRisk={{ count: 2, expired: 2, expiring_soon: 0, errors: 0 }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("new.test (:443), second.test (:8443)");
+    });
+  });
 });

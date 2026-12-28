@@ -521,7 +521,7 @@ describe("RoutesPanel", () => {
 
   it("opens a route row from the keyboard", async () => {
     render(<RoutesPanel />, { wrapper: Wrapper });
-    const row = await screen.findByRole("button", { name: "Open prefix /api" });
+    const row = await screen.findByRole("row", { name: "Open prefix /api" });
     expect(row).toHaveAttribute("tabindex", "0");
     fireEvent.keyDown(row, { key: "Enter" });
     expect(await screen.findByRole("dialog", { name: "prefix /api" })).toBeVisible();

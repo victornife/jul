@@ -792,6 +792,18 @@ type Server struct {
 	// diagnoseRouters holds the routing table compiled for the current serving
 	// generation, so diagnoses of one generation compile it once.
 	diagnoseRouters diagnoseRouterCache
+	// pendingRestartCache keeps expensive source parsing and secret resolution
+	// off the Overview polling path. File identity and serving generation
+	// changes trigger an async refresh; the result remains available to callers
+	// while the next snapshot is being prepared.
+	pendingRestartMu            sync.Mutex
+	pendingRestartValue         []string
+	pendingRestartCheckedAt     time.Time
+	pendingRestartRefreshing    bool
+	pendingRestartGeneration    uint64
+	pendingRestartFileExists    bool
+	pendingRestartFileSize      int64
+	pendingRestartFileModTimeNS int64
 
 	applyMu sync.Mutex
 	// postureMu serializes API and scrape-driven evaluations of the same

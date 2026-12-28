@@ -418,10 +418,16 @@ export function CertAlertBanner({ certRisk }: { readonly certRisk: CertRisk | un
     certRisk && (certRisk.expired > 0 || certRisk.expiring_soon > 0 || certRisk.errors > 0),
   );
   const { data: certificates } = useQuery({
-    queryKey: ["tls"],
+    queryKey: [
+      "tls",
+      certRisk?.count,
+      certRisk?.expired,
+      certRisk?.expiring_soon,
+      certRisk?.errors,
+    ],
     queryFn: fetchTLS,
     enabled: hasRisk && !dismissed,
-    staleTime: 30_000,
+    refetchInterval: hasRisk && !dismissed ? 5_000 : false,
   });
 
   if (dismissed || !certRisk) return null;

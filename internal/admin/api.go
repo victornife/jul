@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"jul/internal/config"
 	"jul/internal/middleware"
 	"jul/internal/rbac"
+	"jul/internal/server"
 	"jul/internal/waf"
 )
 
@@ -110,6 +112,50 @@ func (s *Server) withConfig(next func(*config.Config, http.ResponseWriter)) http
 	}
 }
 
+const pendingRestartProjectionTTL = 15 * time.Second
+
+func pendingRestartFileStamp(path string) (exists bool, size, modTime int64) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, 0, 0
+	}
+	return true, info.Size(), info.ModTime().UnixNano()
+}
+
+func (s *Server) runtimePendingRestart(live server.LiveSnapshot) []string {
+	exists, size, modTime := pendingRestartFileStamp(s.deps.ConfigPath)
+
+	s.pendingRestartMu.Lock()
+	value := append([]string(nil), s.pendingRestartValue...)
+	stale := s.pendingRestartCheckedAt.IsZero() ||
+		time.Since(s.pendingRestartCheckedAt) >= pendingRestartProjectionTTL ||
+		s.pendingRestartGeneration != live.Generation ||
+		s.pendingRestartFileExists != exists ||
+		s.pendingRestartFileSize != size ||
+		s.pendingRestartFileModTimeNS != modTime
+	refresh := stale && !s.pendingRestartRefreshing
+	if refresh {
+		s.pendingRestartRefreshing = true
+	}
+	s.pendingRestartMu.Unlock()
+
+	if refresh {
+		go func() {
+			subsystems := s.deps.PendingRestartCheck(live)
+			s.pendingRestartMu.Lock()
+			s.pendingRestartValue = append([]string(nil), subsystems...)
+			s.pendingRestartCheckedAt = time.Now()
+			s.pendingRestartGeneration = live.Generation
+			s.pendingRestartFileExists = exists
+			s.pendingRestartFileSize = size
+			s.pendingRestartFileModTimeNS = modTime
+			s.pendingRestartRefreshing = false
+			s.pendingRestartMu.Unlock()
+		}()
+	}
+	return value
+}
+
 func (s *Server) handleRuntimeOverview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
@@ -146,7 +192,7 @@ func (s *Server) handleRuntimeOverview(w http.ResponseWriter, r *http.Request) {
 		out.Inspection = inspection
 	}
 	if s.deps.PendingRestartCheck != nil {
-		if subsystems := s.deps.PendingRestartCheck(live); len(subsystems) > 0 {
+		if subsystems := s.runtimePendingRestart(live); len(subsystems) > 0 {
 			out.PendingRestart = subsystems
 		}
 	}
@@ -249,16 +295,16 @@ func (s *Server) handleTLS(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
-	if s.deps.LoadConfig == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"loaded": false})
+	cfg, effective := s.servingStatusConfigs(nil)
+	if cfg == nil && s.deps.LoadConfig != nil {
+		if fallback, err := s.deps.LoadConfig(); err == nil && fallback != nil {
+			cfg, effective = s.servingStatusConfigs(fallback)
+		}
+	}
+	if cfg == nil {
+		writeJSON(w, http.StatusOK, []CertProjection{})
 		return
 	}
-	cfg, err := s.deps.LoadConfig()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	cfg, effective := s.servingStatusConfigs(cfg)
 	var certs []CertStatus
 	if s.deps.Certs != nil {
 		certs = s.deps.Certs()
