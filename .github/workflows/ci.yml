@@ -8,6 +8,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    # Keep these branches in sync with scripts/ci-shared-go-tests.sh.
     # Run the same release gates on the two explicit Diagnose stack bases.
     branches: [main, feat/diagnose-http3, feat/diagnose-waf-verification]
 
@@ -24,6 +25,30 @@ env:
   FULL_TAGS: "brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf"
 
 jobs:
+  ci-plan:
+    name: CI plan
+    runs-on: ubuntu-slim
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 2
+      - name: Classify this revision
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CI_FORCE_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}
+        run: python3 scripts/ci-policy.py plan
+      - name: Editorial changes detected
+        if: steps.plan.outputs.scope == 'editorial'
+        run: echo "Editorial changes detected."
+      - name: Editorial fast path selected
+        if: steps.plan.outputs.mode == 'editorial'
+        run: echo "Editorial checks selected."
+
   license-check:
     name: license-check
     runs-on: ubuntu-latest
@@ -40,6 +65,8 @@ jobs:
 
   build:
     name: build (${{ matrix.profile }})
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -62,6 +89,8 @@ jobs:
 
   test:
     name: test (${{ matrix.profile }})
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -82,54 +111,32 @@ jobs:
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (attempt $i)"; sleep $((i * 15)); done; exit 1
       - name: go test
-        run: go test -tags "${{ matrix.tags }}" ./...
+        run: go test -count=1 -tags "${{ matrix.tags }}" ./...
 
   askjul:
     name: Ask Jul opt-in tests and packaged qualification (${{ matrix.os }})
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
       - name: go mod download
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (attempt $i)"; sleep $((i * 15)); done; exit 1
-      - name: Test Ask Jul integration
-        shell: bash
-        run: go test -buildvcs=true -tags askjul ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
-      - name: Test Ask Jul with the Full profile
-        shell: bash
-        run: go test -buildvcs=true -tags "${{ env.FULL_TAGS }} askjul" ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
-      - name: Test Jul MCP over stdio and HTTPS
-        shell: bash
-        run: go test -tags mcp ./internal/docscorpus ./internal/mcpserver ./cmd/jul
-      # Builds release-shaped Lean/Full archives with and without askjul,
-      # extracts them and qualifies the packaged binaries offline: identity,
-      # capability matrix, 2 MiB size budget, unchanged help, explicit ask:use,
-      # consent, invalidation, refused (loopback) provider destination, and
-      # first-proxy independence. No provider is contacted.
-      - name: Packaged Ask Jul qualification (offline)
-        shell: bash
-        run: python scripts/qualify-askjul-package.py --out "$RUNNER_TEMP/askjul-qualification" --evidence "askjul-qualification-${{ runner.os }}.json"
-      - name: Retain packaged qualification evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        with:
-          name: askjul-qualification-${{ runner.os }}
-          path: askjul-qualification-${{ runner.os }}.json
-          if-no-files-found: warn
+      - uses: ./.github/actions/qualify-askjul
 
   plugin-examples:
     name: plugin examples (build + run)
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -161,6 +168,8 @@ jobs:
 
   test-windows:
     name: test-windows (${{ matrix.profile }})
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -197,20 +206,20 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: native-windows-coverage-${{ matrix.profile }}
+          overwrite: true
           path: windows-${{ matrix.profile }}.cover
           if-no-files-found: error
 
+  # Use one native runner for Full, Lean and Ask Jul. Each check gates CI
+  # independently even when another suite fails.
   test-macos:
-    name: test-macos (${{ matrix.profile }})
+    name: test-macos (full)
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - profile: lean
-            tags: ""
-          - profile: full
-            tags: "brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf"
+    outputs:
+      lean: ${{ steps.lean.outcome }}
+      askjul: ${{ steps.askjul.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
@@ -219,47 +228,54 @@ jobs:
           cache: true
       # Retry transient module-proxy failures (seen: TLS handshake timeout on macOS).
       - name: go mod download
+        id: modules
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (attempt $i)"; sleep $((i * 15)); done; exit 1
-      # A macOS lane catches Darwin-specific socket and process lifecycle bugs:
-      # kqueue vs epoll differences, file-descriptor limits, and any path logic
-      # that diverges on macOS. Race is not run here; it is covered on the Linux
-      # `race` job. The release workflow already builds Darwin binaries; this job
-      # ensures they are test-validated before publication.
-      - name: go build
-        run: go build -tags "${{ matrix.tags }}" ./...
-      - name: go test
-        run: go test -tags "${{ matrix.tags }}" ./...
-
-      # Exercise an archive from a clean extraction on the native macOS runner.
-      # The release job cross-compiles Darwin binaries on Linux; source tests
-      # alone do not prove the packaged binary starts and serves on Darwin.
-      - name: packaged macOS first run
+      # Run the builds, tests and extracted release archives directly on Darwin.
+      - name: Qualify Full on macOS
         shell: bash
+        run: bash scripts/ci-macos-profile.sh full "$FULL_TAGS"
+      - name: Qualify Lean on macOS
+        id: lean
+        if: ${{ !cancelled() && steps.modules.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: bash scripts/ci-macos-profile.sh lean ""
+
+      - name: Qualify Ask Jul on macOS
+        id: askjul
+        if: ${{ !cancelled() && steps.modules.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.github/actions/qualify-askjul
+
+  test-macos-results:
+    name: ${{ matrix.check }}
+    needs: [ci-plan, test-macos]
+    if: ${{ !cancelled() && needs.ci-plan.outputs.mode == 'full' }}
+    runs-on: ubuntu-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: lean
+            check: test-macos (lean)
+          - suite: askjul
+            check: Ask Jul opt-in tests and packaged qualification (macos-latest)
+    steps:
+      - name: Require the native macOS qualification
+        env:
+          NATIVE_RESULT: ${{ needs.test-macos.outputs[matrix.suite] }}
+          SUITE: ${{ matrix.suite }}
         run: |
-          set -euo pipefail
-          arch="$(go env GOARCH)"
-          source_ref="$(git rev-parse --verify HEAD)"
-          name="jul_ci-smoke_darwin_${arch}_${{ matrix.profile }}"
-          mkdir -p "stage/$name" dist
-          CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath \
-            -ldflags "-s -w -X jul/internal/buildmeta.Version=ci-smoke" \
-            -tags "${{ matrix.tags }}" -o "stage/$name/jul" ./cmd/jul
-          cp README.md GOVERNANCE.md SECURITY.md LICENSE server.toml "stage/$name/"
-          mkdir -p "stage/$name/docs/assets"
-          cp docs/effective-versions.md docs/getting-started.md "stage/$name/docs/"
-          python scripts/package-readme.py "stage/$name/README.md" "$source_ref" "stage/$name/docs/getting-started.md"
-          cp docs/assets/logo.png docs/assets/jul-demo-preview.png docs/assets/jul-demo.webm "stage/$name/docs/assets/"
-          archive="dist/$name.tar.gz"
-          tar -C stage -czf "$archive" "$name"
-          python scripts/verify-release-packages.py --staged-archive "$archive" --source-ref "$source_ref"
-          shasum -a 256 "$archive" | awk '{print $1}' > "$archive.sha256"
-          unpack="$(mktemp -d)"
-          tar -xzf "$archive" -C "$unpack"
-          python3 scripts/macos-package-first-run.py "$unpack/$name" "$archive" "$archive.sha256"
+          if [ "$NATIVE_RESULT" != success ]; then
+            echo "::error::The native macOS job did not report success for $SUITE."
+            exit 1
+          fi
 
   docs-first-run-windows:
     name: docs first run (Windows PowerShell)
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -328,10 +344,16 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$name binary failed to start" }
           }
 
-  race:
-    name: test -race
+  race-shards:
+    name: test -race (${{ matrix.shard }}/3)
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
@@ -342,35 +364,49 @@ jobs:
       # Limit test parallelism (-p 2) because the race detector multiplies memory
       # usage and internal/plugins stress tests can exhaust a standard runner.
       - name: go test -race
-        run: go test -race -p 2 -timeout 20m -tags "${{ env.FULL_TAGS }}" ./...
+        env:
+          CI_SHARD: ${{ matrix.shard }}
+        run: |
+          packages="$(go list -tags "$FULL_TAGS" -json=ImportPath,Dir,TestGoFiles,XTestGoFiles ./...)"
+          selected="$(python3 scripts/ci-go-shard.py race "$CI_SHARD" 3 <<< "$packages")"
+          mapfile -t shard_packages <<< "$selected"
+          go test -race -count=1 -p 2 -timeout 20m -tags "$FULL_TAGS" "${shard_packages[@]}"
 
-  coverage:
-    needs: [test-windows, console-e2e-real-server]
-    name: coverage gate
+  coverage-full:
+    name: Go coverage (full profile)
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      # Statement-coverage floor for the full opt-in tag set. The current merged
-      # total sits comfortably above this; the gate guards against large
-      # regressions, not against every fractional dip. Raise it as coverage grows.
-      COVERAGE_FLOOR: "65"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
       - name: go test -coverprofile
         run: go test -tags "${{ env.FULL_TAGS }}" -coverprofile=cover.out ./...
-      - name: Native platform coverage for the complete changed diff
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - name: Upload full-profile coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          pattern: native-*-coverage-*
-          path: native-coverage
-          merge-multiple: true
-      - name: Load-generator regressions and complete changed Go coverage
+          name: go-coverage-full
+          overwrite: true
+          path: cover.out
+          if-no-files-found: error
+
+  coverage-extra:
+    name: Go and fixture coverage (additional profiles)
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Collect load-generator, Ask Jul, MCP, Diagnose and guest coverage
         shell: bash
         run: |
           set -euo pipefail
@@ -386,6 +422,12 @@ jobs:
             -coverprofile diagnose-integration.cover \
             -run '^Test(Diagnose|SynchronousValidationRecordsAttemptWithoutNamingCachedResponse$|ProxyUnixHTTP|WAFResponseInterventionDoesNotRecordOriginAsResponder$|ResponsePhaseRejectDoesNotRecordOriginResponder$)' \
             ./internal/admin ./internal/cache ./internal/handler ./internal/waf ./internal/plugins
+          # Attribute serving and reload integration tests to the pacing packages they call.
+          go test -tags "${{ env.FULL_TAGS }}" -count=1 \
+            -coverpkg=jul/internal/downloadbudget,jul/internal/middleware,jul/internal/router,jul/internal/server \
+            -coverprofile=pacing-integration.cover \
+            -run '^Test(DownloadSubpool|UploadSubpool|PacingPublication|PacingReload|PacingStartup|DisabledPacing|UploadPacingReload|UnboundFlatPacing|WithdrawnNamedDownload|OldHandlerDoesNotCharge|NamedPacingRoutes|DownloadPacing(Factory|HTTP3Post)|UploadPacing(Factory|RouteTimer|HTTP1Early|HTTP3Uses)|PacingSubpoolsHTTP123$)' \
+            ./internal/app ./internal/server
           # Instrument the native CLI and runtime owners through actual loopback requests.
           mkdir diagnose-lean-data diagnose-waf-data
           diagnose_pkgs=jul/cmd/jul,jul/internal/admin,jul/internal/adminapi,jul/internal/app,jul/internal/diagnose,jul/internal/middleware,jul/internal/observability,jul/internal/respwriter,jul/internal/server,jul/internal/upstream,jul/internal/waf
@@ -397,8 +439,6 @@ jobs:
           python3 scripts/test_check_added_go_coverage.py
           (cd examples/plugins && go test -count=1 -coverprofile=../../inspect-load.cover ./inspect-load/inspect ./inspect-nobody/nobody)
           sed -i 's|^juliaplugins/|examples/plugins/|' inspect-load.cover
-          git diff --unified=0 origin/main...HEAD -- '*.go' | python3 scripts/strip_moved_lines.py > stream-load.diff
-          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile askjul.cover --profile mcp.cover --profile diagnose-integration.cover --profile diagnose-live.cover --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover --profile native-coverage/selective-live.cover > stream-load-coverage.json
       - name: signed-URL policy coverage (separate guest module)
         shell: bash
         run: |
@@ -417,6 +457,85 @@ jobs:
           export COVERAGE_FILE="$RUNNER_TEMP/pacing.coverage"
           "$python" -m coverage run --source=examples/download-pacing -m unittest discover -s examples/download-pacing -p workload_test.py
           "$python" -m coverage xml --include='examples/download-pacing/backend.py,examples/download-pacing/workload.py,examples/download-pacing/post_export.py' -o pacing-fixture-coverage.xml
+      - name: Upload additional profiles
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: go-coverage-extra
+          overwrite: true
+          path: |
+            askjul.cover
+            mcp.cover
+            diagnose-integration.cover
+            pacing-integration.cover
+            diagnose-live.cover
+            diagnose-lean.json
+            diagnose-waf.json
+            stream-load.cover
+            http-load.cover
+            inspect-load.cover
+            signed-url-policy.cover
+            pacing-fixture-coverage.xml
+          if-no-files-found: error
+
+  coverage:
+    needs: [ci-plan, coverage-full, coverage-extra, test-windows, console-e2e-suites]
+    if: ${{ !cancelled() && needs.ci-plan.outputs.mode == 'full' }}
+    name: coverage verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Statement-coverage floor for the full opt-in tag set. The current merged
+      # total sits comfortably above this; the gate guards against large
+      # regressions, not against every fractional dip. Raise it as coverage grows.
+      COVERAGE_FLOOR: "65"
+    steps:
+      - name: Require all coverage producers to pass
+        env:
+          FULL_RESULT: ${{ needs.coverage-full.result }}
+          EXTRA_RESULT: ${{ needs.coverage-extra.result }}
+          WINDOWS_RESULT: ${{ needs.test-windows.result }}
+          CONSOLE_RESULT: ${{ needs.console-e2e-suites.result }}
+        run: |
+          test "$FULL_RESULT" = success && test "$EXTRA_RESULT" = success \
+            && test "$WINDOWS_RESULT" = success && test "$CONSOLE_RESULT" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Download full-profile coverage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: go-coverage-full
+          path: .
+      - name: Download additional profiles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: go-coverage-extra
+          path: .
+      - name: Native platform coverage for the complete changed diff
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-*-coverage-*
+          path: native-coverage
+          merge-multiple: true
+      - name: Validate profiles and enforce complete changed Go coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          for profile in cover.out askjul.cover mcp.cover diagnose-integration.cover pacing-integration.cover diagnose-live.cover \
+            stream-load.cover http-load.cover inspect-load.cover signed-url-policy.cover pacing-fixture-coverage.xml \
+            native-coverage/windows-lean.cover native-coverage/windows-full.cover native-coverage/selective-live.cover; do
+            if [[ ! -s "$profile" ]]; then
+              echo "::error::Missing or empty coverage profile: $profile"
+              exit 1
+            fi
+          done
+          git diff --unified=0 origin/main...HEAD -- '*.go' | python3 scripts/strip_moved_lines.py > stream-load.diff
+          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile askjul.cover --profile mcp.cover --profile diagnose-integration.cover --profile pacing-integration.cover --profile diagnose-live.cover --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover --profile native-coverage/selective-live.cover > stream-load-coverage.json
       - name: enforce coverage floor
         shell: bash
         run: |
@@ -494,11 +613,13 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: coverage-profile
+          overwrite: true
           path: |
             cover.out
             askjul.cover
             mcp.cover
             diagnose-integration.cover
+            pacing-integration.cover
             diagnose-live.cover
             diagnose-lean.json
             diagnose-waf.json
@@ -510,13 +631,15 @@ jobs:
       - name: upload to Codecov
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32  # v7.2.0
         with:
-          files: ./cover.out,./askjul.cover,./mcp.cover,./diagnose-integration.cover,./diagnose-live.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./native-coverage/selective-live.cover,./pacing-fixture-coverage.xml
+          files: ./cover.out,./askjul.cover,./mcp.cover,./diagnose-integration.cover,./pacing-integration.cover,./diagnose-live.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./native-coverage/selective-live.cover,./pacing-fixture-coverage.xml
           disable_search: true
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}
 
   benchmarks:
     name: benchmarks (smoke)
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -542,9 +665,15 @@ jobs:
           name: benchmark-results
           path: bench-results.txt
 
-  fuzz:
-    name: fuzz (smoke)
+  fuzz-shards:
+    name: fuzz (smoke, ${{ matrix.shard }}/2)
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
@@ -559,19 +688,27 @@ jobs:
           FUZZTIME: 20s
           # askjul is opt-in and outside FULL_TAGS; its question parser is fuzzed too.
           FUZZ_TAGS: ${{ env.FULL_TAGS }} askjul
-        run: scripts/fuzz.sh
+          CI_SHARD: ${{ matrix.shard }}
+        run: |
+          packages="$(go list -tags "$FUZZ_TAGS" -json=ImportPath,Dir,TestGoFiles,XTestGoFiles ./...)"
+          selected="$(python3 scripts/ci-go-shard.py fuzz "$CI_SHARD" 2 <<< "$packages")"
+          mapfile -t shard_packages <<< "$selected"
+          scripts/fuzz.sh "${shard_packages[@]}"
       # A crasher is minimised into testdata/fuzz/<Target>/; upload it so the
       # input is reproducible and can be committed as a permanent regression seed.
       - name: upload fuzz crashers
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: fuzz-crashers
+          name: fuzz-crashers-${{ matrix.shard }}
+          overwrite: true
           path: '**/testdata/fuzz/**'
           if-no-files-found: ignore
 
   soak:
     name: soak (smoke)
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -600,6 +737,8 @@ jobs:
 
   soak-repro-smoke:
     name: soak repro smoke (JUL-AUD-003)
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -638,6 +777,8 @@ jobs:
 
   lint:
     name: golangci-lint
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -651,18 +792,12 @@ jobs:
           version: v2.14.0
 
   console-frontend:
-    name: console frontend (${{ matrix.profile }})
+    name: console frontend (source)
     runs-on: ubuntu-latest
     env:
       CONSOLE_UI: internal/admin/ui
       CONSOLE_DIST: internal/admin/assets/dist
       SIZE_BUDGET_GZ_BYTES: 256000 # ~250 KB
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - profile: source
-          - profile: released
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
@@ -683,13 +818,6 @@ jobs:
           cache-dependency-path: ${{ env.CONSOLE_UI }}/pnpm-lock.yaml
       - name: install dependencies
         run: pnpm --dir ${{ env.CONSOLE_UI }} install --frozen-lockfile
-
-      - name: typecheck
-        run: pnpm --dir ${{ env.CONSOLE_UI }} run typecheck
-      - name: lint
-        run: pnpm --dir ${{ env.CONSOLE_UI }} run lint
-      - name: test
-        run: pnpm --dir ${{ env.CONSOLE_UI }} run test:coverage
 
       - name: build
         id: build
@@ -737,8 +865,7 @@ jobs:
       - name: go build with embedded assets
         run: go build -tags "console" ./cmd/jul
 
-      - name: drift guard (source profile only)
-        if: matrix.profile == 'source'
+      - name: drift guard
         run: |
           set -euo pipefail
           # Genuine staleness shows up as a changed content hash, which renames
@@ -762,9 +889,17 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: console-build-log-${{ matrix.profile }}
+          name: console-build-log-source
           path: build.log
           if-no-files-found: ignore
+      - name: Upload the checked Console assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: console-spa
+          path: internal/admin/assets/dist/
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
 
   docs-check:
     name: docs-check
@@ -776,6 +911,8 @@ jobs:
           python-version: "3.12"
       - name: install Python dependencies
         run: pip install tomli pyyaml
+      - name: validate CI routing and reporting
+        run: python3 scripts/test_ci_pipeline.py
       - name: validate docs
         run: python scripts/docs-check.py
       - name: check Ask Jul generated corpus
@@ -816,6 +953,8 @@ jobs:
 
   config-check:
     name: config-check
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -859,6 +998,8 @@ jobs:
 
   vulncheck:
     name: govulncheck
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -896,8 +1037,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: dependency vulnerability audit
         run: pnpm audit --audit-level moderate
-      - name: build SPA
-        run: pnpm run build
       - name: typecheck
         run: pnpm run typecheck
       - name: lint
@@ -941,6 +1080,7 @@ jobs:
 
   console-e2e:
     name: console e2e (browser smoke)
+    needs: console-frontend
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -958,8 +1098,13 @@ jobs:
           cache-dependency-path: internal/admin/ui/pnpm-lock.yaml
       - name: install dependencies
         run: pnpm --dir ${{ env.CONSOLE_UI }} install --frozen-lockfile
-      - name: build SPA
-        run: pnpm --dir ${{ env.CONSOLE_UI }} run build
+      - name: Remove checked-in assets before restoring the built SPA
+        run: rm -rf -- internal/admin/assets/dist
+      - name: Download the checked Console assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: console-spa
+          path: internal/admin/assets/dist
       - name: install Playwright browsers
         # Split deliberately. --with-deps does two unrelated things: download
         # the browser (no apt, no root) and apt-get its system libraries. Only
@@ -1010,10 +1155,17 @@ jobs:
           path: internal/admin/ui/playwright-report/
           if-no-files-found: ignore
 
-  console-e2e-real-server:
-    name: console e2e (real server)
+  console-e2e-suites:
+    name: Console real-server (${{ matrix.suite }})
+    needs: [ci-plan, console-frontend]
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Each runner owns its own Jul process, working tree, and history store.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [browser, native]
     env:
       CONSOLE_UI: internal/admin/ui
     steps:
@@ -1022,12 +1174,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      # Build the console-enabled binary that the real-server Playwright project
-      # starts as a webServer. Placed in the repo root so the playwright.config.ts
-      # webServer command path (../../../../jul) resolves correctly from ui/.
-      # Include the "grpc" tag so the gRPC passthrough e2e test can hot-reload.
-      - name: build jul (console + grpc tags)
-        run: go build -tags "console grpc" -o jul ./cmd/jul
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
         with:
           version: 11.8.0
@@ -1038,8 +1184,19 @@ jobs:
           cache-dependency-path: ${{ env.CONSOLE_UI }}/pnpm-lock.yaml
       - name: install dependencies
         run: pnpm --dir ${{ env.CONSOLE_UI }} install --frozen-lockfile
-      - name: build SPA
-        run: pnpm --dir ${{ env.CONSOLE_UI }} run build
+      - name: Remove checked-in assets before restoring the built SPA
+        run: rm -rf -- internal/admin/assets/dist
+      - name: Download the checked Console assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: console-spa
+          path: internal/admin/assets/dist
+      # Build the console-enabled binary that the real-server Playwright project
+      # starts as a webServer. Placed in the repo root so the playwright.config.ts
+      # webServer command path (../../../../jul) resolves correctly from ui/.
+      # Include the "grpc" tag so the gRPC passthrough e2e test can hot-reload.
+      - name: build jul (console + grpc tags)
+        run: go build -tags "console grpc" -o jul ./cmd/jul
       - name: install Playwright browsers
         # Split deliberately. --with-deps does two unrelated things: download
         # the browser (no apt, no root) and apt-get its system libraries. Only
@@ -1063,16 +1220,19 @@ jobs:
           # than a job that cannot start because apt is busy.
           timeout 5m pnpm --dir ${{ env.CONSOLE_UI }} exec playwright install-deps chromium \
             || echo "::warning::playwright install-deps failed (apt busy?); continuing with the image's own libraries"
-      # Run only the real-server project — the mocked smoke runs in console-e2e
-      # already. The real-server project verifies Go admin API response shapes
+      # The mocked smoke runs in console-e2e.
+      # The real-server project verifies Go admin API response shapes
       # match the Zod schemas in client.ts (schema-drift detection).
       - name: run real-server e2e
+        if: ${{ matrix.suite == 'browser' }}
         run: pnpm --dir ${{ env.CONSOLE_UI }} exec playwright test --project=real-server
       - name: Native Diagnose Console without WAF
+        if: ${{ matrix.suite == 'native' }}
         env:
           JUL_DIAGNOSE_NO_WAF: "1"
         run: pnpm --dir ${{ env.CONSOLE_UI }} exec playwright test --project=diagnose-real-server --grep 'Diagnose never shows a resolved secret'
       - name: Native reload diagnosis, selective proposal, publication and recovery
+        if: ${{ matrix.suite == 'native' }}
         shell: bash
         env:
           PLAYWRIGHT_HTML_OUTPUT_DIR: ${{ runner.temp }}/selective-browser-evidence
@@ -1109,22 +1269,68 @@ jobs:
           grep -q '^jul/internal/streamevidence/store[.]go:' selective-live.cover
           grep -q '^jul/internal/stream/evidence[.]go:' selective-live.cover
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        if: always()
+        if: ${{ always() && matrix.suite == 'native' }}
         with:
           name: selective-proposal-browser-evidence
+          overwrite: true
           path: ${{ runner.temp }}/selective-browser-evidence/
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: ${{ matrix.suite == 'native' }}
         with:
           name: native-linux-coverage-selective
+          overwrite: true
           path: selective-live.cover
           if-no-files-found: error
       - name: WebSocket upstream preview, apply and trusted HTTP/3 tunnel
+        if: ${{ matrix.suite == 'browser' }}
         run: pnpm --dir ${{ env.CONSOLE_UI }} exec playwright test --project=websocket-real-server
       - name: upload Playwright report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: playwright-report-real-server
+          name: playwright-report-real-server-${{ matrix.suite }}
+          overwrite: true
           path: internal/admin/ui/playwright-report/
           if-no-files-found: ignore
+
+  ci-result:
+    name: coverage gate
+    needs:
+      - ci-plan
+      - license-check
+      - build
+      - test
+      - askjul
+      - plugin-examples
+      - test-windows
+      - test-macos
+      - test-macos-results
+      - docs-first-run-windows
+      - race-shards
+      - coverage-full
+      - coverage-extra
+      - coverage
+      - benchmarks
+      - fuzz-shards
+      - soak
+      - soak-repro-smoke
+      - format
+      - lint
+      - console-frontend
+      - docs-check
+      - config-check
+      - full-tags-sync
+      - vulncheck
+      - console
+      - console-e2e
+      - console-e2e-suites
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Require every check in the selected plan
+        env:
+          CI_JOB_RESULTS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci-policy.py gate <<< "$CI_JOB_RESULTS"

@@ -5,6 +5,7 @@ package admin
 
 import (
 	"context"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/server"
 )
 
 func uploadPacingDiffHas(d ConfigDiff, code string) bool {
@@ -99,6 +101,40 @@ func TestUploadPacingPatchProjectionAndPreview(t *testing.T) {
 		!uploadPacingDiffHas(d, "download_pacing.upload_only") {
 		t.Fatalf("opt-in preview = %v", d.Warnings)
 	}
+	uploadPool := cloneConfigForTest(t, withDownload)
+	uploadPool.UploadPacing.Subpools = map[string]config.PacingSubpoolConfig{
+		"exports": {RateBytesPerSecond: 1000, BurstBytes: 65536},
+	}
+	bound := cloneConfigForTest(t, uploadPool)
+	bound.Servers[0].Locations[0].UploadPacingSubpool = "exports"
+	if !server.UploadOnlyChange(uploadPool, bound) {
+		t.Fatal("test candidate is not an upload-only change")
+	}
+	if d := managed(uploadPool, bound); uploadPacingDiffHas(d, "download_pacing.upload_only") ||
+		!uploadPacingDiffHas(d, "download_pacing.fence_scope") ||
+		!slices.ContainsFunc(d.Warnings, func(w string) bool { return strings.HasPrefix(w, "Flat download pacing eligibility change") }) {
+		t.Fatalf("named upload binding omitted the scoped download fence: %v %+v", d.Warnings, d.Explanations)
+	}
+	uploadPool.Servers[0].Locations[0].Match.Methods = []string{http.MethodPut}
+	bound.Servers[0].Locations[0].Match.Methods = []string{http.MethodPut}
+	if d := managed(uploadPool, bound); !uploadPacingDiffHas(d, "download_pacing.upload_only") ||
+		uploadPacingDiffHas(d, "download_pacing.fence_scope") {
+		t.Fatalf("PUT-only upload binding incorrectly changed flat download scope: %v %+v", d.Warnings, d.Explanations)
+	}
+	named := cloneConfigForTest(t, withDownload)
+	named.DownloadPacing.Subpools = map[string]config.PacingSubpoolConfig{
+		"media":   {RateBytesPerSecond: 1000, BurstBytes: 65536},
+		"exports": {RateBytesPerSecond: 1000, BurstBytes: 65536},
+	}
+	named.Servers[0].Locations[0].DownloadPacingSubpool = "media"
+	rebind := cloneConfigForTest(t, named)
+	rebind.DownloadPacing.LendUnusedCapacity = true
+	rebind.Servers[0].Locations[0].DownloadPacingSubpool = "exports"
+	if d := managed(named, rebind); slices.Contains(d.Warnings, uploadPacingChangeTransitionWarning) ||
+		!uploadPacingDiffHas(d, "upload_pacing.download_pool_binding_only") ||
+		!uploadPacingDiffHas(d, "download_pacing.fence_scope") {
+		t.Fatalf("download pool rebind preview = %v %+v", d.Warnings, d.Explanations)
+	}
 	// Mixed with another serving change, both directions fence.
 	mixed := cloneConfigForTest(t, timeout)
 	mixed.Servers[0].Locations[0].ProxyReadTimeout = config.Duration(time.Minute)
@@ -131,7 +167,7 @@ func TestUploadPacingPatchProjectionAndPreview(t *testing.T) {
 			t.Fatalf("accepted invalid patch %+v", invalid)
 		}
 	}
-	if *cand.UploadPacing != before {
+	if !reflect.DeepEqual(*cand.UploadPacing, before) {
 		t.Fatalf("rejected patch changed config: %+v", cand.UploadPacing)
 	}
 	if _, err := applyPatch(cand, patchRequest{Op: set.Op, UploadPacing: &uploadPacingPatch{MaxUploadDuration: ptr("")}}); err != nil ||

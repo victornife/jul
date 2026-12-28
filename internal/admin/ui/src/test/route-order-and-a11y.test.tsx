@@ -65,9 +65,51 @@ describe("RouteDetail route-order note", () => {
     render(<RouteDetail route={route} loc={loc} onClose={vi.fn()} onEdit={vi.fn()} />, {
       wrapper: Wrapper,
     });
+
     expect(screen.queryByText("Route order")).not.toBeInTheDocument();
   });
 
+  describe("serving pacing", () => {
+    it("shows serving policy separately from any saved binding", () => {
+      const loc = baseLoc({
+        action: "proxy",
+        download_pacing_subpool: "saved",
+        download_pacing_serving: { mode: "global", methods: ["GET"] },
+        upload_pacing_serving: { mode: "named", pool: "exports", methods: ["PUT"] },
+      });
+      const route = {
+        listen: ":8080",
+        server_names: [],
+        http3: false,
+        h2c: false,
+        locations: [loc],
+      };
+      const { rerender } = render(
+        <RouteDetail route={route} loc={loc} onClose={vi.fn()} onEdit={vi.fn()} />,
+        {
+          wrapper: Wrapper,
+        },
+      );
+      expect(screen.getByText("Global (GET)")).toBeInTheDocument();
+      expect(screen.getByText("Named pool: exports (PUT)")).toBeInTheDocument();
+      rerender(
+        <RouteDetail
+          route={route}
+          loc={{
+            ...loc,
+            download_pacing_serving: undefined,
+            upload_pacing_serving: { mode: "none" },
+          }}
+          onClose={vi.fn()}
+          onEdit={vi.fn()}
+        />,
+      );
+      expect(
+        screen.getByText("Serving policy unavailable for this configuration revision"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("No pacing")).toBeInTheDocument();
+    });
+  });
   it("names this location's position among locations sharing its match", () => {
     const a = baseLoc({ match_ordinal: 0, predicates: "POST" });
     const b = baseLoc({ match_ordinal: 1, predicates: "GET" });

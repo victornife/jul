@@ -136,7 +136,7 @@ func TestDownloadPacingRejectsPluginRoutesBeforeServing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = downloadPacingHandler(rtr, ":0", cfg, nil, nil, nil)
+			_, err = downloadPacingHandler(rtr, ":0", cfg, nil, nil, nil, nil, nil)
 			if tc.wantFailure {
 				if preflightErr == nil || !strings.Contains(preflightErr.Error(), "plugins are not supported") {
 					t.Fatalf("preflight got %v, want explicit unsupported plugin error", preflightErr)
@@ -176,14 +176,14 @@ func TestDownloadPacingRuntimeRefusalsAreAttributed(t *testing.T) {
 	// Simulate an incompatible compiled route reaching runtime despite preflight.
 	cfg.Servers[0].Locations[0].Plugins = nil
 	metrics := observability.NewMetrics()
-	pacing, err := downloadPacingHandler(rtr, "test", cfg, nil, nil, metrics)
+	pacing, err := downloadPacingHandler(rtr, "test", cfg, nil, nil, nil, metrics, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sink := &recordingSink{}
 	handler := func(budget *downloadbudget.Budget) http.Handler {
 		return middleware.RequestID()(middleware.AccessLog(sink)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := context.WithValue(r.Context(), downloadPacingBudgetKey{}, budget)
+			ctx := downloadbudget.WithSelection(r.Context(), downloadbudget.Selection{Budget: budget})
 			pacing.ServeHTTP(w, r.WithContext(ctx))
 		})))
 	}
@@ -1801,6 +1801,12 @@ func testDownloadPacingPostCancellation(t *testing.T, protocol int, start func(h
 }
 
 func TestDownloadPacingFactoryHTTP1WebSocket(t *testing.T) {
+	t.Run("flat", func(t *testing.T) { testDownloadPacingFactoryHTTP1WebSocket(t, false) })
+	t.Run("unbound with named pools", func(t *testing.T) { testDownloadPacingFactoryHTTP1WebSocket(t, true) })
+}
+
+func testDownloadPacingFactoryHTTP1WebSocket(t *testing.T, named bool) {
+	t.Helper()
 	const refusal = "websocket refused"
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/refuse" {
@@ -1834,7 +1840,8 @@ func TestDownloadPacingFactoryHTTP1WebSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer manager.Close()
-	publication, err := manager.PreparePublication(context.Background(), &downloadbudget.Policy{Rate: 1, Burst: 65536})
+	policy := downloadbudget.Policy{Rate: 1, Burst: 65536}
+	publication, err := manager.PreparePublication(context.Background(), &policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1842,11 +1849,36 @@ func TestDownloadPacingFactoryHTTP1WebSocket(t *testing.T) {
 	publication.Release()
 	f.DownloadBudget = manager
 	cfg := config.ProxyTarget(backend.URL, ":0")
+	snapshot := manager.Current().Snapshot
+	if named {
+		f.DownloadSubpools = pacingTestSubpoolManager(t)
+		cfg.DownloadPacing = &config.DownloadPacingConfig{
+			Enabled: true, RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst,
+			Subpools: map[string]config.PacingSubpoolConfig{
+				"unused": {RateBytesPerSecond: policy.Rate, BurstBytes: policy.Burst},
+			},
+		}
+		if err := f.DownloadSubpools.Configure(policy, []downloadbudget.SubpoolPolicy{{Name: "unused", Policy: policy}}); err != nil {
+			t.Fatal(err)
+		}
+		snapshot = f.DownloadSubpools.Snapshot
+	}
 	handlers, _, err := f.Build(context.Background(), cfg, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	frontend := httptest.NewServer(handlers[":0"])
+	frontend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if named {
+			budget, lease, err := manager.SelectScopedWith(nil, r.URL.Path)
+			if err != nil {
+				t.Errorf("select handshake scope: %v", err)
+				return
+			}
+			defer lease.Done()
+			r = r.WithContext(downloadbudget.WithSelection(r.Context(), downloadbudget.Selection{Budget: budget, Lease: lease}))
+		}
+		handlers[":0"].ServeHTTP(w, r)
+	}))
 	defer frontend.Close()
 
 	request, err := http.NewRequest(http.MethodGet, frontend.URL+"/refuse", nil)
@@ -1864,9 +1896,9 @@ func TestDownloadPacingFactoryHTTP1WebSocket(t *testing.T) {
 	if err != nil || response.StatusCode != http.StatusBadRequest || string(body) != refusal {
 		t.Fatalf("refused handshake: status %d, body %q, error %v", response.StatusCode, body, err)
 	}
-	before := manager.Current().Snapshot().AvailableBytes
-	if before > 65536-int64(len(refusal))+1 {
-		t.Fatalf("refused handshake body was not charged: %d bytes available", before)
+	before := snapshot().ChargedBytes
+	if before != uint64(len(refusal)) {
+		t.Fatalf("refused handshake body charged %d bytes, want %d", before, len(refusal))
 	}
 
 	conn, err := net.DialTimeout("tcp", frontend.Listener.Addr().String(), 5*time.Second)
@@ -1886,6 +1918,20 @@ func TestDownloadPacingFactoryHTTP1WebSocket(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("upgrade response: %v, %v", resp, err)
 	}
+	if got := snapshot().Transfers; got != 0 {
+		t.Fatalf("established tunnel holds %d pacing transfer slots", got)
+	}
+	if named {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		affected := func(scope any) bool { return scope == "/" }
+		pub, err := manager.PrepareScopedPublication(ctx, nil, affected, affected)
+		if err != nil {
+			t.Fatalf("established HTTP/1 tunnel blocked scoped publication: %v", err)
+		}
+		pub.Commit()
+		pub.Release()
+	}
 	if _, err := conn.Write([]byte("hello")); err != nil {
 		t.Fatal(err)
 	}
@@ -1893,7 +1939,7 @@ func TestDownloadPacingFactoryHTTP1WebSocket(t *testing.T) {
 	if _, err := io.ReadFull(reader, data); err != nil || string(data) != "world" {
 		t.Fatalf("tunnel output %q: %v", data, err)
 	}
-	if after := manager.Current().Snapshot().AvailableBytes; after < before {
+	if after := snapshot().ChargedBytes; after != before {
 		t.Fatalf("tunnel frames were charged: before %d, after %d", before, after)
 	}
 }
@@ -2227,6 +2273,62 @@ func TestDownloadPacingFenceBoundsHTTP1RequestCleanup(t *testing.T) {
 		if record.Status != http.StatusServiceUnavailable || record.PacingReason != "download_transition" {
 			t.Fatalf("transition access record = %+v", record)
 		}
+	}
+}
+
+func TestRevokedDownloadSelectionBoundsHTTP1RequestCleanup(t *testing.T) {
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	manager, err := downloadbudget.NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	factory.DownloadBudget = manager
+	cfg := config.ProxyTarget("http://127.0.0.1:1", ":0")
+	handlers, _, err := factory.Build(t.Context(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, lease, err := manager.SelectScopedWith(nil, "affected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Done()
+	affected := func(scope any) bool { return scope == "affected" }
+	guard, err := manager.PrepareScopedPublication(t.Context(), nil, affected, affected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	frontend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := downloadbudget.WithSelection(r.Context(), downloadbudget.Selection{Lease: lease})
+		handlers[":0"].ServeHTTP(w, r.WithContext(ctx))
+	}))
+	frontend.Config.ConnContext = reqdeadline.ConnContext
+	frontend.Start()
+	defer frontend.Close()
+	conn, err := net.DialTimeout("tcp", frontend.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 8\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if _, err := io.Copy(io.Discard, res.Body); err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusServiceUnavailable || !res.Close || res.Header.Get("Retry-After") != "1" {
+		t.Fatalf("revoked lease response: status=%d close=%t retry=%q", res.StatusCode, res.Close, res.Header.Get("Retry-After"))
 	}
 }
 

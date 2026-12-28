@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,7 @@ import (
 
 	"jul/internal/adminapi"
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/inspection"
 	"jul/internal/observability"
 	"jul/internal/rbac"
@@ -1233,6 +1235,13 @@ func TestTrafficControlsSeparatesRuntimePacingAndChecksStatusPermission(t *testi
 		Enabled: true, RateBytesPerSecond: 262144, BurstBytes: 65536,
 		AvailableBytes: 1234, Waiters: 2, Outstanding: 3, ReservedBytes: 400,
 		ChargedBytes: 500, Waits: 6, QueueRejected: 7, PostAdmissionRefusals: 8,
+		Subpools: []downloadbudget.SubpoolSnapshot{{
+			Name: "media", Snapshot: downloadbudget.Snapshot{
+				Policy: downloadbudget.Policy{Rate: 200000, Burst: 65536}, ChargedBytes: 300, Waiters: 1,
+			},
+			ReservedRateBytesPerSecond: 100000, ReservedDemandReadyEvents: 2, LastReservedDemandReady: time.Unix(0, 0),
+			SettledBytesPerSecond: ptr(uint64(0)),
+		}},
 	}
 	calls := 0
 	s := newTestServer(t, config.AdminConfig{}, Deps{
@@ -1275,8 +1284,15 @@ func TestTrafficControlsSeparatesRuntimePacingAndChecksStatusPermission(t *testi
 					Enabled: true, PostRoutes: 1, RateBytesPerSecond: 262144, BurstBytes: 65536,
 					AvailableBytes: 1234, Waiters: 2, Outstanding: 3, ReservedBytes: 400,
 					ChargedBytes: 500, Waits: 6, QueueRejected: 7, PostAdmissionRefusals: 8,
+					Subpools: []PacingSubpoolRuntimeProjection{{
+						Name: "media", PacingSubpoolProjection: PacingSubpoolProjection{
+							RateBytesPerSecond: 200000, BurstBytes: 65536, ReservedRateBytesPerSecond: 100000,
+						},
+						ChargedBytes: 300, Waiters: 1, ReservedDemandReadyEvents: 2, LastReservedDemandReadyAt: "1970-01-01T00:00:00Z",
+						SettledBytesPerSecond: ptr(uint64(0)), ThroughputWindowSeconds: 30,
+					}},
 				}
-				if *body.DownloadPacingRuntime != want || body.DownloadPacing.RateBytesPerSecond != 524288 {
+				if !reflect.DeepEqual(*body.DownloadPacingRuntime, want) || body.DownloadPacing.RateBytesPerSecond != 524288 {
 					t.Fatalf("editable=%+v runtime=%+v", body.DownloadPacing, body.DownloadPacingRuntime)
 				}
 			}

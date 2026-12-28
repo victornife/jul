@@ -25,6 +25,7 @@ import (
 
 	"jul/internal/admin"
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/lifecycle"
 	"jul/internal/redact"
 	"jul/internal/server"
@@ -32,6 +33,48 @@ import (
 	"jul/internal/versionid"
 	"jul/internal/waf"
 )
+
+func TestNamedDownloadHEADRefusalAppliesRewritesBeforeWAF(t *testing.T) {
+	f, cleanup := minimalFactory(t)
+	t.Cleanup(cleanup)
+	f.DownloadSubpools = pacingTestSubpoolManager(t)
+	f.DownloadBudget = enabledPacingManager(t, 1_000_000, downloadbudget.MaxChunk)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected origin dispatch: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(origin.Close)
+	cfg := config.ProxyTarget(origin.URL, ":0")
+	cfg.DownloadPacing = &config.DownloadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 1_000_000, BurstBytes: downloadbudget.MaxChunk,
+		Subpools: map[string]config.PacingSubpoolConfig{"bulk": {RateBytesPerSecond: 500_000, BurstBytes: downloadbudget.MaxChunk}},
+	}
+	cfg.WAF = config.WAFConfig{
+		Enabled: true, Mode: "block", BlockStatus: http.StatusForbidden, RequestBodyLimit: 128 << 10,
+		InlineRules: `SecRule REQUEST_URI "@streq /private" "id:111424,phase:1,deny,status:403,log"`,
+	}
+	loc := &cfg.Servers[0].Locations[0]
+	loc.Match = config.MatchConfig{Type: "prefix", Path: "/submit", Methods: []string{http.MethodPost}}
+	loc.DownloadPacingSubpool, loc.DownloadPacingPost = "bulk", true
+	loc.Rewrites = []config.RewriteConfig{{Pattern: "^/submit/blocked$", Replacement: "/private", Flag: "break"}}
+	handlers, _, err := f.Build(t.Context(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, allow string
+		status      int
+	}{
+		{path: "/submit/blocked", status: http.StatusForbidden},
+		{path: "/submit/ordinary", allow: "POST", status: http.StatusMethodNotAllowed},
+	} {
+		w := httptest.NewRecorder()
+		handlers[":0"].ServeHTTP(w, httptest.NewRequest(http.MethodHead, tc.path, nil))
+		if w.Code != tc.status || w.Header().Get("Allow") != tc.allow {
+			t.Fatalf("HEAD %s: status=%d Allow=%q, want %d %q", tc.path, w.Code, w.Header().Get("Allow"), tc.status, tc.allow)
+		}
+	}
+}
 
 // wafFactoryConfig serves four routes: two inheriting the global policy, one
 // detect-mode override loading an external rule file, and one override that

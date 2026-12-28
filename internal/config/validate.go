@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -152,6 +153,7 @@ func Validate(c *Config) error {
 				}
 			}
 			errs = append(errs, validateUploadPacingMethods(srv, loc, locWhere)...)
+			errs = append(errs, validatePacingSubpoolBindings(c, srv, loc, locWhere)...)
 		}
 
 		// Server-level middleware plugins must name middleware plugins.
@@ -266,12 +268,75 @@ func validateDownloadPacing(c *DownloadPacingConfig) []error {
 	if c.BurstBytes < 0 || c.BurstBytes > downloadbudget.MaxBurst || (c.BurstBytes > 0 && c.BurstBytes < downloadbudget.MaxChunk) {
 		errs = append(errs, fmt.Errorf("[download_pacing] 'burst_bytes' must be 0 or between %d and %d", downloadbudget.MaxChunk, downloadbudget.MaxBurst))
 	}
+	errs = append(errs, validatePacingSubpools("[download_pacing]", c.RateBytesPerSecond, c.BurstBytes, c.Subpools)...)
 	if c.Enabled {
 		if c.RateBytesPerSecond == 0 || c.BurstBytes == 0 {
 			errs = append(errs, errors.New("[download_pacing] enabled requires a positive rate and burst"))
 		}
 	}
 	return errs
+}
+
+func validatePacingSubpools(section string, parentRate, parentBurst int64, subpools map[string]PacingSubpoolConfig) []error {
+	if len(subpools) == 0 {
+		return nil
+	}
+	var errs []error
+	if len(subpools) > 32 {
+		errs = append(errs, fmt.Errorf("%s.subpools: must contain at most 32 pools", section))
+	}
+	var reservedTotal int64
+	overflow := false
+	for name, pool := range subpools {
+		where := fmt.Sprintf("%s.subpools[%q]", section, name)
+		if !canonicalPacingSubpoolName(name) {
+			errs = append(errs, fmt.Errorf("%s: name must match [a-z][a-z0-9_-]{0,31}", where))
+		}
+		if pool.RateBytesPerSecond <= 0 || pool.RateBytesPerSecond > downloadbudget.MaxRate {
+			errs = append(errs, fmt.Errorf("%s.rate_bytes_per_second: must be between 1 and %d", where, downloadbudget.MaxRate))
+		}
+		if pool.BurstBytes < downloadbudget.MaxChunk || pool.BurstBytes > downloadbudget.MaxBurst {
+			errs = append(errs, fmt.Errorf("%s.burst_bytes: must be between %d and %d", where, downloadbudget.MaxChunk, downloadbudget.MaxBurst))
+		}
+		if pool.ReservedRateBytesPerSecond < 0 || pool.ReservedRateBytesPerSecond > downloadbudget.MaxRate {
+			errs = append(errs, fmt.Errorf("%s.reserved_rate_bytes_per_second: must be between 0 and %d", where, downloadbudget.MaxRate))
+		}
+		if pool.RateBytesPerSecond > parentRate {
+			errs = append(errs, fmt.Errorf("%s.rate_bytes_per_second: must not exceed parent rate %d", where, parentRate))
+		}
+		if pool.BurstBytes > parentBurst {
+			errs = append(errs, fmt.Errorf("%s.burst_bytes: must not exceed parent burst %d", where, parentBurst))
+		}
+		if pool.ReservedRateBytesPerSecond > pool.RateBytesPerSecond {
+			errs = append(errs, fmt.Errorf("%s.reserved_rate_bytes_per_second: must not exceed subpool rate %d", where, pool.RateBytesPerSecond))
+		}
+		if pool.ReservedRateBytesPerSecond >= 0 {
+			if pool.ReservedRateBytesPerSecond > math.MaxInt64-reservedTotal {
+				overflow = true
+			} else {
+				reservedTotal += pool.ReservedRateBytesPerSecond
+			}
+		}
+	}
+	if overflow {
+		errs = append(errs, fmt.Errorf("%s.subpools: sum of reserved rates overflows int64", section))
+	} else if reservedTotal > parentRate {
+		errs = append(errs, fmt.Errorf("%s.subpools: sum of reserved rates %d exceeds parent rate %d", section, reservedTotal, parentRate))
+	}
+	return errs
+}
+
+func canonicalPacingSubpoolName(name string) bool {
+	if len(name) == 0 || len(name) > 32 || name[0] < 'a' || name[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		c := name[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateUploadPacing reports [upload_pacing] field errors; the admin patch
@@ -287,6 +352,7 @@ func ValidateUploadPacing(c *UploadPacingConfig) []error {
 	if c.BurstBytes < 0 || c.BurstBytes > downloadbudget.MaxBurst || (c.BurstBytes > 0 && c.BurstBytes < downloadbudget.MaxChunk) {
 		errs = append(errs, fmt.Errorf("[upload_pacing] 'burst_bytes' must be 0 or between %d and %d", downloadbudget.MaxChunk, downloadbudget.MaxBurst))
 	}
+	errs = append(errs, validatePacingSubpools("[upload_pacing]", c.RateBytesPerSecond, c.BurstBytes, c.Subpools)...)
 	if c.Enabled && (c.RateBytesPerSecond == 0 || c.BurstBytes == 0) {
 		errs = append(errs, errors.New("[upload_pacing] enabled requires a positive rate and burst"))
 	}
@@ -305,6 +371,75 @@ func ValidateUploadPacing(c *UploadPacingConfig) []error {
 		}
 	}
 	return errs
+}
+
+func validatePacingSubpoolBindings(c *Config, srv ServerConfig, loc LocationConfig, where string) []error {
+	var errs []error
+	if loc.DownloadPacingSubpool != "" {
+		if c.DownloadPacing == nil {
+			errs = append(errs, fmt.Errorf("%s.download_pacing_subpool: no [download_pacing] policy is configured", where))
+		} else if _, ok := c.DownloadPacing.Subpools[loc.DownloadPacingSubpool]; !ok {
+			errs = append(errs, fmt.Errorf("%s.download_pacing_subpool: unknown download pacing subpool %q", where, loc.DownloadPacingSubpool))
+		}
+		static := loc.Root != "" && loc.ProxyPass == "" && !loc.GRPC &&
+			!loc.Deny && loc.Redirect == "" && loc.Return == 0 &&
+			loc.FastCGIPass == "" && loc.UWSGIPass == "" && loc.GRPCTranscode == nil && loc.Plugin == ""
+		if !static && !LocationUsesHTTPProxy(loc) {
+			errs = append(errs, fmt.Errorf("%s.download_pacing_subpool: requires a static or non-gRPC proxy route", where))
+		}
+		if len(srv.Plugins) > 0 || len(loc.Plugins) > 0 || loc.Plugin != "" {
+			errs = append(errs, fmt.Errorf("%s.download_pacing_subpool: plugins are not supported", where))
+		}
+	}
+	if loc.UploadPacingSubpool != "" {
+		if c.UploadPacing == nil {
+			errs = append(errs, fmt.Errorf("%s.upload_pacing_subpool: no [upload_pacing] policy is configured", where))
+		} else if _, ok := c.UploadPacing.Subpools[loc.UploadPacingSubpool]; !ok {
+			errs = append(errs, fmt.Errorf("%s.upload_pacing_subpool: unknown upload pacing subpool %q", where, loc.UploadPacingSubpool))
+		}
+		if !LocationUsesHTTPProxy(loc) {
+			errs = append(errs, fmt.Errorf("%s.upload_pacing_subpool: requires a non-gRPC HTTP proxy_pass route", where))
+		}
+		if len(loc.UploadPacingMethods) == 0 {
+			errs = append(errs, fmt.Errorf("%s.upload_pacing_subpool: requires upload_pacing_methods on this route", where))
+		}
+		if len(srv.Plugins) > 0 || len(loc.Plugins) > 0 || loc.Plugin != "" {
+			errs = append(errs, fmt.Errorf("%s.upload_pacing_subpool: plugins are not supported", where))
+		}
+	}
+	if methods := NamedPacingMethods(c, loc); methods != nil && len(methods) == 0 {
+		errs = append(errs, fmt.Errorf("%s: no route method satisfies all enabled named pacing bindings", where))
+	}
+	if loc.DownloadPacingSubpool != "" || loc.UploadPacingSubpool != "" {
+		for i, rewrite := range loc.Rewrites {
+			if rewrite.Flag == "redirect" || rewrite.Flag == "permanent" {
+				errs = append(errs, fmt.Errorf("%s.rewrites[%d]: redirect rewrites are incompatible with named pacing bindings", where, i))
+			}
+		}
+	}
+	return errs
+}
+
+// NamedPacingMethods returns the intersection of ordinary route methods and
+// the enabled named pacing policies. Nil means that no binding restricts
+// methods; approved bodyless preflight is handled separately at dispatch.
+func NamedPacingMethods(c *Config, loc LocationConfig) []string {
+	download := c.DownloadPacing != nil && c.DownloadPacing.Enabled && loc.DownloadPacingSubpool != ""
+	upload := c.UploadPacing != nil && c.UploadPacing.Enabled && loc.UploadPacingSubpool != ""
+	if !download && !upload {
+		return nil
+	}
+	methods := make([]string, 0, 5)
+	all := len(loc.Match.Methods) == 0
+	get := slices.Contains(loc.Match.Methods, "GET")
+	for _, method := range []string{"GET", "HEAD", "POST", "PUT", "PATCH"} {
+		match := all || slices.Contains(loc.Match.Methods, method) || (method == "HEAD" && get)
+		downloadAllowed := method == "GET" || (method == "HEAD" && (all || get)) || (method == "POST" && loc.DownloadPacingPost)
+		if match && (!download || downloadAllowed) && (!upload || slices.Contains(loc.UploadPacingMethods, method)) {
+			methods = append(methods, method)
+		}
+	}
+	return methods
 }
 
 // UploadPacingMethodAllowed reports whether method can opt into upload pacing.

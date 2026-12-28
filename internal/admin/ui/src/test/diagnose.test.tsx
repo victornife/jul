@@ -9,6 +9,7 @@ import { DiagnosePanel } from "@/features/operations/DiagnosePanel.tsx";
 import { diagnosticTools } from "@/features/operations/diagnosticCatalog.ts";
 import { OperationsPanel } from "@/features/operations/OperationsPanel.tsx";
 import { DiagnosisHandoffProvider } from "@/features/operations/DiagnosisHandoffProvider.tsx";
+import { findingContextForAskJul } from "@/features/operations/diagnosisHandoff.ts";
 import { PermissionContext } from "@/auth/usePermission.ts";
 import { authToken, type Identity } from "@/api/client.ts";
 import type { Diagnosis } from "@/api/diagnosis.ts";
@@ -369,6 +370,7 @@ describe("diagnose panel", () => {
       lifecycle: "Request ID (X-Request-ID)",
       auth: "Stable authentication route ID",
       traffic: "Request ID (X-Request-ID)",
+      pacing_pool: "Pacing pool",
       waf: "WAF event ID",
       waf_verify: "Signed WAF review JSON",
       upstream: "Upstream pool",
@@ -409,6 +411,39 @@ describe("diagnose panel", () => {
     expect(screen.getByLabelText("Diagnosis finding")).toBeVisible();
     selectDiagnostic("Which route and upstream handled it?");
     expect(screen.getByLabelText("Diagnosis finding")).toBeVisible();
+  });
+
+  it("diagnoses the linked pool without a request ID or Ask handoff", async () => {
+    const time = "2026-12-13T19:00:07Z";
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      expect(requestBody(init)).toEqual({ question: "pacing_pool", pool: "media", pacing_direction: "upload" });
+      return Promise.resolve(json({
+        ...finding(),
+        code: "pacing.pool_observed",
+        scope: { question: "pacing_pool", pool: "media", pacing_direction: "upload", method: "", host: "", path: "" },
+        evidence: [{ type: "observed", source: "pacing.runtime", fact: "pool_sample", time,
+          pacing_pool: {
+            direction: "upload", pool: "media", lend_unused_capacity: true,
+            reserved_rate_bytes_per_second: 6000, reserved_demand_ready_events: 1,
+            share_reduction_freshness: "current", share_reduction_window_seconds: 30,
+            shared_rate_reduction_bytes_per_second: 6000, last_share_reduction_at: time,
+          },
+        }],
+      }));
+    });
+    render(
+      <MemoryRouter initialEntries={["/operations/diagnose?pacing_pool=media&pacing_direction=upload"]}>
+        <DiagnosisHandoffProvider><DiagnosePanel /></DiagnosisHandoffProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("heading", { name: "Pacing pool activity" })).toBeVisible();
+    expect(screen.getByLabelText("Pacing pool")).toHaveValue("media");
+    expect(screen.getByLabelText("Pacing direction")).toHaveValue("upload");
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
+    expect(await screen.findByText(/shared scheduler rate fell by 6000 B\/s/)).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("Pool diagnosis ready.");
+    expect(screen.queryByRole("button", { name: /Open Ask Jul/ })).toBeNull();
   });
 
   it("discards a late finding after selecting a different tool", async () => {
@@ -655,6 +690,24 @@ describe("diagnose panel", () => {
     expect(evidence.getByText(/accept_loop_failed/)).toBeTruthy();
     expect(evidence.getByText(/h3, activation 3 \(superseded\)/)).toBeTruthy();
     expect(evidence.getByText(/TCP observed; HTTP\/3 unavailable/)).toBeTruthy();
+  });
+
+  it("does not send pacing transitions to Ask Jul as parent exhaustion", () => {
+    const diagnosis = finding();
+    diagnosis.code = "traffic.decision_observed";
+    diagnosis.conclusion = "observed";
+    diagnosis.scope.question = "traffic";
+    const traffic = {
+      control: "download_pacing", phase: "before_upstream_dispatch",
+      category: "transition", decision: "refused", tier: "parent", reason: "download_transition",
+    } as const;
+    diagnosis.evidence = [{ type: "observed", source: "access_log.tail", traffic_decision: traffic }];
+    expect(findingContextForAskJul(diagnosis)).toBeUndefined();
+    diagnosis.evidence = [{
+      type: "observed", source: "access_log.tail",
+      traffic_decision: { ...traffic, category: "queue_full", reason: "download_admission_queue_full" },
+    }];
+    expect(findingContextForAskJul(diagnosis)?.evidence[0]?.fact_code).toBe("pacing_parent_refusal");
   });
 
   it.each([
@@ -1992,7 +2045,18 @@ describe("diagnose panel", () => {
     expect(screen.getByText("expected waf interruption missing")).toBeVisible();
   });
 
-  it("requires a traffic request ID and renders only its authorized owner evidence", async () => {
+  it.each([
+    { control: "rate_limit", phase: "request", category: "rate", status: 429,
+      route_policy_bound: true },
+    { control: "upstream_admission", phase: "before_upstream_dispatch", category: "refused",
+      status: 503, reason: "admission_rejected" },
+    { control: "download_pacing", phase: "before_upstream_dispatch", category: "transition",
+      status: 503, reason: "download_transition" },
+    { control: "upload_pacing", phase: "before_upstream_dispatch", category: "unsupported_method",
+      status: 405, reason: "upload_unsupported_method" },
+    { control: "upload_pacing", phase: "before_upstream_dispatch", category: "unsupported_deadline",
+      status: 503, reason: "upload_unsupported_deadline" },
+  ])("requires a traffic request ID and renders $control $category evidence", async ({ status, ...evidence }) => {
     globalThis.fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
       expect(requestBody(init)).toEqual({
         question: "traffic",
@@ -2017,13 +2081,10 @@ describe("diagnose panel", () => {
             {
               type: "observed",
               source: "access_log.tail",
-              status: 429,
+              status,
               traffic_decision: {
-                control: "rate_limit",
-                phase: "request",
                 decision: "refused",
-                category: "rate",
-                route_policy_bound: true,
+                ...evidence,
               },
             },
           ],
@@ -2043,11 +2104,13 @@ describe("diagnose panel", () => {
     });
     fireEvent.click(button);
     expect(await screen.findByLabelText("Traffic-control evidence")).toHaveTextContent(
-      "rate_limit: refused (rate) at request; client status 429",
+      `${evidence.control}: refused (${evidence.category}) at ${evidence.phase}; client status ${String(status)}`,
     );
-    expect(screen.getByLabelText("Traffic-control evidence")).toHaveTextContent(
-      "current route rate policy matched the recorded local decision",
-    );
+    if (evidence.route_policy_bound) {
+      expect(screen.getByLabelText("Traffic-control evidence")).toHaveTextContent(
+        "current route rate policy matched the recorded local decision",
+      );
+    }
     expect(screen.getByLabelText("Next check")).toBeInTheDocument();
     expect(screen.queryByLabelText("Simulated route")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Open Ask Jul/ })).not.toBeInTheDocument();

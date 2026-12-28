@@ -14,7 +14,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 export JUL_EFFECTIVE_VERSION_KEY_FILE="$fixture/private/version.key"
-go build -tags 'console grpc' -o "$fixture/jul" ./cmd/jul
+go build -tags 'console grpc http3' -o "$fixture/jul" ./cmd/jul
 "$fixture/jul" version-key init >/dev/null
 "$fixture/jul" serve -config testdata/console-e2e.toml &
 pid=$!

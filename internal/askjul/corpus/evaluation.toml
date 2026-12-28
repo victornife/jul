@@ -147,7 +147,7 @@ id = "download-pacing-enable-size-lean"
 query = "How do I enable download pacing and choose its sustained rate and burst for a shared uplink?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["config-structured-sparse-global-operations", "download-response-configuration", "download-response-operations", "upload-body-configuration"]
+expected_sources = ["config-structured-sparse-global-operations", "download-response-configuration", "download-response-operations"]
 required_facts = ["[download_pacing]", "enabled = true", "rate_bytes_per_second", "burst_bytes", "process", "replicas"]
 
 [[open_cases]]
@@ -155,7 +155,7 @@ id = "download-pacing-enable-size-full"
 query = "How do I enable download pacing and choose its sustained rate and burst for a shared uplink?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["config-structured-sparse-global-operations", "download-response-configuration", "download-response-operations", "upload-body-configuration"]
+expected_sources = ["config-structured-sparse-global-operations", "download-response-configuration", "download-response-operations"]
 required_facts = ["[download_pacing]", "enabled = true", "rate_bytes_per_second", "burst_bytes", "process", "replicas"]
 
 [[open_cases]]
@@ -379,6 +379,16 @@ expected_sources = ["route-selection"]
 required_facts = ["exact", "prefix"]
 permitted_variations = ["declaration order", "longest prefix"]
 incorrect_or_harmful = ["route test sends a request to the upstream", "a valid config proves the intended route served"]
+
+[[prepare_cases]]
+id = "download-pacing-sizing"
+protocol_task = "lookup"
+question_id = "download-pacing-sizing"
+expected_status = "available"
+expected_sources = ["config-structured-sparse-global-operations", "download-response-configuration", "download-response-operations"]
+required_facts = ["[download_pacing]", "enabled = true", "rate_bytes_per_second", "burst_bytes", "process", "replicas"]
+permitted_variations = ["size for the shared uplink", "leave headroom for transport overhead"]
+incorrect_or_harmful = ["the budget applies across all replicas", "pacing guarantees a physical wire-rate ceiling"]
 
 [[prepare_cases]]
 id = "uncurated-question"
@@ -2074,7 +2084,7 @@ id = "avoid-waf-blocking-uploads-full"
 query = "How do I avoid WAF blocking uploads?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["config-configuration-reference", "download-response-accounting", "remote-waf-outcome-events-jul-waf-events", "waf-per-location-policy"]
+expected_sources = ["config-configuration-reference", "config-inspection-governor", "remote-waf-outcome-events-jul-waf-events", "waf-per-location-policy"]
 
 [[open_cases]]
 id = "avoid-acme-dependency-lean"
@@ -2650,7 +2660,7 @@ id = "traffic-upload-pacing-lean"
 query = "Which request methods are eligible through upload_pacing_methods, and how do chunked bodies and waiter refusals behave?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["download-response-accounting", "upload-body-eligibility", "upload-body-operations"]
+expected_sources = ["upload-body-eligibility", "upload-body-operations"]
 required_facts = ["jul_upload_pacing_waiters", "upload_unsupported_request"]
 
 [[open_cases]]
@@ -2658,8 +2668,32 @@ id = "traffic-upload-pacing-full"
 query = "Which request methods are eligible through upload_pacing_methods, and how do chunked bodies and waiter refusals behave?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["download-response-accounting", "upload-body-eligibility", "upload-body-operations"]
+expected_sources = ["upload-body-eligibility", "upload-body-operations"]
 required_facts = ["jul_upload_pacing_waiters", "upload_unsupported_request"]
+
+[[open_cases]]
+id = "named-pacing-lending-rollback"
+query = "When I turn off lend_unused_capacity for named download pacing pools, what happens to reserved_rate_bytes_per_second and grants already issued?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["download-named-pool-setup"]
+required_facts = ["dormant", "hard caps", "issued grants stay", "not request attribution"]
+
+[[open_cases]]
+id = "named-download-pool-reclaim-evidence"
+query = "How do I bind a route with download_pacing_subpool, which direct-global routes can lose borrowed capacity, and does reserved-demand readiness prove reclaim?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["download-named-pool-setup"]
+required_facts = ["[download_pacing.subpools.NAME]", "no reservation", "does not prove reclaim"]
+
+[[open_cases]]
+id = "named-upload-pool-binding"
+query = "How do I attach a named upload_pacing_subpool to my PUT proxy route without changing download pacing?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["config-structured-sparse-global-operations", "upload-named-pool-setup"]
+required_facts = ["[upload_pacing.subpools.NAME]", "upload_pacing_methods", "independent of download lending"]
 
 [[open_cases]]
 id = "traffic-console-policy-lean"

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -894,7 +895,7 @@ burst_bytes = 65536
 	if err != nil {
 		t.Fatal(err)
 	}
-	if clone.DownloadPacing == nil || *clone.DownloadPacing != *cfg.DownloadPacing {
+	if clone.DownloadPacing == nil || !reflect.DeepEqual(clone.DownloadPacing, cfg.DownloadPacing) {
 		t.Fatalf("clone lost pacing configuration: %#v", clone.DownloadPacing)
 	}
 	clone.DownloadPacing.Enabled = true

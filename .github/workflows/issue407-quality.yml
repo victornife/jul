@@ -32,6 +32,12 @@ on:
       - 'go.sum'
       - '.github/workflows/issue407-quality.yml'
 
+# Superseded PR commits release their runners. Pushes and manual runs keep
+# independent groups so their evidence can finish.
+concurrency:
+  group: issue407-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -76,15 +82,21 @@ jobs:
           go mod tidy
           cmp -s go.mod /tmp/go.mod.before
           cmp -s go.sum /tmp/go.sum.before
-      - name: Targeted lean and real Unix E2E
-        run: |
-          go test -count=1 ./internal/handler ./internal/upstream ./internal/config ./internal/app ./internal/admin
-          go test -count=1 ./internal/handler -run 'TestProxyUnixHTTP|TestUnixHTTPPoolKeyIsolation'
+      - name: Check whether CI already covers this tree
+        id: shared-go
+        run: bash scripts/ci-shared-go-tests.sh
+      - name: Targeted lean tests
+        if: steps.shared-go.outputs.reuse != 'true'
+        run: go test -count=1 ./internal/handler ./internal/upstream ./internal/config ./internal/app ./internal/admin
+      - name: Real Unix E2E
+        run: go test -count=1 ./internal/handler -run 'TestProxyUnixHTTP|TestUnixHTTPPoolKeyIsolation'
       - name: Importer Unix contract
         run: go test -count=1 -tags importer ./internal/migrate/nginx/... -run 'TestTranslate.*Unix|TestTranslateNamedUnixHTTPUpstream|TestTranslateDirectUnixProxyPassIsActionableFinding'
       - name: Full configured-neighbor matrix
+        if: steps.shared-go.outputs.reuse != 'true'
         run: go test -count=1 -tags "${FULL_TAGS}" ./internal/handler ./internal/upstream ./internal/config ./internal/app ./internal/admin ./internal/migrate/nginx/...
       - name: Race
+        if: steps.shared-go.outputs.reuse != 'true'
         run: go test -race -count=1 -p 2 -timeout 20m -tags "${FULL_TAGS}" ./internal/handler ./internal/upstream ./internal/config ./internal/app ./internal/admin ./internal/migrate/nginx/...
       - name: Added Go production statements >= 90%
         shell: bash

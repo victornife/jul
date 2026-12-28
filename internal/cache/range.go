@@ -387,7 +387,13 @@ func (c *Cache) handleRangeRequest(w http.ResponseWriter, r *http.Request, next 
 		c.rangeFillOrWait(w, r, rWithSpec, next, k, effKey, reqPolicy, pol, span, effKey == k)
 		return
 	}
-	if e := c.performRangeFill(r, next, k, pol, nil); e != nil && e.matchesVary(rWithSpec) {
+	fetch, refused := middleware.DownloadGETCapture(w, r, r)
+	e := c.performRangeFill(fetch, next, k, pol, nil)
+	if refused() {
+		span.End()
+		return
+	}
+	if e != nil && e.matchesVary(rWithSpec) {
 		if c.serve(w, rWithSpec, e, stateMiss, c.clock()) {
 			span.SetString("cache.status", "MISS")
 			span.End()
@@ -416,7 +422,12 @@ func (c *Cache) rangeFillOrWait(w http.ResponseWriter, origReq, rWithSpec *http.
 		}
 		defer func() { release(false) }()
 
-		e := c.performRangeFill(origReq, next, base, pol, func() { release(false) })
+		fetch, refused := middleware.DownloadGETCapture(w, origReq, origReq)
+		e := c.performRangeFill(fetch, next, base, pol, func() { release(false) })
+		if refused() {
+			span.End()
+			return
+		}
 		if e != nil && e.matchesVary(rWithSpec) {
 			release(true)
 			if c.serve(w, rWithSpec, e, stateMiss, c.clock()) {

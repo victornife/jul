@@ -326,6 +326,31 @@ describe("DiffView", () => {
     expect(screen.queryByText(message)).not.toBeInTheDocument();
   });
 
+  it("exposes affected pacing routes beyond the compact preview", () => {
+    const routes = Array.from({ length: 24 }, (_, i) => `/media/${String(i + 1)}`);
+    render(
+      <DiffView diff={{
+        summary: "Lending changed",
+        explanations: [{
+          code: "pacing_routes",
+          kind: "warning",
+          scope: "download",
+          evidence_source: "candidate_configuration",
+          evidence_state: "candidate_only",
+          message: "Named routes: /media/1, … and 4 more",
+          route_groups: [{ label: "Named routes", routes }],
+        }],
+      }} />,
+    );
+    const summary = screen.getByText("Named routes — all 24");
+    const details = summary.closest("details");
+    if (!details) throw new Error("Missing expandable named routes");
+    expect(details.open).toBe(false);
+    details.open = true;
+    expect(within(details).getAllByRole("listitem")).toHaveLength(24);
+    expect(within(details).getByText("/media/24")).toBeVisible();
+  });
+
   it("keeps all critical and truncation notices visible", () => {
     const entry = (
       code: string,

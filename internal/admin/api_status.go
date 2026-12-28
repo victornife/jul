@@ -512,6 +512,10 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		pacingDetail = fmt.Sprintf("%d bytes/s, %d-byte burst; eligible GET and POST on %d opted-in routes, not network emission",
 			c.DownloadPacing.RateBytesPerSecond, c.DownloadPacing.BurstBytes, downloadPacingPostRouteCount(c))
 	}
+	if c.DownloadPacing != nil {
+		pacingDetail += fmt.Sprintf("; %d configured hard-capped subpools, %d route bindings; lend-unused-capacity=%t",
+			len(c.DownloadPacing.Subpools), pacingSubpoolBindingCount(c, true), c.DownloadPacing.LendUnusedCapacity)
+	}
 	if s.deps.DownloadPacingSnapshot != nil {
 		pacing := s.deps.DownloadPacingSnapshot()
 		pacingDetail += fmt.Sprintf("; waiting: %d, outstanding grants: %d; waits: %d, queue rejections: %d (since start)",
@@ -528,6 +532,10 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		uploadDetail = fmt.Sprintf("%d bytes/s, %d-byte burst; %s; stall %s, max duration %s",
 			c.UploadPacing.RateBytesPerSecond, c.UploadPacing.BurstBytes, countUnit(uploadPacingRouteCount(c), "opted-in route"),
 			c.UploadPacing.EffectiveReadStallTimeout(), c.UploadPacing.EffectiveMaxUploadDuration())
+	}
+	if c.UploadPacing != nil {
+		uploadDetail += fmt.Sprintf("; %d configured hard-capped subpools, %d route bindings; lend-unused-capacity=%t",
+			len(c.UploadPacing.Subpools), pacingSubpoolBindingCount(c, false), c.UploadPacing.LendUnusedCapacity)
 	}
 	if s.deps.UploadPacingSnapshot != nil {
 		pacing := s.deps.UploadPacingSnapshot()
@@ -592,6 +600,23 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 
 		{Group: "Extensibility", Name: "WASM plugins", Active: len(c.Plugins) > 0, Detail: withPluginEngine(pluginDetail(len(c.Plugins), pluginV2Count(c.Plugins), pluginLocs), s.deps.PluginEngine)},
 	}
+}
+
+func pacingSubpoolBindingCount(c *config.Config, download bool) int {
+	count := 0
+	for si := range c.Servers {
+		for li := range c.Servers[si].Locations {
+			loc := &c.Servers[si].Locations[li]
+			bound := loc.UploadPacingSubpool
+			if download {
+				bound = loc.DownloadPacingSubpool
+			}
+			if bound != "" {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 // countDetailIf returns "<n> <unit>(s)" when n > 0, else an empty detail.

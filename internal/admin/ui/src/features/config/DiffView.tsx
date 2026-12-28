@@ -50,6 +50,26 @@ function Section({
   );
 }
 
+function SchedulingRouteLists({
+  groups,
+}: {
+  readonly groups?: readonly { label: string; routes: string[] }[] | undefined;
+}) {
+  if (!groups?.length) return null;
+  return groups.map(({ label, routes }) => (
+    <details key={label} className="mt-1">
+      <summary className="cursor-pointer font-medium text-jul-text">
+        {label} — all {routes.length}
+      </summary>
+      <ul className="list-disc pl-4">
+        {routes.map((route, index) => (
+          <li key={`${String(index)}-${route}`}>{route}</li>
+        ))}
+      </ul>
+    </details>
+  ));
+}
+
 export function ConfigConsequences({ diff }: { readonly diff: ConfigDiff }) {
   const explanations = diff.explanations ?? [];
   const importantExplanations = explanations.filter(
@@ -59,7 +79,10 @@ export function ConfigConsequences({ diff }: { readonly diff: ConfigDiff }) {
     (entry) => entry.kind !== "critical" && entry.code !== "catalogue.scope_summarized",
   );
   const otherPrimaryCount = Math.max(0, 2 - importantExplanations.length);
-  const primaryExplanations = [...importantExplanations, ...otherExplanations.slice(0, otherPrimaryCount)];
+  const primaryExplanations = [
+    ...importantExplanations,
+    ...otherExplanations.slice(0, otherPrimaryCount),
+  ];
   const supportingExplanations = otherExplanations.slice(otherPrimaryCount);
 
   return (
@@ -95,6 +118,7 @@ export function ConfigConsequences({ diff }: { readonly diff: ConfigDiff }) {
                   {entry.scope && <span className="font-normal"> · {entry.scope}</span>}
                 </p>
                 <p className="mt-1 text-jul-text">{entry.message}</p>
+                <SchedulingRouteLists groups={entry.route_groups} />
                 {entry.evidence_state === "not_observed" && (
                   <p className="mt-1 font-medium text-jul-warning">Evidence: not observed</p>
                 )}
@@ -121,6 +145,7 @@ export function ConfigConsequences({ diff }: { readonly diff: ConfigDiff }) {
                       {entry.kind} · {entry.scope}
                     </p>
                     <p className="mt-0.5 text-jul-muted">{entry.message}</p>
+                    <SchedulingRouteLists groups={entry.route_groups} />
                     {entry.evidence_state === "not_observed" && (
                       <p className="mt-0.5 text-jul-warning">Evidence: not observed</p>
                     )}

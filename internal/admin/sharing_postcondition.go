@@ -332,6 +332,8 @@ func IsPatchOpRepeatable(op patchRequest) bool {
 		"location_set_download_pacing_post",
 		"location_set_upload_pacing_methods",
 		"location_set_upload_pacing_timers",
+		"location_set_download_pacing_subpool",
+		"location_set_upload_pacing_subpool",
 		"location_set_action",
 		"location_set_transcode",
 		"location_set_predicates",

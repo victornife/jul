@@ -115,6 +115,230 @@ func TestVirtualClockEnvelopeAndReconfigure(t *testing.T) {
 	}
 }
 
+func TestPriorityOwnersPreserveLargeGrantProgress(t *testing.T) {
+	policy := Policy{Rate: 1_000_000, Burst: MaxChunk + 16}
+	b, c := makeBudget(t, policy, 32, 32)
+	b.mu.Lock()
+	b.setPriorityModeLocked(true)
+	b.mu.Unlock()
+
+	settle(t, acquire(t, b, MaxChunk), MaxChunk)
+	settle(t, acquire(t, b, 16), 16)
+
+	type result struct {
+		grant *Grant
+		err   error
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	large := make(chan result, 1)
+	go func() {
+		grant, err := b.acquireScheduled(ctx, MaxChunk, MaxChunk, true, true, "owner", policy.Rate)
+		large <- result{grant: grant, err: err}
+	}()
+	small := make(chan result, 16)
+	for range 16 {
+		go func() {
+			grant, err := b.acquireScheduled(ctx, 1, 0, true, true, "owner", policy.Rate)
+			small <- result{grant: grant, err: err}
+		}()
+	}
+
+	waitFor(t, func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.priorityLarge.Len() == 1 && b.priorityTiny.Len() == 16
+	})
+	c.advance(100 * time.Millisecond)
+	if err := b.Reconfigure(policy); err != nil {
+		t.Fatal(err)
+	}
+
+	for range shortStreakMax {
+		got := <-small
+		if got.err != nil || got.grant == nil || got.grant.Size() != 1 {
+			t.Fatalf("small priority grant: %+v", got)
+		}
+		settle(t, got.grant, 1)
+	}
+	got := <-large
+	if got.err != nil || got.grant == nil || got.grant.Size() != MaxChunk {
+		t.Fatalf("large priority grant starved: %+v", got)
+	}
+	settle(t, got.grant, MaxChunk)
+}
+
+func TestPriorityReservationsApplyAcrossGrantSizes(t *testing.T) {
+	policy := Policy{Rate: 100_000_000, Burst: MaxChunk}
+	b, _ := makeBudget(t, policy, 8, 8)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.setPriorityModeLocked(true)
+	short := &waiter{priority: true, class: shortClass, priorityKey: "media", priorityRate: 60_000_000}
+	large := &waiter{priority: true, class: largeClass, priorityKey: "exports", priorityRate: 40_000_000}
+	short.elem = b.priorityShort.PushBack(short)
+	large.elem = b.priorityLarge.PushBack(large)
+
+	// Demand remains ready in both sources; the two sources use different
+	// byte quanta on every scheduling decision.
+	shortBytes, totalBytes := int64(0), int64(0)
+	for range 512 {
+		w := b.selected().Value.(*waiter)
+		size := int64(MaxChunk)
+		if w == short {
+			size = 1 << 10
+			shortBytes += size
+		}
+		totalBytes += size
+		b.reservePriority(w, size)
+		b.settlePriority(b.issueGrant(w, size, ""), size)
+		b.served(w)
+	}
+	if want := totalBytes * 60 / 100; shortBytes < want-MaxChunk || shortBytes > want+MaxChunk {
+		t.Fatalf("media got %d/%d bytes, want 60%% within one large grant (%d bytes)", shortBytes, totalBytes, MaxChunk)
+	}
+}
+
+func TestRefundedPriorityProbeYieldsToAnotherReadySource(t *testing.T) {
+	b, _ := makeBudget(t, Policy{Rate: 100_000, Burst: MaxChunk}, 8, 8)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.setPriorityModeLocked(true)
+	probe := &waiter{priority: true, class: tinyClass, priorityKey: "probe", priorityRate: 40_000}
+	owner := &waiter{priority: true, class: largeClass, priorityKey: "owner", priorityRate: 60_000}
+	probe.elem = b.priorityTiny.PushBack(probe)
+	owner.elem = b.priorityLarge.PushBack(owner)
+	for range 100 {
+		if got := b.selected(); got == owner.elem {
+			return
+		} else if got != probe.elem {
+			t.Fatal("neither ready source was selected")
+		}
+		b.detachWaiter(probe)
+		b.reservePriority(probe, 1)
+		b.served(probe)
+		b.settlePriority(b.issueGrant(probe, 1, ""), 0)
+		probe.elem = b.priorityTiny.PushBack(probe)
+	}
+	t.Fatal("refunded probes starved a continuously ready owner")
+}
+
+func TestAtomicBorrowerKeepsPaidProgressAcrossOwnerFlaps(t *testing.T) {
+	for _, cancelPaused := range []bool{false, true} {
+		name := "settle"
+		if cancelPaused {
+			name = "cancel_while_paused"
+		}
+		t.Run(name, func(t *testing.T) {
+			const batch = 1_000
+			b, c := makeBudget(t, Policy{Rate: 100_000, Burst: MaxChunk}, 8, 8)
+			b.mu.Lock()
+			a := newParentArbiter(b)
+			a.lendUnused = true
+			a.reservations["media"], a.reservations["exports"] = 50_000, 50_000
+			a.queueForLocked("media").waiting = 1
+			flapping := a.queueForLocked("exports")
+			b.credit = 0
+			b.setPriorityModeLocked(true)
+			a.refreshBestEffortLocked()
+			b.mu.Unlock()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			type result struct {
+				g   *Grant
+				err error
+			}
+			borrower := make(chan result, 1)
+			go func() {
+				g, err := b.acquireFrom(ctx, 3*batch, 3*batch, false, globalParentSource, false, "", 0, false)
+				borrower <- result{g, err}
+			}()
+			waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
+			refill := func() {
+				c.advance(10 * time.Millisecond)
+				b.mu.Lock()
+				b.wakeSelected()
+				b.mu.Unlock()
+			}
+			setOwnerReady := func(ready bool) {
+				b.mu.Lock()
+				flapping.waiting = 0
+				if ready {
+					flapping.waiting = 1
+				}
+				a.refreshBestEffortLocked()
+				creditPaused := b.bestEffortPaused()
+				borrowerSelected := b.selected() != nil
+				b.mu.Unlock()
+				if creditPaused != ready || borrowerSelected == ready {
+					t.Fatalf("borrower eligibility after owner ready=%t: paused=%t selected=%t", ready, creditPaused, borrowerSelected)
+				}
+			}
+			for part := int64(1); part <= 2; part++ {
+				refill()
+				waitFor(t, func() bool { return b.Snapshot().ReservedBytes == part*batch })
+				setOwnerReady(true)
+				refill()
+				// The fixture controls Exports readiness directly. Charge
+				// its scheduled service without starting an I/O handoff.
+				g, err := b.acquireScheduled(ctx, batch, batch, false, true, "exports", 50_000)
+				if err != nil {
+					t.Fatalf("returning owner could not get the next batch: %v", err)
+				}
+				settle(t, g, batch)
+				if got := b.Snapshot(); got.ReservedBytes != part*batch || got.AvailableBytes != 0 {
+					t.Fatalf("pausing changed previously paid progress: %+v", got)
+				}
+				if cancelPaused {
+					cancel()
+					if got := <-borrower; got.g != nil || !errors.Is(got.err, context.Canceled) {
+						t.Fatalf("canceled borrower received a grant: %+v", got)
+					}
+					if got := b.Snapshot(); got.ReservedBytes != 0 || got.ChargedBytes != batch || got.AvailableBytes != batch {
+						t.Fatalf("cancellation did not refund exactly the paid portion: %+v", got)
+					}
+					return
+				}
+				setOwnerReady(false)
+			}
+			refill()
+			got := <-borrower
+			if got.err != nil || got.g == nil || got.g.Size() != 3*batch {
+				t.Fatalf("borrower did not finish its atomic grant across idle windows: %+v", got)
+			}
+			settle(t, got.g, 2*batch)
+			if got := b.Snapshot(); got.ReservedBytes != 0 || got.ChargedBytes != 4*batch || got.AvailableBytes != batch {
+				t.Fatalf("partial settlement changed the byte total: %+v", got)
+			}
+		})
+	}
+}
+
+func TestPriorityReservationsRefundUnwrittenService(t *testing.T) {
+	b, _ := makeBudget(t, Policy{Rate: 100, Burst: 100}, 8, 8)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.setPriorityModeLocked(true)
+	w := &waiter{priority: true, priorityKey: "media", priorityRate: 100}
+	b.reservePriority(w, 100)
+	g := b.issueGrant(w, 100, "")
+	if g.service.provisional != 1 {
+		t.Fatalf("in-flight authorization was not counted: %+v", g.service)
+	}
+	b.settlePriority(g, 25)
+	if g.service.finish != 0.25 || g.service.provisional != 0 {
+		t.Fatalf("partial settlement retained unconsumed service: %+v", g.service)
+	}
+	b.reservePriority(w, 75)
+	w.reserved = 75
+	w.elem = b.priorityTiny.PushBack(w)
+	b.reserved = 75
+	b.remove(w)
+	if g.service.finish != 0.25 || g.service.provisional != 0 {
+		t.Fatalf("canceled waiter retained unconsumed service: %+v", g.service)
+	}
+}
+
 func TestChargedBytesCountOnlySettledConsumption(t *testing.T) {
 	b, _ := makeBudget(t, Policy{Rate: 10, Burst: 10}, 0, 1)
 	grant := acquire(t, b, 10)
@@ -512,13 +736,22 @@ func TestMinimumGrantRespectsBurstReducedDuringAccumulation(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return b.Snapshot().ReservedBytes == 20 })
+	// Reduce the burst while the grant is still accumulating. Advancing
+	// first could let the waiter finish under the old burst.
+	reduced := Policy{Rate: 100, Burst: 64}
+	if err := b.Reconfigure(reduced); err != nil {
+		t.Fatal(err)
+	}
 	c.advance(2 * time.Second)
-	if err := b.Reconfigure(Policy{Rate: 100, Burst: 64}); err != nil {
+	if err := b.Reconfigure(reduced); err != nil {
 		t.Fatal(err)
 	}
 	r := <-waiting
-	if r.err != nil || r.grant == nil || r.grant.Size() != 64 {
+	if r.err != nil || r.grant == nil {
 		t.Fatalf("grant after burst reduction: %+v", r)
+	}
+	if got := r.grant.Size(); got != 64 {
+		t.Fatalf("grant size after burst reduction = %d, want 64", got)
 	}
 	settle(t, r.grant, 64)
 }

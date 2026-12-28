@@ -4,9 +4,11 @@
 package observability
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
+	"jul/internal/downloadbudget"
 	"jul/internal/inspection"
 )
 
@@ -63,6 +65,48 @@ func TestDownloadPacingMetricsReportBoundedSnapshot(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("missing pacing metrics: %v", want)
+	}
+}
+
+func TestPacingPoolMetricsDropRetiredLabelsOnRename(t *testing.T) {
+	m := NewMetrics()
+	policy := downloadbudget.Policy{Rate: 100, Burst: 100}
+	pools, err := downloadbudget.NewSubpoolManager(policy, 8, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pools.Close()
+	m.SetUploadPacingSource(func() DownloadPacingMetricsSnapshot {
+		return DownloadPacingMetricsSnapshot{Subpools: pools.LiveSubpoolSnapshots()}
+	})
+	for i := range 40 {
+		name := fmt.Sprintf("pool-%d", i)
+		if err := pools.ConfigureWithLending(policy, []downloadbudget.SubpoolPolicy{{
+			Name: name, Policy: policy, ReservedRateBytesPerSecond: 100,
+		}}, true); err != nil {
+			t.Fatal(err)
+		}
+		families, err := m.registry.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, family := range families {
+			if family.GetName() == "jul_upload_pacing_subpool_reserved_demand_ready_events_total" {
+				found = true
+			}
+			if !strings.HasPrefix(family.GetName(), "jul_upload_pacing_subpool_") {
+				continue
+			}
+			series := family.GetMetric()
+			if len(series) != 1 || len(series[0].GetLabel()) != 1 ||
+				series[0].GetLabel()[0].GetName() != "pool" || series[0].GetLabel()[0].GetValue() != name {
+				t.Fatalf("unexpected series after rename to %q: %v", name, series)
+			}
+		}
+		if !found {
+			t.Fatal("missing per-pool reclaim counter")
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -133,7 +134,8 @@ func TestDownloadPacingProjectionAndDiff(t *testing.T) {
 	before := issue80BaseConfig()
 	after := issue80BaseConfig()
 	after.DownloadPacing = &config.DownloadPacingConfig{RateBytesPerSecond: 262144, BurstBytes: 65536}
-	if got := projectIssue81TrafficControls(before).DownloadPacing; got != (DownloadPacingProjection{Available: config.DownloadPacingAvailable}) {
+	if got := projectIssue81TrafficControls(before).DownloadPacing; !got.Available || got.Enabled ||
+		got.RateBytesPerSecond != 0 || got.BurstBytes != 0 || len(got.Subpools) != 0 {
 		t.Fatalf("omitted pacing projection = %#v", got)
 	}
 	diff := diffConfigs(before, after)
@@ -235,6 +237,7 @@ func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 		enabled   bool
 		change    func(*config.Config)
 		wantFence bool
+		wantDrain bool
 	}{
 		{
 			name:    "enabled backend change with unchanged eligibility",
@@ -243,6 +246,15 @@ func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 				c.Servers[0].Locations[0].ProxyPass = "http://127.0.0.1:9001"
 			},
 			wantFence: true,
+		},
+		{
+			name:    "enabled POST eligibility change",
+			enabled: true,
+			change: func(c *config.Config) {
+				c.Servers[0].Locations[0].DownloadPacingPost = true
+			},
+			wantFence: true,
+			wantDrain: true,
 		},
 		{
 			name: "disabled POST eligibility change",
@@ -274,6 +286,9 @@ func TestDownloadPacingPreviewWarnsAboutPublicationFence(t *testing.T) {
 			warnings := strings.Join(diffConfigsWithEffectiveCutover(before, after, before, after, "").Warnings, " ")
 			if got := strings.Contains(warnings, "serving-listener"); got != tt.wantFence {
 				t.Fatalf("publication warning = %t, want %t: %s", got, tt.wantFence, warnings)
+			}
+			if got := strings.Contains(warnings, "existing unpaced requests"); got != tt.wantDrain {
+				t.Fatalf("drain warning = %t, want %t: %s", got, tt.wantDrain, warnings)
 			}
 		})
 	}
@@ -364,7 +379,7 @@ func TestDownloadPacingPatchPreservesValuesAndValidation(t *testing.T) {
 		if _, err := applyPatch(c, patchRequest{Op: op.Op, DownloadPacing: invalid}); err == nil {
 			t.Fatalf("accepted invalid pacing patch: %#v", invalid)
 		}
-		if *c.DownloadPacing != before {
+		if !reflect.DeepEqual(*c.DownloadPacing, before) {
 			t.Fatalf("rejected patch changed config: %#v", c.DownloadPacing)
 		}
 	}

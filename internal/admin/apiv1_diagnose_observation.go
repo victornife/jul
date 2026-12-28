@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"jul/internal/adminapi"
+	"jul/internal/config"
 	"jul/internal/diagnose"
 	"jul/internal/middleware"
+	"jul/internal/observability"
 	"jul/internal/rbac"
 	"jul/internal/server"
 )
@@ -25,7 +27,8 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	authorized := func() bool { return s.currentAuth() == auth }
 	http3 := scope.Question == adminapi.DiagnosisQuestionHTTP3
 	credentialRequired := http3 || scope.Question == adminapi.DiagnosisQuestionWAFVerify ||
-		scope.Question == adminapi.DiagnosisQuestionGRPCStream || scope.Question == adminapi.DiagnosisQuestionStream
+		scope.Question == adminapi.DiagnosisQuestionGRPCStream || scope.Question == adminapi.DiagnosisQuestionStream ||
+		scope.Question == adminapi.DiagnosisQuestionPacingPool
 	mayRead := authorized
 	if credentialRequired {
 		mayRead = func() bool {
@@ -114,7 +117,7 @@ func (s *Server) diagnoseNativeObservation(ctx context.Context, r *http.Request,
 	if !authorized() {
 		return unknown(adminapi.DiagnosisPermissionDenied, "Authorization changed during the read. No evidence is disclosed.")
 	}
-	if snapshotScope && s.deps.TryPinServingPublication != nil {
+	if (snapshotScope || scope.Question == adminapi.DiagnosisQuestionTraffic) && s.deps.TryPinServingPublication != nil {
 		release := s.deps.TryPinServingPublication()
 		if release == nil {
 			return unknown(adminapi.DiagnosisStaleGeneration, "A serving publication is in progress. Refresh the diagnosis.")
@@ -168,9 +171,99 @@ func (s *Server) readTrafficDiagnosis(ctx context.Context, live server.LiveSnaps
 	case obs.Full && len(obs.Matches) == 0:
 		d.Limitations = append(d.Limitations, "The tail is full; a completed request may have been evicted.")
 	case len(obs.Matches) == 1:
-		return s.classifyTrafficRecord(live, d, obs.Matches[0])
+		d = s.classifyTrafficRecord(live, d, obs.Matches[0])
+		if d.Code == adminapi.DiagnosisTrafficObserved && ctx.Err() == nil && authorized() {
+			s.appendTrafficPoolSample(&d)
+		}
 	}
 	return d
+}
+
+func (s *Server) appendTrafficPoolSample(d *adminapi.Diagnosis) {
+	decision := d.Evidence[0].Traffic
+	if decision.Pool == "" {
+		return
+	}
+	d.Limitations = append(d.Limitations, "Pool samples are separate from the completed request. Reserved-demand readiness does not measure reclaimed capacity or recovery time.")
+	s.appendPacingPoolSample(d, decision.Direction, decision.Pool, time.Time{})
+}
+
+func (s *Server) readPacingPoolDiagnosis(_ context.Context, live server.LiveSnapshot, d adminapi.Diagnosis, authorized func() bool) adminapi.Diagnosis {
+	d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable, "There is no current runtime sample for this pacing pool and direction."
+	d.Limitations = []string{
+		"Pool evidence does not identify any request. Shared scheduler rate reductions do not measure byte delivery, settled grants, or recovery time.",
+	}
+	d.NextCheck = adminapi.DiagnosisNextCheck{
+		Confirm: "Verify the pool and effective lending state in Traffic Controls. Observe the borrower and returning owner under load and sample the pool again.",
+		Docs:    "docs/" + d.Scope.PacingDirection + "-pacing.md",
+	}
+	if authorized() && s.appendPacingPoolSample(&d, d.Scope.PacingDirection, d.Scope.Pool, live.ActivatedAt) {
+		d.Code, d.Conclusion = adminapi.DiagnosisPacingPoolObserved, adminapi.ConclusionObserved
+		d.Summary, d.Freshness.State = "Observed for this pool, not for any individual request.", "current"
+	}
+	return d
+}
+
+const pacingShareReductionWindow = 30 * time.Second
+
+func (s *Server) appendPacingPoolSample(d *adminapi.Diagnosis, direction, name string, activated time.Time) bool {
+	var snapshot func() observability.DownloadPacingMetricsSnapshot
+	switch direction {
+	case "download":
+		snapshot = s.deps.DownloadPacingSnapshot
+	case "upload":
+		snapshot = s.deps.UploadPacingSnapshot
+	}
+	if snapshot == nil {
+		return false
+	}
+	sample := snapshot()
+	now := time.Now()
+	d.Provenance.EvidenceReads++
+	if !sample.Enabled {
+		return false
+	}
+	for _, pool := range sample.Subpools {
+		if pool.Name != name {
+			continue
+		}
+		evidence := &adminapi.DiagnosisPacingPool{
+			Direction: direction, Pool: pool.Name, LendUnusedCapacity: sample.LendUnusedCapacity,
+			ReservedRateBytesPerSecond: pool.ReservedRateBytesPerSecond,
+			ReservedDemandReadyEvents:  pool.ReservedDemandReadyEvents,
+		}
+		if !pool.LastReservedDemandReady.IsZero() {
+			evidence.LastReservedDemandReadyAt = adminapi.Timestamp(pool.LastReservedDemandReady)
+		}
+		if !activated.IsZero() {
+			evidence.ShareReductionWindowSec = int(pacingShareReductionWindow / time.Second)
+			evidence.ShareReductionFreshness = "unavailable"
+			if sample.LendUnusedCapacity && pool.LastShareReductionBytesPerSecond > 0 &&
+				!pool.LastShareReduction.IsZero() && !pool.LastShareReduction.After(now) {
+				if pool.LastShareReduction.Before(activated) || now.Sub(pool.LastShareReduction) > pacingShareReductionWindow {
+					evidence.ShareReductionFreshness = "stale"
+				} else {
+					evidence.ShareReductionFreshness = "current"
+					evidence.LastShareReductionAt = adminapi.Timestamp(pool.LastShareReduction)
+					evidence.SharedRateReductionBytesPerSecond = pool.LastShareReductionBytesPerSecond
+				}
+			}
+		}
+		d.Evidence = append(d.Evidence, adminapi.DiagnosisEvidence{
+			Type: "observed", Source: "pacing.runtime", Fact: "pool_sample",
+			Generation: d.Target.Generation, Time: adminapi.Timestamp(now), PacingPool: evidence,
+		})
+		return true
+	}
+	return false
+}
+
+func pacingAdmissionPhase(record diagnose.Record, direction string) string {
+	if direction == "download" && (record.DownloadDeliveryRefusal || record.AttemptsTotal != 0 ||
+		len(record.Attempts) != 0 || record.AttemptsTruncated || record.Responder != "") {
+		return "before_response_delivery"
+	}
+	return "before_upstream_dispatch"
 }
 
 func (s *Server) classifyTrafficRecord(live server.LiveSnapshot, d adminapi.Diagnosis, record diagnose.Record) adminapi.Diagnosis {
@@ -222,10 +315,122 @@ func (s *Server) classifyTrafficRecord(live server.LiveSnapshot, d adminapi.Diag
 			add(result.control, "request", result.category)
 		}
 	}
+	if record.Responder == "" && record.AttemptsTotal == 0 && len(record.Attempts) == 0 && !record.AttemptsTruncated {
+		if record.UpstreamNotAttempted == middleware.UpstreamNotAttemptedAdmission &&
+			(record.Status == http.StatusServiceUnavailable || record.Status == http.StatusGatewayTimeout) {
+			add("upstream_admission", "before_upstream_dispatch", "refused")
+			d.Evidence[len(d.Evidence)-1].Traffic.Reason = record.UpstreamNotAttempted
+		}
+		for _, direction := range []string{"download", "upload"} {
+			category, ok := strings.CutPrefix(record.PacingReason, direction+"_")
+			if !ok || record.UpstreamNotAttempted != "" {
+				continue
+			}
+			switch category {
+			case "transition", "unavailable":
+				if record.Status != http.StatusServiceUnavailable {
+					continue
+				}
+			case "unsupported_deadline":
+				if direction != "upload" || record.Status != http.StatusServiceUnavailable {
+					continue
+				}
+			case "unsupported_request":
+				flatUpload := direction == "upload" && record.PacingPool == "" && record.PacingTier == ""
+				if record.Status != http.StatusServiceUnavailable && (!flatUpload || record.Status != http.StatusBadRequest) {
+					continue
+				}
+			case "unsupported_method":
+				if record.Status != http.StatusMethodNotAllowed {
+					continue
+				}
+			default:
+				continue
+			}
+			if (record.PacingDirection != "" && record.PacingDirection != direction) ||
+				(record.PacingTier != "" && record.PacingTier != "parent") {
+				continue
+			}
+			if record.PacingPool != "" {
+				if (category != "unsupported_request" && category != "unsupported_method" && category != "transition") ||
+					record.PacingDirection != direction || record.PacingTier != "" {
+					continue
+				}
+				expected, verified := s.trafficPacingBinding(live, d.Scope, record, direction)
+				if !verified {
+					d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable,
+						"The selected route cannot be verified against the current serving generation."
+					return d
+				}
+				if expected != record.PacingPool {
+					d.Code, d.Summary = adminapi.DiagnosisInconsistent,
+						"The request's recorded pacing pool does not match the selected route's current binding."
+					return d
+				}
+			}
+			add(direction+"_pacing", pacingAdmissionPhase(record, direction), category)
+			decision := d.Evidence[len(d.Evidence)-1].Traffic
+			decision.Direction, decision.Tier, decision.Reason, decision.Freshness =
+				direction, record.PacingTier, record.PacingReason, "current"
+			decision.Pool = record.PacingPool
+			d.NextCheck.Docs = "docs/" + direction + "-pacing.md"
+		}
+	}
 	for _, direction := range []string{"download", "upload"} {
 		for _, category := range []string{"queue_full", "timeout", "unavailable"} {
 			if record.PacingReason == direction+"_admission_"+category {
-				add(direction+"_pacing", "before_upstream_dispatch", category)
+				status := http.StatusTooManyRequests
+				if category == "unavailable" {
+					status = http.StatusServiceUnavailable
+				}
+				if record.Status != status {
+					d.Evidence = nil
+					d.Code, d.Summary = adminapi.DiagnosisInconsistent,
+						"The request's status conflicts with its recorded pacing refusal."
+					return d
+				}
+				cfg := live.EffectiveConfig
+				named := (direction == "download" && cfg.DownloadPacing != nil && len(cfg.DownloadPacing.Subpools) != 0) ||
+					(direction == "upload" && cfg.UploadPacing != nil && len(cfg.UploadPacing.Subpools) != 0)
+				var expectedPool string
+				if named {
+					var verified bool
+					expectedPool, verified = s.trafficPacingBinding(live, d.Scope, record, direction)
+					if !verified {
+						d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable,
+							"The request is paced, but its selected route cannot be verified against the current serving generation."
+						return d
+					}
+				}
+				attributionPresent := record.PacingDirection != "" || record.PacingTier != "" || record.PacingPool != ""
+				tier, pool := record.PacingTier, record.PacingPool
+				if !attributionPresent {
+					if expectedPool != "" {
+						d.Code, d.Summary = adminapi.DiagnosisObservationUnavailable,
+							"The request record predates named-pool attribution; the pacing tier cannot be identified safely."
+						return d
+					}
+					tier = "parent"
+				} else if record.PacingDirection != direction ||
+					(tier != "parent" && tier != "child") ||
+					(tier == "child" && pool == "") ||
+					(tier == "parent" && pool != "" && pool != expectedPool) {
+					d.Code, d.Summary = adminapi.DiagnosisInconsistent,
+						"The request's pacing reason conflicts with its recorded direction or tier attribution."
+					return d
+				}
+				if (expectedPool == "" && (tier != "parent" || pool != "")) ||
+					(expectedPool != "" && pool != expectedPool) {
+					d.Code, d.Summary = adminapi.DiagnosisInconsistent,
+						"The request's recorded pacing pool does not match the selected route's current binding."
+					return d
+				}
+				add(direction+"_pacing", pacingAdmissionPhase(record, direction), category)
+				d.Evidence[len(d.Evidence)-1].Traffic.Direction = direction
+				d.Evidence[len(d.Evidence)-1].Traffic.Tier = tier
+				d.Evidence[len(d.Evidence)-1].Traffic.Reason = record.PacingReason
+				d.Evidence[len(d.Evidence)-1].Traffic.Pool = pool
+				d.Evidence[len(d.Evidence)-1].Traffic.Freshness = "current"
 				if direction == "download" {
 					d.NextCheck.Docs = "docs/download-pacing.md"
 				} else {
@@ -263,6 +468,35 @@ func (s *Server) classifyTrafficRecord(live server.LiveSnapshot, d adminapi.Diag
 		}
 	}
 	return d
+}
+
+func (s *Server) trafficPacingBinding(live server.LiveSnapshot, scope adminapi.DiagnosisScope, record diagnose.Record, direction string) (string, bool) {
+	cfg := live.EffectiveConfig
+	var location *config.LocationConfig
+	if record.Route.Recorded {
+		si, li := record.Route.ServerIndex, record.Route.LocationIndex
+		if si >= 0 && si < len(cfg.Servers) && cfg.Servers[si].Listen == record.Listen &&
+			li >= 0 && li < len(cfg.Servers[si].Locations) {
+			selected := &cfg.Servers[si].Locations[li]
+			if record.RouteID == "" || routeID(selected) == record.RouteID {
+				location = selected
+			}
+		}
+	} else if record.RouteID != "" {
+		si, li, unique := proposalRouteIndex(cfg, record.RouteID)
+		if unique && cfg.Servers[si].Listen == record.Listen {
+			location = &cfg.Servers[si].Locations[li]
+		}
+	} else if simulation, _ := s.simulateServing(live, scope); simulation.Selected != nil {
+		location = simulation.Location
+	}
+	if location == nil {
+		return "", false
+	}
+	if direction == "upload" {
+		return location.UploadPacingSubpool, true
+	}
+	return location.DownloadPacingSubpool, true
 }
 
 func (s *Server) trafficRoutePolicyBound(live server.LiveSnapshot, scope adminapi.DiagnosisScope, record diagnose.Record) bool {

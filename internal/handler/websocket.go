@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"jul/internal/downloadbudget"
 	"jul/internal/middleware"
 	"jul/internal/respwriter"
 	"jul/internal/websocketx"
@@ -137,6 +138,9 @@ func (h *proxyHandler) serveExtendedWebSocket(w http.ResponseWriter, r *http.Req
 	if !respwriter.BeginResponseTunnel(r) {
 		_ = backend.Close()
 		return
+	}
+	if selection, ok := downloadbudget.SelectionFromContext(r.Context()); ok && selection.Lease != nil {
+		selection.Lease.Done()
 	}
 	front = respwriter.AttachExtendedStream(r.Context(), front, backend)
 	if err := relayExtendedWebSocket(front, backend); err != nil && h.logger != nil {

@@ -19,6 +19,7 @@ import (
 
 	"jul/internal/cache"
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/egress"
 )
 
@@ -140,6 +141,64 @@ func TestAgentTrafficServingSignatureAuthenticationAndAlternate(t *testing.T) {
 	}
 	if normalCalls.Load() != 3 || alternateCalls.Load() != 1 {
 		t.Fatalf("dispatch count mismatch: main %d, alternate %d", normalCalls.Load(), alternateCalls.Load())
+	}
+}
+
+func TestAgentAlternateRetainsNamedDownloadPacing(t *testing.T) {
+	const payload = "paced alternate response"
+	alternate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, payload)
+	}))
+	defer alternate.Close()
+
+	const listen = "127.0.0.1:8080"
+	cfg := config.ProxyTarget("127.0.0.1:9001", listen)
+	cfg.Upstreams = []config.UpstreamConfig{{Name: "shadow", Servers: []config.UpstreamServer{
+		{Address: strings.TrimPrefix(alternate.URL, "http://")},
+	}}}
+	cfg.AgentTraffic = map[string]config.AgentTrafficPolicy{"browser": {
+		Mode:    "enforce",
+		Actions: []config.AgentTrafficAction{{Class: "unknown", Alternate: "http://shadow"}},
+	}}
+	cfg.DownloadPacing = &config.DownloadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 1_000_000, BurstBytes: downloadbudget.MaxChunk,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"bulk": {RateBytesPerSecond: 100_000, BurstBytes: downloadbudget.MaxChunk},
+		},
+	}
+	loc := &cfg.Servers[0].Locations[0]
+	loc.Match = config.MatchConfig{Type: "exact", Path: "/"}
+	loc.AgentTraffic = "browser"
+	loc.DownloadPacingSubpool = "bulk"
+	if err := config.Validate(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	factory, cleanup := minimalFactory(t)
+	t.Cleanup(cleanup)
+	factory.DownloadBudget = enabledPacingManager(t, 1_000_000, downloadbudget.MaxChunk)
+	factory.DownloadSubpools = pacingTestSubpoolManager(t)
+	handlers, _, err := factory.Build(t.Context(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := factory.DownloadSubpools.Select("bulk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handlers[listen])
+	defer server.Close()
+	resp, err := server.Client().Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if readErr != nil || resp.StatusCode != http.StatusOK || string(body) != payload {
+		t.Fatalf("alternate request: status=%d body=%q readErr=%v", resp.StatusCode, body, readErr)
+	}
+	if charged := pool.Snapshot().ChargedBytes; charged != uint64(len(payload)) {
+		t.Fatalf("named pool charged %d bytes for %d-byte alternate response", charged, len(payload))
 	}
 }
 

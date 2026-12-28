@@ -215,18 +215,18 @@ or actual-memory measurement. See the
 | `jul_download_pacing_queue_rejections_total` | Counter | — | Candidate | Grant requests rejected because the bounded queue was full. |
 | `jul_download_pacing_reserved_bytes` | Gauge | — | Candidate | Body bytes reserved in grants and waiting requests. |
 | `jul_download_pacing_selections_total` | Counter | `outcome` | Candidate | Fixed outcomes `selected`, `bypassed_scope`, `bypassed_head`, `bypassed_other`, `rejected_request`, `rejected_route`, `rejected_deadline`, `rejected_budget`, `rejected_transition`, `unknown`. No route or client labels; this counts selections and transition refusals, not bytes. |
-| `jul_download_pacing_waiters` | Gauge | — | Candidate | Requests currently waiting for budget grants. |
-| `jul_download_pacing_waits_total` | Counter | — | Candidate | Grant acquisitions that entered the wait queue. |
+| `jul_download_pacing_waiters` | Gauge | — | Candidate | Requests waiting at the parent arbiter or parent byte budget. |
+| `jul_download_pacing_waits_total` | Counter | — | Candidate | Acquisitions that waited at either parent stage, counted once. |
 | `jul_upload_pacing_charged_bytes_total` | Counter | — | Candidate | Request-body bytes charged to the independent upload budget at grant settlement. Each byte read from the client is charged once, whether WAF inspection or forwarding reads it first. |
 | `jul_upload_pacing_enabled` | Gauge | — | Candidate | Whether new opted-in request bodies use the process upload budget. |
 | `jul_upload_pacing_failures_total` | Counter | `reason` | Candidate | Paced uploads terminated with `408` by fixed reason `read_stall_timeout`, `max_duration`, `read_timeout` (HTTP/3 listener read timeout), or `unknown`. |
 | `jul_upload_pacing_grants` | Gauge | — | Candidate | Outstanding upload budget grants. |
 | `jul_upload_pacing_queue_rejections_total` | Counter | — | Candidate | Upload grant requests rejected because the bounded queue was full. |
-| `jul_upload_pacing_refusals_total` | Counter | `reason` | Candidate | Upload refusals before any body byte is read or forwarded: `admission_timeout` and `admission_queue_full` (429), `admission_unavailable`, `transition`, `unavailable`, `unsupported_deadline` (503), `unsupported_request` (400), or `unknown`. |
+| `jul_upload_pacing_refusals_total` | Counter | `reason` | Candidate | Upload refusals before any body byte is read or forwarded: `admission_timeout` and `admission_queue_full` (429), `admission_unavailable`, `transition`, `unavailable`, `unsupported_deadline` (503), `unsupported_request` (400 or 503), `unsupported_method` (405), or `unknown`. |
 | `jul_upload_pacing_reserved_bytes` | Gauge | — | Candidate | Request-body bytes reserved in upload grants and waiting requests. |
 | `jul_upload_pacing_selections_total` | Counter | `outcome` | Candidate | Fixed outcomes `selected`, `disabled`, `rejected_request`, `rejected_deadline`, `rejected_unavailable`, `rejected_transition`, `unknown` for opted-in body-bearing requests. No route or client labels. |
-| `jul_upload_pacing_waiters` | Gauge | — | Candidate | Requests currently waiting for upload budget grants. |
-| `jul_upload_pacing_waits_total` | Counter | — | Candidate | Upload grant acquisitions that entered the wait queue. |
+| `jul_upload_pacing_waiters` | Gauge | — | Candidate | Requests waiting at the upload parent arbiter or parent byte budget. |
+| `jul_upload_pacing_waits_total` | Counter | — | Candidate | Upload acquisitions that waited at either parent stage, counted once. |
 | `jul_client_addr_derivations_total` | Counter | `result`, `source` | Released `v2.0.0` | Canonical client-address derivations. `source` is `peer`/`forwarded`/`xff`, `result` is `accepted`/`untrusted_peer`/`malformed`/`too_many_hops`. A sustained rate of `malformed` or `too_many_hops` from a trusted peer is a forwarding header being padded past its bounds — the condition access logs record per request but cannot be alerted on. At most twelve series. |
 | `jul_http_request_duration_seconds` | Histogram | `host`, `method` | Released `v1.32.0` | HTTP request latency in seconds. |
 | `jul_http_requests_in_flight` | Gauge | — | Released `v1.32.0` | Number of HTTP requests currently being served. |
@@ -304,6 +304,23 @@ or actual-memory measurement. See the
 Metric labels must remain bounded and must never contain request paths, queries,
 client identity, destination URLs, raw errors, or secrets. See the
 [cardinality policy and operator playbook](core-http.md#label-cardinality-policy).
+
+### Named pacing pool metrics
+
+Each family has one `pool` label and at most 32 current configured pool names
+per direction. Removed names disappear from Jul's next scrape; the monitoring
+backend can retain historical series. These metrics do not attribute an event
+to an individual request.
+
+| Download | Upload | Type | Meaning |
+| --- | --- | --- | --- |
+| `jul_download_pacing_subpool_waiters` | `jul_upload_pacing_subpool_waiters` | Gauge | Current child-budget waiters. |
+| `jul_download_pacing_subpool_grants` | `jul_upload_pacing_subpool_grants` | Gauge | Outstanding child grants, including those waiting on the parent. |
+| `jul_download_pacing_subpool_charged_bytes_total` | `jul_upload_pacing_subpool_charged_bytes_total` | Counter | Body bytes settled at the child; not wire throughput. |
+| `jul_download_pacing_subpool_waits_total` | `jul_upload_pacing_subpool_waits_total` | Counter | Acquisitions that entered the child queue. |
+| `jul_download_pacing_subpool_queue_rejections_total` | `jul_upload_pacing_subpool_queue_rejections_total` | Counter | Acquisitions refused by the full child queue. |
+| `jul_download_pacing_subpool_reserved_demand_ready_events_total` | `jul_upload_pacing_subpool_reserved_demand_ready_events_total` | Counter | Reserved demand became schedulable while another source held a parent permit. |
+| `jul_download_pacing_subpool_last_reserved_demand_ready_timestamp_seconds` | `jul_upload_pacing_subpool_last_reserved_demand_ready_timestamp_seconds` | Gauge | Latest reserved-demand readiness as a Unix timestamp, or zero when none was observed. |
 
 ### Inspection governor (#700)
 

@@ -574,22 +574,36 @@ func rateLimitEntries() []Entry {
 func uploadPacingEntries() []Entry {
 	const tuning = "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence upload selections and disabled values are stored"
 	const timeouts = "timeouts are rebuilt with the handler generation and apply to uploads admitted afterwards; admitted uploads keep their original bounds"
-	return []Entry{
+	out := []Entry{
 		hot("upload_pacing.enabled", SubUploadPacing, "the process-owned upload budget is published with the handler generation; enable waits for in-flight unpaced body-bearing requests to finish"),
 		hot("upload_pacing.rate_bytes_per_second", SubUploadPacing, tuning),
 		hot("upload_pacing.burst_bytes", SubUploadPacing, tuning),
 		hot("upload_pacing.admission_timeout", SubUploadPacing, timeouts),
 		hot("upload_pacing.read_stall_timeout", SubUploadPacing, timeouts),
 		hot("upload_pacing.max_upload_duration", SubUploadPacing, timeouts),
+		hot("upload_pacing.lend_unused_capacity", SubUploadPacing, "publishes the direction's scheduler mode; existing grants settle normally while new eligible work follows the selected lending policy"),
+		hot("upload_pacing.subpools.*.reserved_rate_bytes_per_second", SubUploadPacing,
+			"reservations publish with the parent scheduler and are active only when lending is enabled; retained tuning preserves pool identity"),
 	}
+	return append(out, hotGroup(SubUploadPacing, "retained child tuning preserves pool identity; route fences apply only when eligible route bindings change",
+		"upload_pacing.subpools.*.rate_bytes_per_second",
+		"upload_pacing.subpools.*.burst_bytes",
+	)...)
 }
 
 func downloadPacingEntries() []Entry {
-	return []Entry{
+	out := []Entry{
 		hot("download_pacing.enabled", SubDownloadPacing, "the process-owned budget is published with the handler generation; enable waits for existing unpaced requests to finish"),
 		hot("download_pacing.rate_bytes_per_second", SubDownloadPacing, "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored"),
 		hot("download_pacing.burst_bytes", SubDownloadPacing, "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored"),
+		hot("download_pacing.lend_unused_capacity", SubDownloadPacing, "publishes the direction's scheduler mode; existing grants settle normally while new eligible work follows the selected lending policy"),
+		hot("download_pacing.subpools.*.reserved_rate_bytes_per_second", SubDownloadPacing,
+			"reservations publish with the parent scheduler and are active only when lending is enabled; retained tuning preserves pool identity"),
 	}
+	return append(out, hotGroup(SubDownloadPacing, "retained child tuning preserves pool identity; route fences apply only when eligible route bindings change",
+		"download_pacing.subpools.*.rate_bytes_per_second",
+		"download_pacing.subpools.*.burst_bytes",
+	)...)
 }
 
 func serverEntries() []Entry {
@@ -695,8 +709,12 @@ func locationEntries() []Entry {
 	)...)
 	out = append(out, hot(loc+"download_pacing_post", SubDownloadPacing,
 		"POST eligibility is published with the handler generation under the download pacing selection fence"))
+	out = append(out, hot(loc+"download_pacing_subpool", SubDownloadPacing,
+		"the route's child selection is published with the serving generation; affected route requests are fenced while bindings change"))
 	out = append(out, hot(loc+"upload_pacing_methods", SubUploadPacing,
 		"method eligibility is published with the handler generation under the upload pacing selection fence"))
+	out = append(out, hot(loc+"upload_pacing_subpool", SubUploadPacing,
+		"the route's child selection is published with the serving generation; affected route requests are fenced while bindings change"))
 	out = append(out, hotGroup(SubUploadPacing, "route upload timer overrides apply to uploads admitted by the new handler generation; admitted uploads keep their timers",
 		loc+"upload_admission_timeout",
 		loc+"upload_max_duration",

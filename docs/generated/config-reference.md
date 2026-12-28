@@ -21,7 +21,7 @@ it. Conceptual explanations, operating guidance and examples stay in
 > may pass `jul check` while `jul lint` reports an error-severity finding —
 > lint policy is never converted into structural invalidity.
 
-Coverage: 492 configurable leaves.
+Coverage: 502 configurable leaves.
 
 ## `admin.audit_log_file` {#admin-audit_log_file}
 
@@ -1357,6 +1357,21 @@ Enabled requests node-wide download pacing.
 | Zero/empty semantics | omitted/false leaves pacing disabled |
 | Active when | always |
 
+## `download_pacing.lend_unused_capacity` {#download_pacing-lend_unused_capacity}
+
+LendUnusedCapacity configures lending of unused child capacity in this direction.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `download_pacing` |
+| Why | publishes the direction's scheduler mode; existing grants settle normally while new eligible work follows the selected lending policy |
+| Constraint | true lends idle reserved download capacity to competing eligible traffic |
+| Zero/empty semantics | omitted/false keeps child capacity isolated |
+| Active when | download pacing enabled |
+
 ## `download_pacing.rate_bytes_per_second` {#download_pacing-rate_bytes_per_second}
 
 RateBytesPerSecond is the sustained aggregate body-byte rate.
@@ -1370,6 +1385,49 @@ RateBytesPerSecond is the sustained aggregate body-byte rate.
 | Constraint | 0..1073741824 |
 | Zero/empty semantics | omitted/zero is allowed only while disabled |
 | Active when | validated when set; used when pacing is enabled |
+
+## `download_pacing.subpools.*.burst_bytes` {#download_pacing-subpools-x-burst_bytes}
+
+Maximum accumulated response-byte credit for this named download subpool, bounded by the parent burst.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `download_pacing` |
+| Why | retained child tuning preserves pool identity; route fences apply only when eligible route bindings change |
+| Constraint | 65536..16777216 and no greater than the directional parent burst |
+| Zero/empty semantics | required for every configured subpool |
+| Active when | subpool configured |
+
+## `download_pacing.subpools.*.rate_bytes_per_second` {#download_pacing-subpools-x-rate_bytes_per_second}
+
+Sustained response-byte rate for this named download subpool, bounded by the parent rate.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `download_pacing` |
+| Why | retained child tuning preserves pool identity; route fences apply only when eligible route bindings change |
+| Constraint | 1..1073741824 and no greater than the directional parent rate |
+| Zero/empty semantics | required for every configured subpool |
+| Active when | subpool configured |
+
+## `download_pacing.subpools.*.reserved_rate_bytes_per_second` {#download_pacing-subpools-x-reserved_rate_bytes_per_second}
+
+Minimum scheduler entitlement for this named download subpool while lending is enabled, bounded by the pool maximum and parent rate.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `download_pacing` |
+| Why | reservations publish with the parent scheduler and are active only when lending is enabled; retained tuning preserves pool identity |
+| Constraint | 0..1073741824, no greater than the subpool or parent rate, and the sum must not exceed the parent rate |
+| Zero/empty semantics | omitted/zero reserves no scheduler entitlement |
+| Active when | subpool configured |
 
 ## `egress.allow` {#egress-allow}
 
@@ -3330,6 +3388,21 @@ Opt POST responses on this static or non-gRPC proxy route into the shared downlo
 | Zero/empty semantics | omitted defaults to false |
 | Active when | download pacing enabled |
 
+## `servers.*.locations.*.download_pacing_subpool` {#servers-x-locations-x-download_pacing_subpool}
+
+Bind opted-in responses on this route to a configured named download pacing subpool.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `download_pacing` |
+| Why | the route's child selection is published with the serving generation; affected route requests are fenced while bindings change |
+| Constraint | empty or a canonical configured download subpool name |
+| Zero/empty semantics | omitted/empty uses the shared parent budget |
+| Active when | download pacing enabled |
+
 ## `servers.*.locations.*.expires` {#servers-x-locations-x-expires}
 
 Expires applies a response-time expiration policy to NGINX-compatible successful statuses.
@@ -4261,6 +4334,21 @@ Opt request bodies of the listed methods (POST, PUT, PATCH) on this non-gRPC HTT
 | Lifecycle | `hot_reload` |
 | Subsystem | `upload_pacing` |
 | Why | method eligibility is published with the handler generation under the upload pacing selection fence |
+
+## `servers.*.locations.*.upload_pacing_subpool` {#servers-x-locations-x-upload_pacing_subpool}
+
+Bind opted-in request bodies on this route to a configured named upload pacing subpool.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `upload_pacing` |
+| Why | the route's child selection is published with the serving generation; affected route requests are fenced while bindings change |
+| Constraint | empty or a canonical configured upload subpool name |
+| Zero/empty semantics | omitted/empty uses the shared parent budget |
+| Active when | upload pacing enabled |
 
 ## `servers.*.locations.*.upload_read_stall_timeout` {#servers-x-locations-x-upload_read_stall_timeout}
 
@@ -5362,6 +5450,21 @@ Enabled requests node-wide upload pacing.
 | Zero/empty semantics | omitted/false leaves upload pacing disabled |
 | Active when | always |
 
+## `upload_pacing.lend_unused_capacity` {#upload_pacing-lend_unused_capacity}
+
+LendUnusedCapacity configures lending of unused child capacity in this direction.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `upload_pacing` |
+| Why | publishes the direction's scheduler mode; existing grants settle normally while new eligible work follows the selected lending policy |
+| Constraint | true lends idle reserved upload capacity to competing eligible traffic |
+| Zero/empty semantics | omitted/false keeps child capacity isolated |
+| Active when | upload pacing enabled |
+
 ## `upload_pacing.max_upload_duration` {#upload_pacing-max_upload_duration}
 
 MaxUploadDuration bounds the whole paced upload, including token waits, body reads and stalled upstream forwarding.
@@ -5407,6 +5510,49 @@ ReadStallTimeout bounds each wait for client bytes while a grant is held.
 | Constraint | 0 < value <= 1h |
 | Zero/empty semantics | omitted/zero selects 60s |
 | Active when | used when pacing is enabled |
+
+## `upload_pacing.subpools.*.burst_bytes` {#upload_pacing-subpools-x-burst_bytes}
+
+Maximum accumulated request-byte credit for this named upload subpool, bounded by the parent burst.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `upload_pacing` |
+| Why | retained child tuning preserves pool identity; route fences apply only when eligible route bindings change |
+| Constraint | 65536..16777216 and no greater than the directional parent burst |
+| Zero/empty semantics | required for every configured subpool |
+| Active when | subpool configured |
+
+## `upload_pacing.subpools.*.rate_bytes_per_second` {#upload_pacing-subpools-x-rate_bytes_per_second}
+
+Sustained request-byte rate for this named upload subpool, bounded by the parent rate.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `upload_pacing` |
+| Why | retained child tuning preserves pool identity; route fences apply only when eligible route bindings change |
+| Constraint | 1..1073741824 and no greater than the directional parent rate |
+| Zero/empty semantics | required for every configured subpool |
+| Active when | subpool configured |
+
+## `upload_pacing.subpools.*.reserved_rate_bytes_per_second` {#upload_pacing-subpools-x-reserved_rate_bytes_per_second}
+
+Minimum scheduler entitlement for this named upload subpool while lending is enabled, bounded by the pool maximum and parent rate.
+
+| | |
+| --- | --- |
+| Type | `integer` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `upload_pacing` |
+| Why | reservations publish with the parent scheduler and are active only when lending is enabled; retained tuning preserves pool identity |
+| Constraint | 0..1073741824, no greater than the subpool or parent rate, and the sum must not exceed the parent rate |
+| Zero/empty semantics | omitted/zero reserves no scheduler entitlement |
+| Active when | subpool configured |
 
 ## `upstreams.*.backend_tls.ca_file` {#upstreams-x-backend_tls-ca_file}
 

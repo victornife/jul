@@ -375,6 +375,8 @@ type Deps struct {
 	DownloadPacingSnapshot func() observability.DownloadPacingMetricsSnapshot
 	// UploadPacingSnapshot reports bounded process-wide upload pacing activity.
 	UploadPacingSnapshot func() observability.DownloadPacingMetricsSnapshot
+	// PacingRetiringPools samples names whose old pacing work has not drained.
+	PacingRetiringPools func(direction string) []string
 	// InspectionSnapshot reports process-wide governor limits and charged
 	// usage.
 	InspectionSnapshot func() inspection.Snapshot
@@ -731,6 +733,7 @@ type AdoptPreviewResult struct {
 	Lint                  []validationError `json:"lint,omitempty"`
 	Diff                  *ConfigDiff       `json:"diff,omitempty"`
 	DiffUnavailableReason string            `json:"diff_unavailable_reason,omitempty"`
+	pacingCandidate       *config.Config
 }
 
 // ReloadSnapshot is the legacy admin-package view of the most recent reload

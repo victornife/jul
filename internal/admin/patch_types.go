@@ -190,6 +190,9 @@ type patchRequest struct {
 	Compression *compressionPatch `json:"compression,omitempty"`
 
 	DownloadPacing *downloadPacingPatch `json:"download_pacing,omitempty"`
+	SubpoolName    string               `json:"subpool_name,omitempty"`
+	NewSubpoolName string               `json:"new_subpool_name,omitempty"`
+	PacingSubpool  *pacingSubpoolPatch  `json:"subpool,omitempty"`
 
 	// upload_pacing_set payload: the global [upload_pacing] fields. Durations
 	// are Go duration strings; "" or "0s" restores the documented default.
@@ -235,15 +238,23 @@ type downloadPacingPatch struct {
 	Enabled            *bool  `json:"enabled,omitempty"`
 	RateBytesPerSecond *int64 `json:"rate_bytes_per_second,omitempty"`
 	BurstBytes         *int64 `json:"burst_bytes,omitempty"`
+	LendUnusedCapacity *bool  `json:"lend_unused_capacity,omitempty"`
 }
 
 type uploadPacingPatch struct {
 	Enabled            *bool   `json:"enabled,omitempty"`
 	RateBytesPerSecond *int64  `json:"rate_bytes_per_second,omitempty"`
 	BurstBytes         *int64  `json:"burst_bytes,omitempty"`
+	LendUnusedCapacity *bool   `json:"lend_unused_capacity,omitempty"`
 	AdmissionTimeout   *string `json:"admission_timeout,omitempty"`
 	ReadStallTimeout   *string `json:"read_stall_timeout,omitempty"`
 	MaxUploadDuration  *string `json:"max_upload_duration,omitempty"`
+}
+
+type pacingSubpoolPatch struct {
+	RateBytesPerSecond         *int64 `json:"rate_bytes_per_second,omitempty"`
+	BurstBytes                 *int64 `json:"burst_bytes,omitempty"`
+	ReservedRateBytesPerSecond *int64 `json:"reserved_rate_bytes_per_second,omitempty"`
 }
 
 type uploadPacingTimersPatch struct {

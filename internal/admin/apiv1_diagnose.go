@@ -26,6 +26,7 @@ import (
 	"jul/internal/cache"
 	"jul/internal/config"
 	"jul/internal/diagnose"
+	"jul/internal/downloadbudget"
 	"jul/internal/middleware"
 	"jul/internal/observability"
 	"jul/internal/rbac"
@@ -125,6 +126,24 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 		WindowSec:      req.WindowSec,
 	}
 	question := strings.ToLower(strings.TrimSpace(req.Question))
+	if req.PacingDirection != "" && question != adminapi.DiagnosisQuestionPacingPool {
+		return sc, "pacing_direction applies to the pacing_pool question only"
+	}
+	if question == adminapi.DiagnosisQuestionPacingPool {
+		scope := adminapi.DiagnosisScope{
+			Question: question, Pool: sc.Pool, PacingDirection: strings.ToLower(strings.TrimSpace(req.PacingDirection)),
+		}
+		sc.Pool = ""
+		if sc != (adminapi.DiagnosisScope{}) || req.SentUnder != nil || req.StreamRef != "" ||
+			req.Transport != "" || req.Change != nil || req.WAFVerification != nil || req.SNI != "" ||
+			req.TLSCheck || req.ApplyID != "" {
+			return scope, "pacing_pool takes only pool, pacing_direction, and an optional target"
+		}
+		if !downloadbudget.ValidSubpoolName(scope.Pool) || (scope.PacingDirection != "download" && scope.PacingDirection != "upload") {
+			return scope, "pacing_pool requires a named pool and pacing_direction of download or upload"
+		}
+		return scope, ""
+	}
 	if question == adminapi.DiagnosisQuestionGRPCStream || question == adminapi.DiagnosisQuestionStream {
 		sc.Question = question
 		return normalizeLongLivedScope(sc, req)
@@ -250,7 +269,7 @@ func normalizeDiagnoseScope(req adminapi.DiagnoseRequest) (adminapi.DiagnosisSco
 			return sc, ""
 		}
 	default:
-		return sc, "question must be route, cache, upstream, traffic, waf, waf_verify, reload, disk, tls, backend_tls, grpc, grpc_stream, stream, triage, lifecycle, change, auth, pressure, admission, discovery or http3"
+		return sc, "question must be route, cache, upstream, traffic, pacing_pool, waf, waf_verify, reload, disk, tls, backend_tls, grpc, grpc_stream, stream, triage, lifecycle, change, auth, pressure, admission, discovery or http3"
 	}
 	if sc.EventID != "" || sc.TraceID != "" {
 		return sc, "event_id and trace_id apply to the waf question only"
@@ -339,6 +358,9 @@ func (s *Server) diagnose(ctx context.Context, r *http.Request, scope adminapi.D
 	}
 	if scope.Question == adminapi.DiagnosisQuestionTraffic {
 		return s.diagnoseNativeObservation(ctx, r, scope, req, s.readTrafficDiagnosis)
+	}
+	if scope.Question == adminapi.DiagnosisQuestionPacingPool {
+		return s.diagnoseNativeObservation(ctx, r, scope, req, s.readPacingPoolDiagnosis)
 	}
 	if scope.Question == adminapi.DiagnosisQuestionWAF {
 		return s.diagnoseNativeObservation(ctx, r, scope, req, s.readWAFDiagnosis)
@@ -879,9 +901,15 @@ func diagnosisLogBytes(e observability.LogEntry, raw []byte) int {
 	if e.CacheExchange != 0 {
 		cacheBytes = 8
 	}
+	routeBytes := 0
+	if e.Route.Recorded {
+		routeBytes = 2*8 + 1
+	}
 	return len(raw) + len(e.ClientPath) + len(e.ServingListener) + len(e.RouteID) + 5 + e.RateDecision.EvidenceBytes() +
+		len(e.PacingDirection) + len(e.PacingTier) + len(e.PacingPool) +
+		len(e.TrafficControl) + len(e.TrafficReason) +
 		len(e.GRPC.Mode) + len(e.GRPC.Outcome) + len(e.GRPC.RPC) + len(e.GRPC.Descriptor) + len(e.GRPC.Status) + len(e.GRPC.Backend) +
-		e.Plugin.EvidenceBytes() + len(e.WAFEventID) + cacheBytes
+		e.Plugin.EvidenceBytes() + len(e.WAFEventID) + cacheBytes + routeBytes
 }
 
 func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
@@ -890,11 +918,15 @@ func diagnosisLogRecord(e observability.LogEntry) diagnose.Record {
 		Status: e.Status, UpstreamReason: e.UpstreamReason,
 		Generation: e.Generation, AttemptsTotal: e.AttemptsTotal,
 		AttemptsTruncated: e.AttemptsTruncated, Responder: e.Responder, RouteID: e.RouteID,
+		Route:                e.Route,
 		UpstreamNotAttempted: e.UpstreamNotAttempted,
 		GRPC:                 e.GRPC,
 		Plugin:               e.Plugin,
 		ClientPath:           e.ClientPath,
-		Traffic:              e.Traffic, RateDecision: e.RateDecision, PacingReason: e.PacingReason, Listen: e.ServingListener, TLS: e.TLS,
+		Traffic:              e.Traffic, RateDecision: e.RateDecision, PacingReason: e.PacingReason,
+		PacingDirection: e.PacingDirection, PacingTier: e.PacingTier, PacingPool: e.PacingPool,
+		DownloadDeliveryRefusal: e.DownloadDeliveryRefusal,
+		Listen:                  e.ServingListener, TLS: e.TLS,
 		CacheExchange: e.CacheExchange,
 		WAFEventID:    e.WAFEventID,
 	}
@@ -990,6 +1022,9 @@ func (s *Server) simulateServingWithCache(cache *diagnoseRouterCache, live serve
 		return diagnose.Simulation{Indeterminate: why, Problem: "the selection depends on request headers or query parameters.", Candidates: len(ex.Candidates)}, listeners
 	}
 	selected, ok := ex.SelectedCandidate()
+	if ex.PacingRefusal != nil {
+		selected, ok = *ex.PacingRefusal, true
+	}
 	if !ok {
 		return diagnose.Simulation{Problem: "no location matches " + scope.Path + ".", Candidates: len(ex.Candidates), Determinate: true}, listeners
 	}
@@ -1011,6 +1046,8 @@ func (s *Server) simulateServingWithCache(cache *diagnoseRouterCache, live serve
 		selection.Action = adminapi.DiagnosisActionWithdrawn
 	} else if ex.RewriteRedirect {
 		selection.Action = adminapi.DiagnosisActionRewriteRedirect
+	} else if ex.PacingRefusal != nil {
+		selection.Action = adminapi.DiagnosisActionPacingMethodRefusal
 	} else {
 		selection.Action = lp.Action
 		selection.Target, selection.Upstream, targetRedacted = diagnoseTarget(raw, lp.Action, lp.Target)
@@ -1018,6 +1055,7 @@ func (s *Server) simulateServingWithCache(cache *diagnoseRouterCache, live serve
 	}
 	sim := diagnose.Simulation{
 		Selected:       selection,
+		PacingAllow:    ex.PacingAllow,
 		Candidates:     len(ex.Candidates),
 		Determinate:    true,
 		TargetRedacted: targetRedacted,
@@ -1058,12 +1096,14 @@ func alignedServer(raw, eff *config.Config, si int) bool {
 // including the headers that let a CORS preflight bypass a methods rejection.
 func unevaluatedPredicates(raw, effective *config.Config, ex router.Explanation, method string) []string {
 	var out []string
-	for _, c := range ex.Candidates {
+	record := func(c router.RouteCandidate, method string) {
 		m := raw.Servers[c.ServerIndex].Locations[c.LocationIndex].Match
-		preflight := method == http.MethodOptions && c.Rejection == "match.methods" &&
-			config.LocationPreflightWidening(effective.Servers[c.ServerIndex].Locations[c.LocationIndex])
+		loc := effective.Servers[c.ServerIndex].Locations[c.LocationIndex]
+		preflight := method == http.MethodOptions &&
+			((c.Rejection == "match.methods" && config.LocationPreflightWidening(loc)) ||
+				(c.Selected && ex.PacingRefusal != nil && !ex.RewriteRedirect && loc.CORS != nil && loc.CORS.Enabled))
 		if !preflight && !c.Selected && !strings.HasPrefix(c.Rejection, "match.headers") && !strings.HasPrefix(c.Rejection, "match.query") {
-			continue
+			return
 		}
 		var fields []string
 		if preflight {
@@ -1076,8 +1116,17 @@ func unevaluatedPredicates(raw, effective *config.Config, ex router.Explanation,
 			fields = append(fields, "match.query")
 		}
 		if len(fields) > 0 {
-			out = append(out, fmt.Sprintf("%s location %s %s", normalizedMatchType(m.Type), m.Path, strings.Join(fields, " and ")))
+			detail := fmt.Sprintf("%s location %s %s", normalizedMatchType(m.Type), m.Path, strings.Join(fields, " and "))
+			if !slices.Contains(out, detail) {
+				out = append(out, detail)
+			}
 		}
+	}
+	for _, c := range ex.Candidates {
+		record(c, method)
+	}
+	for _, c := range ex.RefusalCandidates {
+		record(c, http.MethodPost)
 	}
 	return out
 }
@@ -1292,7 +1341,8 @@ func diagnoseCachePolicy(cfg *config.Config, sim diagnose.Simulation, method str
 		MethodCacheable: method == http.MethodGet || method == http.MethodHead,
 	}
 	switch sim.Selected.Action {
-	case adminapi.DiagnosisActionRedirectHTTPS, adminapi.DiagnosisActionRewriteRedirect, adminapi.DiagnosisActionWithdrawn:
+	case adminapi.DiagnosisActionRedirectHTTPS, adminapi.DiagnosisActionRewriteRedirect,
+		adminapi.DiagnosisActionWithdrawn, adminapi.DiagnosisActionPacingMethodRefusal:
 		return p
 	}
 	loc := sim.Location

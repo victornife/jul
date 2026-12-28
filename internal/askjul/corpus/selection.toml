@@ -431,6 +431,18 @@ heading = "Operate and verify"
 capabilities = []
 
 [[topics]]
+id = "download-named-pool-setup"
+source = "docs/download-pacing.md"
+heading = "Download pool setup and evidence"
+capabilities = []
+
+[[topics]]
+id = "upload-named-pool-setup"
+source = "docs/upload-pacing.md"
+heading = "Upload pool setup and evidence"
+capabilities = []
+
+[[topics]]
 id = "upload-body-configuration"
 source = "docs/upload-pacing.md"
 heading = "Configuration"
@@ -613,6 +625,13 @@ text = "Does this build include the NGINX importer?"
 topics = ["nginx-importer", "cli-check"]
 keywords = ["nginx", "importer", "build", "tag"]
 capabilities = ["importer"]
+
+[[questions]]
+id = "download-pacing-sizing"
+text = "How do I enable download pacing and choose its sustained rate and burst for a shared uplink?"
+topics = ["download-response-configuration", "download-response-operations", "config-structured-sparse-global-operations"]
+keywords = ["download", "pacing", "rate", "burst", "uplink"]
+capabilities = []
 
 # Release-matched documents for open questions. Each document is split into
 # leaf sections of at most 24 KiB; headings owned by an explicit [[topics]]

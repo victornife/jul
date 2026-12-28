@@ -76,24 +76,45 @@ func namesFinding(question string) bool {
 	return false
 }
 
-func findingTopic(f *FindingContext) string {
+func findingPacingCheck(f *FindingContext) string {
+	if f.Code == adminapi.DiagnosisTrafficObserved {
+		for _, ev := range f.Evidence {
+			switch ev.FactCode {
+			case "pacing_parent_refusal":
+				return "Check the shared directional parent budget's credit, waiters and outstanding grants."
+			case "pacing_child_refusal":
+				return "Check the route's named child binding, rate and burst, then its waiters and outstanding grants."
+			}
+		}
+	}
+	return ""
+}
+
+func findingTopicIDs(f *FindingContext) []string {
+	if findingPacingCheck(f) != "" {
+		return []string{"download-named-pool-setup", "upload-named-pool-setup"}
+	}
 	if strings.HasPrefix(f.Code, "cache.") {
-		return "cache-observed-decisions"
+		return []string{"cache-observed-decisions"}
 	}
 	for _, ev := range f.Evidence {
 		if ev.SourceID == "cache.policy" || ev.SourceID == "cache.decisions" {
-			return "cache-observed-decisions"
+			return []string{"cache-observed-decisions"}
 		}
 	}
 	if strings.HasPrefix(f.Code, "route.") || strings.HasPrefix(f.Code, "upstream.") {
-		return "route-selection"
+		return []string{"route-selection"}
 	}
-	return "diagnose-first-use"
+	return []string{"diagnose-first-use"}
 }
 
 func findingLocalAnswer(f *FindingContext) string {
 	check := "Review the finding's limitations and repeat Diagnose if its evidence is incomplete."
 	switch f.Code {
+	case adminapi.DiagnosisTrafficObserved:
+		if pacing := findingPacingCheck(f); pacing != "" {
+			check = pacing
+		}
 	case "route.unexpected_selection", "route.selection_observed":
 		check = "Compare the selected route with the intended route and the route-selection rules."
 	case "upstream.error_observed":

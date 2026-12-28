@@ -42,9 +42,15 @@ func fullConfig() *config.Config {
 		},
 		DownloadPacing: &config.DownloadPacingConfig{
 			Enabled: true, RateBytesPerSecond: 262144, BurstBytes: 65536,
+			Subpools: map[string]config.PacingSubpoolConfig{
+				"downloads": {RateBytesPerSecond: 131072, BurstBytes: 32768, ReservedRateBytesPerSecond: 16384},
+			},
 		},
 		UploadPacing: &config.UploadPacingConfig{
 			Enabled: true, RateBytesPerSecond: 131072, BurstBytes: 65536,
+			Subpools: map[string]config.PacingSubpoolConfig{
+				"uploads": {RateBytesPerSecond: 65536, BurstBytes: 32768, ReservedRateBytesPerSecond: 8192},
+			},
 		},
 		Global: config.GlobalConfig{
 			WorkerThreads:         "4",
@@ -227,7 +233,9 @@ func fullConfig() *config.Config {
 						Value: strPtr("v2"),
 					}},
 				},
-				RouteID: strPtr("fixture-route"),
+				RouteID:               strPtr("fixture-route"),
+				DownloadPacingSubpool: "downloads",
+				UploadPacingSubpool:   "uploads",
 				Sharing: &config.SharingConfig{
 					Mode:             "restricted",
 					AudienceLabel:    strPtr("family"),

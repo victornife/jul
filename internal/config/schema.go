@@ -709,10 +709,14 @@ type LocationConfig struct {
 	// DownloadPacingPost opts POST responses into the process-wide download
 	// budget. It does not change the methods accepted by this location.
 	DownloadPacingPost bool `toml:"download_pacing_post,omitempty"`
+	// DownloadPacingSubpool binds opted-in response bodies to a named child budget.
+	DownloadPacingSubpool string `toml:"download_pacing_subpool,omitempty"`
 	// UploadPacingMethods opts request bodies of the listed methods (POST,
 	// PUT, PATCH) on this non-gRPC HTTP proxy route into the process-wide
 	// upload budget. It does not change the methods accepted by this location.
 	UploadPacingMethods []string `toml:"upload_pacing_methods,omitempty"`
+	// UploadPacingSubpool binds opted-in request bodies to a named child budget.
+	UploadPacingSubpool string `toml:"upload_pacing_subpool,omitempty"`
 	// UploadAdmissionTimeout, UploadReadStallTimeout and UploadMaxDuration
 	// replace the [upload_pacing] timers for this route's paced uploads,
 	// raising or lowering them within the same limits. Zero inherits.
@@ -1687,6 +1691,10 @@ type DownloadPacingConfig struct {
 	RateBytesPerSecond int64 `toml:"rate_bytes_per_second"`
 	// BurstBytes is the aggregate bucket capacity in body bytes.
 	BurstBytes int64 `toml:"burst_bytes"`
+	// Subpools declares named child budgets for routes that opt in.
+	Subpools map[string]PacingSubpoolConfig `toml:"subpools,omitempty"`
+	// LendUnusedCapacity configures lending of unused child capacity in this direction.
+	LendUnusedCapacity bool `toml:"lend_unused_capacity,omitempty"`
 }
 
 // UploadPacingConfig describes a shared, process-wide request-body budget.
@@ -1698,6 +1706,10 @@ type UploadPacingConfig struct {
 	RateBytesPerSecond int64 `toml:"rate_bytes_per_second"`
 	// BurstBytes is the aggregate bucket capacity in request-body bytes.
 	BurstBytes int64 `toml:"burst_bytes"`
+	// Subpools declares named child budgets for routes that opt in.
+	Subpools map[string]PacingSubpoolConfig `toml:"subpools,omitempty"`
+	// LendUnusedCapacity configures lending of unused child capacity in this direction.
+	LendUnusedCapacity bool `toml:"lend_unused_capacity,omitempty"`
 	// AdmissionTimeout bounds the initial budget wait before any body read,
 	// automatic 100 Continue, or upstream payload forwarding.
 	AdmissionTimeout Duration `toml:"admission_timeout,omitempty"`
@@ -1707,6 +1719,14 @@ type UploadPacingConfig struct {
 	// MaxUploadDuration bounds the whole paced upload, including token waits,
 	// body reads and stalled upstream forwarding.
 	MaxUploadDuration Duration `toml:"max_upload_duration,omitempty"`
+}
+
+// PacingSubpoolConfig describes a named child budget under a directional pacing
+// policy.
+type PacingSubpoolConfig struct {
+	RateBytesPerSecond         int64 `toml:"rate_bytes_per_second"`
+	BurstBytes                 int64 `toml:"burst_bytes"`
+	ReservedRateBytesPerSecond int64 `toml:"reserved_rate_bytes_per_second,omitempty"`
 }
 
 // Upload pacing timeout defaults and limits.

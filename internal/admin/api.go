@@ -200,6 +200,7 @@ func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Jul-Config-Version", configVersion(raw))
 		}
 		routes := projectRoutes(c)
+		projectServingRoutePacing(routes, s.liveSnapshot())
 		if id, ok := rbac.IdentityFromContext(r.Context()); ok && !id.Has(rbac.ConfigRead) {
 			for i := range routes {
 				for j := range routes[i].Locations {
@@ -363,20 +364,24 @@ func (s *Server) handleTrafficControls(w http.ResponseWriter, r *http.Request) {
 		pacing := s.deps.DownloadPacingSnapshot()
 		projection.DownloadPacingRuntime = &DownloadPacingRuntimeProjection{
 			Enabled: pacing.Enabled, PostRoutes: downloadPacingPostRouteCount(s.servingStatusConfig(state.Config)),
+			LendUnusedCapacity: pacing.LendUnusedCapacity,
 			RateBytesPerSecond: pacing.RateBytesPerSecond, BurstBytes: pacing.BurstBytes,
 			AvailableBytes: pacing.AvailableBytes, Waiters: pacing.Waiters, Outstanding: pacing.Outstanding,
 			ReservedBytes: pacing.ReservedBytes, ChargedBytes: pacing.ChargedBytes, Waits: pacing.Waits,
 			QueueRejected: pacing.QueueRejected, PostAdmissionRefusals: pacing.PostAdmissionRefusals,
+			Subpools: projectPacingSubpoolRuntime(pacing.Subpools),
 		}
 	}
 	if id, ok := rbac.IdentityFromContext(r.Context()); (!ok || id.Has(rbac.StatusRead)) && s.deps.UploadPacingSnapshot != nil {
 		pacing := s.deps.UploadPacingSnapshot()
 		projection.UploadPacingRuntime = &UploadPacingRuntimeProjection{
 			Enabled: pacing.Enabled, Routes: uploadPacingRouteCount(s.servingStatusConfig(state.Config)),
+			LendUnusedCapacity: pacing.LendUnusedCapacity,
 			RateBytesPerSecond: pacing.RateBytesPerSecond, BurstBytes: pacing.BurstBytes,
 			AvailableBytes: pacing.AvailableBytes, Waiters: pacing.Waiters, Outstanding: pacing.Outstanding,
 			ReservedBytes: pacing.ReservedBytes, ChargedBytes: pacing.ChargedBytes, Waits: pacing.Waits,
 			QueueRejected: pacing.QueueRejected, Refusals: pacing.UploadRefusals, Failures: pacing.UploadFailures,
+			Subpools: projectPacingSubpoolRuntime(pacing.Subpools),
 		}
 	}
 	if id, ok := rbac.IdentityFromContext(r.Context()); !ok || id.Has(rbac.ConfigRaw) {
@@ -542,7 +547,6 @@ func (s *Server) handleConfigDiff(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	diff := diffConfigs(before, after, config.CacheCutoverMode(r.Context()))
 	callerHasRaw := true
 	if id, ok := rbac.IdentityFromContext(r.Context()); ok {
 		callerHasRaw = id.Has(rbac.ConfigRaw)
@@ -553,7 +557,7 @@ func (s *Server) handleConfigDiff(w http.ResponseWriter, r *http.Request) {
 	if cand, candErr := config.NewCandidateContext(r.Context(), after); candErr == nil {
 		afterEff = cand.Effective
 	}
-	diff = diffConfigsWithEffectiveCutover(before, after, beforeEff, afterEff, config.CacheCutoverMode(r.Context()), observeCutoverModules(r.Context(), afterEff, moduleDigests))
+	diff := s.runtimeConfigDiff(r.Context(), before, after, beforeEff, afterEff, observeCutoverModules(r.Context(), afterEff, moduleDigests))
 	sharing := s.BuildSharingPlanReport(before, beforeEff, after, afterEff, true, nil, callerHasRaw)
 	diff.Sharing = &sharing
 	writeJSON(w, http.StatusOK, diff)

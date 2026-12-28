@@ -4,6 +4,7 @@
 package admin
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"jul/internal/cachemeta"
 	"jul/internal/config"
 	"jul/internal/lifecycle"
+	"jul/internal/rbac"
 )
 
 // (helpers: sortedKeys, durStr, sizeStr, orNone and the
@@ -48,14 +50,20 @@ type ConfigDiff struct {
 // validation or lifecycle decisions. Evidence is limited to the candidate
 // configuration and existing server-owned assessments.
 type ConfigExplanation struct {
-	Code           string `json:"code"`
-	Kind           string `json:"kind"`
-	Scope          string `json:"scope"`
-	EvidenceSource string `json:"evidence_source"`
-	EvidenceState  string `json:"evidence_state"`
-	Message        string `json:"message"`
-	NextAction     string `json:"next_action,omitempty"`
-	Documentation  string `json:"documentation,omitempty"`
+	Code           string                        `json:"code"`
+	Kind           string                        `json:"kind"`
+	Scope          string                        `json:"scope"`
+	EvidenceSource string                        `json:"evidence_source"`
+	EvidenceState  string                        `json:"evidence_state"`
+	Message        string                        `json:"message"`
+	NextAction     string                        `json:"next_action,omitempty"`
+	Documentation  string                        `json:"documentation,omitempty"`
+	RouteGroups    []ConfigExplanationRouteGroup `json:"route_groups,omitempty"`
+}
+
+type ConfigExplanationRouteGroup struct {
+	Label  string   `json:"label"`
+	Routes []string `json:"routes"`
 }
 
 const maxConfigExplanations = 64
@@ -731,6 +739,37 @@ func diffClientAddressPolicy(name string, before, after *config.ServerConfig, d 
 // TLS change affects: it applies to new handshakes at reload (#486), while
 // connections already established keep the identity they were accepted with.
 const mtlsBindTimeWarn = "Server-level mutual TLS on %s applies to new TLS handshakes as soon as the reload succeeds; connections already established keep the client certificate they were accepted with."
+
+func (s *Server) runtimeConfigDiff(ctx context.Context, before, after, beforeEffective, afterEffective *config.Config, modules ...cache.CutoverModuleIdentities) ConfigDiff {
+	diff := diffConfigsWithEffectiveCutover(before, after, beforeEffective, afterEffective, config.CacheCutoverMode(ctx), modules...)
+	s.addPacingRetirementWarnings(ctx, &diff, afterEffective)
+	return diff
+}
+
+func (s *Server) addPacingRetirementWarnings(ctx context.Context, diff *ConfigDiff, afterEffective *config.Config) {
+	if s.deps.PacingRetiringPools == nil || afterEffective == nil {
+		return
+	}
+	if identity, ok := rbac.IdentityFromContext(ctx); ok && !identity.Has(rbac.StatusRead) {
+		return
+	}
+	addRetirementWarnings := func(direction string, pools map[string]config.PacingSubpoolConfig) {
+		if len(pools) == 0 {
+			return
+		}
+		for _, name := range s.deps.PacingRetiringPools(direction) {
+			if _, reused := pools[name]; reused {
+				diff.warn("%s pacing pool %q is still retiring. Apply or rollback cannot reuse this name until its existing work finishes. Refresh this preview before retrying.", direction, name)
+			}
+		}
+	}
+	if p := afterEffective.DownloadPacing; p != nil && p.Enabled {
+		addRetirementWarnings("download", p.Subpools)
+	}
+	if p := afterEffective.UploadPacing; p != nil && p.Enabled {
+		addRetirementWarnings("upload", p.Subpools)
+	}
+}
 
 // diffConfigsWithEffectiveCutover keeps structural source diffs in unresolved
 // space, but derives execution consequences from the captured serving snapshot

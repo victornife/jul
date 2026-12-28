@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 )
 
 // MaxFindingProjectionBytes caps the serialized categorical projection.
@@ -48,7 +49,7 @@ func validateFindingProjection(f FindingProjection) string {
 			"evidence.malformed", "evidence.permission_denied", "evidence.limit_reached",
 			"target.mismatch", "cache.disabled", "cache.bypass_observed",
 			"cache.not_stored_observed", "cache.stored_observed", "cache.reuse_observed",
-			"cache.reuse_refused_observed", "cache.no_evidence",
+			"cache.reuse_refused_observed", "cache.no_evidence", DiagnosisTrafficObserved,
 		}, f.Code) ||
 		!slices.Contains([]string{"observed", "likely", "unknown"}, f.Conclusion) {
 		return "finding_invalid"
@@ -68,7 +69,8 @@ func validateFindingProjection(f FindingProjection) string {
 				(ev.SourceID == "cache.policy" && ev.FactCode == "cache_policy")
 		case "observed":
 			valid = (ev.SourceID == "access_log.tail" &&
-				slices.Contains([]string{"response_outcome", "upstream_attempt", "upstream_responder"}, ev.FactCode)) ||
+				slices.Contains([]string{"response_outcome", "upstream_attempt", "upstream_responder",
+					"pacing_parent_refusal", "pacing_child_refusal"}, ev.FactCode)) ||
 				(ev.SourceID == "cache.decisions" && ev.FactCode == "cache_decision")
 		case "unavailable":
 			valid = slices.Contains([]string{"router.explain", "access_log.tail", "cache.policy", "cache.decisions"}, ev.SourceID) &&
@@ -112,6 +114,10 @@ func ProjectDiagnosis(d Diagnosis) (FindingProjection, error) {
 		if len(finding.Evidence) == maxFindingEvidence {
 			break
 		}
+		if d.Scope.Question == DiagnosisQuestionTraffic && ev.Type == "observed" &&
+			ev.Source == "pacing.runtime" && ev.Fact == "pool_sample" && ev.PacingPool != nil {
+			continue
+		}
 		fact := ""
 		switch {
 		case ev.Type == "unavailable":
@@ -126,6 +132,20 @@ func ProjectDiagnosis(d Diagnosis) (FindingProjection, error) {
 			fact = "upstream_attempt"
 		case ev.Fact == "responder":
 			fact = "upstream_responder"
+		case ev.Traffic != nil:
+			traffic := ev.Traffic
+			if (traffic.Control == "download_pacing" || traffic.Control == "upload_pacing") && traffic.Decision == "refused" {
+				prefix := strings.TrimSuffix(traffic.Control, "_pacing") + "_admission_"
+				switch traffic.Reason {
+				case prefix + "queue_full", prefix + "timeout", prefix + "unavailable":
+					switch traffic.Tier {
+					case "parent":
+						fact = "pacing_parent_refusal"
+					case "child":
+						fact = "pacing_child_refusal"
+					}
+				}
+			}
 		case ev.Type == "simulated" && ev.Selected != nil:
 			fact = "route_selection"
 		case ev.Type == "simulated":

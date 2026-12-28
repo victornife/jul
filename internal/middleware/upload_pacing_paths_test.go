@@ -170,7 +170,7 @@ func newTestPacedBody(t *testing.T, budget *downloadbudget.Budget, body string, 
 	if opts.now == nil {
 		opts.now = time.Now
 	}
-	b := newPacedUploadBody(ctx, cancel, req, budget, reqdeadline.NewForRequest(httptest.NewRecorder(), req), opts)
+	b := newPacedUploadBody(ctx, cancel, req, budget, nil, reqdeadline.NewForRequest(httptest.NewRecorder(), req), opts)
 	t.Cleanup(func() { _ = b.Close() })
 	return b, ctx
 }

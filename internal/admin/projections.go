@@ -14,11 +14,51 @@ import (
 	"jul/internal/server"
 	"jul/internal/versionid"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
+
+func projectServingRoutePacing(routes []RouteProjection, live server.LiveSnapshot) {
+	if len(routes) == 0 || routes[0].BaseVersion == "" || live.RawConfig == nil || live.EffectiveConfig == nil || live.ListenersChanging ||
+		routes[0].BaseVersion != server.CanonicalVersion(live.RawConfig) {
+		return
+	}
+	cfg := live.EffectiveConfig
+	for i := range routes {
+		if i >= len(cfg.Servers) {
+			return
+		}
+		for j := range routes[i].Locations {
+			if j >= len(cfg.Servers[i].Locations) {
+				break
+			}
+			loc := cfg.Servers[i].Locations[j]
+			entry := &routes[i].Locations[j]
+			entry.DownloadPacingServing = projectRoutePacing(cfg, loc, "download", cfg.DownloadPacing != nil && cfg.DownloadPacing.Enabled)
+			entry.UploadPacingServing = projectRoutePacing(cfg, loc, "upload", cfg.UploadPacing != nil && cfg.UploadPacing.Enabled)
+		}
+	}
+}
+
+func projectRoutePacing(c *config.Config, loc config.LocationConfig, direction string, enabled bool) *RoutePacingProjection {
+	if enabled {
+		pool, methods := routePacingScope(c, loc, direction)
+		methods = slices.DeleteFunc(methods, func(method string) bool {
+			return method == "HEAD" || (method == "POST" && loc.Root != "")
+		})
+		if len(methods) != 0 {
+			mode := "global"
+			if pool != "" {
+				mode = "named"
+			}
+			return &RoutePacingProjection{Mode: mode, Pool: pool, Methods: methods}
+		}
+	}
+	return &RoutePacingProjection{Mode: "none"}
+}
 
 // ── Projection helpers ──────────────────────────────────────────────────────
 
@@ -69,6 +109,8 @@ func projectRoutes(c *config.Config) []RouteProjection {
 				UploadAdmissionTimeout: durationOverride(loc.UploadAdmissionTimeout),
 				UploadReadStallTimeout: durationOverride(loc.UploadReadStallTimeout),
 				UploadMaxDuration:      durationOverride(loc.UploadMaxDuration),
+				DownloadPacingSubpool:  loc.DownloadPacingSubpool,
+				UploadPacingSubpool:    loc.UploadPacingSubpool,
 				Compression:            c.Compression.IsEnabled(),
 				Secure:                 srv.TLS != nil && srv.TLS.Enabled,
 				RequireClientCert:      loc.RequireClientCert,

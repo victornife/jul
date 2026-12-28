@@ -5292,6 +5292,28 @@
                     "next_action": {
                       "type": "string"
                     },
+                    "route_groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string"
+                          },
+                          "routes": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "label",
+                          "routes"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "scope": {
                       "type": "string"
                     }
@@ -7457,6 +7479,28 @@
                     "next_action": {
                       "type": "string"
                     },
+                    "route_groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string"
+                          },
+                          "routes": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "label",
+                          "routes"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "scope": {
                       "type": "string"
                     }
@@ -8666,6 +8710,9 @@
             "type": "string"
           },
           "method": {
+            "type": "string"
+          },
+          "pacing_direction": {
             "type": "string"
           },
           "path": {
@@ -11856,6 +11903,53 @@
           "method": {
             "type": "string"
           },
+          "pacing_pool": {
+            "type": "object",
+            "properties": {
+              "direction": {
+                "type": "string"
+              },
+              "last_reserved_demand_ready_at": {
+                "type": "string"
+              },
+              "last_share_reduction_at": {
+                "type": "string"
+              },
+              "lend_unused_capacity": {
+                "type": "boolean"
+              },
+              "pool": {
+                "type": "string"
+              },
+              "reserved_demand_ready_events": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "reserved_rate_bytes_per_second": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "share_reduction_freshness": {
+                "type": "string"
+              },
+              "share_reduction_window_seconds": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "shared_rate_reduction_bytes_per_second": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "direction",
+              "lend_unused_capacity",
+              "pool",
+              "reserved_demand_ready_events",
+              "reserved_rate_bytes_per_second"
+            ],
+            "additionalProperties": false
+          },
           "path": {
             "type": "string"
           },
@@ -11943,11 +12037,26 @@
               "decision": {
                 "type": "string"
               },
+              "direction": {
+                "type": "string"
+              },
+              "freshness": {
+                "type": "string"
+              },
               "phase": {
+                "type": "string"
+              },
+              "pool": {
+                "type": "string"
+              },
+              "reason": {
                 "type": "string"
               },
               "route_policy_bound": {
                 "type": "boolean"
+              },
+              "tier": {
+                "type": "string"
               }
             },
             "required": [
@@ -12333,6 +12442,9 @@
             "type": "string"
           },
           "method": {
+            "type": "string"
+          },
+          "pacing_direction": {
             "type": "string"
           },
           "path": {
@@ -13526,6 +13638,9 @@
                     "enabled": {
                       "type": "boolean"
                     },
+                    "lend_unused_capacity": {
+                      "type": "boolean"
+                    },
                     "rate_bytes_per_second": {
                       "type": "integer",
                       "format": "int64"
@@ -13719,6 +13834,9 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "new_subpool_name": {
+                  "type": "string"
                 },
                 "op": {
                   "type": "string"
@@ -14342,6 +14460,27 @@
                 "stream_protocol": {
                   "type": "string"
                 },
+                "subpool": {
+                  "type": "object",
+                  "properties": {
+                    "burst_bytes": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "rate_bytes_per_second": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "reserved_rate_bytes_per_second": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "subpool_name": {
+                  "type": "string"
+                },
                 "target": {
                   "type": "string"
                 },
@@ -14414,6 +14553,9 @@
                       "format": "int64"
                     },
                     "enabled": {
+                      "type": "boolean"
+                    },
+                    "lend_unused_capacity": {
                       "type": "boolean"
                     },
                     "max_upload_duration": {
@@ -14790,6 +14932,28 @@
                     },
                     "next_action": {
                       "type": "string"
+                    },
+                    "route_groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string"
+                          },
+                          "routes": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "label",
+                          "routes"
+                        ],
+                        "additionalProperties": false
+                      }
                     },
                     "scope": {
                       "type": "string"
@@ -16287,6 +16451,28 @@
                         },
                         "next_action": {
                           "type": "string"
+                        },
+                        "route_groups": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "label": {
+                                "type": "string"
+                              },
+                              "routes": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "required": [
+                              "label",
+                              "routes"
+                            ],
+                            "additionalProperties": false
+                          }
                         },
                         "scope": {
                           "type": "string"

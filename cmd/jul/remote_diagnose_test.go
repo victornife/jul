@@ -98,6 +98,53 @@ func TestAskJulHandoffChecksPermissionsAndTarget(t *testing.T) {
 	}
 }
 
+func TestRemoteDiagnosePacingPoolReportsObservedRateReduction(t *testing.T) {
+	const time = "2026-01-01T00:00:00Z"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req adminapi.DiagnoseRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		want := adminapi.DiagnoseRequest{Question: "pacing_pool", Pool: "media", PacingDirection: "upload"}
+		if req != want {
+			t.Errorf("request = %+v, want %+v", req, want)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(adminapi.Diagnosis{
+			Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisPacingPoolObserved, Conclusion: adminapi.ConclusionObserved,
+			Scope: adminapi.DiagnosisScope{Question: req.Question, Pool: req.Pool, PacingDirection: req.PacingDirection},
+			Evidence: []adminapi.DiagnosisEvidence{{Type: "observed", Source: "pacing.runtime", Time: time,
+				PacingPool: &adminapi.DiagnosisPacingPool{Direction: "upload", Pool: "media", LendUnusedCapacity: true,
+					ReservedRateBytesPerSecond: 60, ShareReductionFreshness: "current", ShareReductionWindowSec: 30,
+					SharedRateReductionBytesPerSecond: 60, LastShareReductionAt: time,
+				},
+			}},
+		})
+	}))
+	defer ts.Close()
+	file := filepath.Join(t.TempDir(), "admin.token")
+	if err := os.WriteFile(file, []byte("test-diagnose-token-32-chars-00000"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--endpoint", ts.URL, "--token-file", file, "--question", "pacing_pool", "--pool", "media", "--pacing-direction", "upload"}
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		if code := cmdRemoteDiagnose(args); code != 0 {
+			t.Fatal(code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "Observed upload pool media") ||
+			!strings.Contains(out.String(), "Shared scheduler rate fell by 60 B/s at "+time) {
+			t.Fatalf("missing aggregate output: %s", out)
+		}
+	})
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		if code := cmdRemoteDiagnose(append(slices.Clone(args), "--ask")); code == 0 ||
+			out.Len() != 0 || !strings.Contains(errOut.String(), "does not support --ask") {
+			t.Fatalf("pool-only evidence was eligible for Ask: %d %s %s", code, out, errOut)
+		}
+	})
+}
+
 func TestRemoteDiagnoseNativeQuestionsDoNotHandoff(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req adminapi.DiagnoseRequest

@@ -212,6 +212,7 @@ func LintWithRaw(rawCfg, effCfg *Config, forPlan bool) []Diagnostic {
 	diags = append(diags, lintExposedWithoutTimeouts(c)...)
 	diags = append(diags, lintBackendTLS(c)...)
 	diags = append(diags, lintResilience(c)...)
+	diags = append(diags, PacingSubpoolDiagnostics(c)...)
 	diags = append(diags, lintDiscoveryTrust(c)...)
 	diags = append(diags, listenerScopedDiagnostics(c)...)
 

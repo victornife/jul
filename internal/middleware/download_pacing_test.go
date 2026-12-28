@@ -228,6 +228,76 @@ func TestDownloadPacingPostAdmissionQueueClosedAndCanceled(t *testing.T) {
 	}
 }
 
+func TestDownloadPostProbeReleasesSlotAndAttributesSaturation(t *testing.T) {
+	policy := downloadbudget.Policy{Rate: downloadbudget.MaxChunk, Burst: downloadbudget.MaxChunk}
+	const transfers = downloadbudget.MinimumParentWaiters
+	budget, err := downloadbudget.NewSubpoolManager(policy, transfers, transfers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer budget.Close()
+	if err := budget.ConfigureWithLending(policy, []downloadbudget.SubpoolPolicy{{Name: "media", Policy: policy}}, false); err != nil {
+		t.Fatal(err)
+	}
+	sink := &captureSink{}
+	mw, err := DownloadPacing(budget, DownloadPacingOptions{
+		WaitTimeout: time.Second, WriteTimeout: time.Second, PostAdmissionTimeout: time.Second,
+		OnSelection:    ignorePacingSelection,
+		RouteEligible:  func(*http.Request) bool { return true },
+		RouteSupported: func(*http.Request) bool { return true },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatches := 0
+	handler := RequestID()(AccessLog(sink)(mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !AdmitDownloadPacing(w, r) {
+			return
+		}
+		dispatches++
+		// This is the window in which the proxy waits for upload admission.
+		if got := budget.Snapshot().Transfers; got != 0 {
+			t.Errorf("upload admission held %d download transfer slots", got)
+		}
+		other, err := budget.PacingReserveTransfer()
+		if err != nil {
+			t.Errorf("unrelated download refused during upload admission: %v", err)
+		} else {
+			other.Release()
+		}
+		w.Header().Set("Content-Length", "1")
+		_, _ = w.Write([]byte("x"))
+	}))))
+	send := func() *pacingTestWriter {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/2.0", 2, 0
+		req = req.WithContext(downloadbudget.WithSelection(req.Context(), downloadbudget.Selection{Pacer: budget}))
+		writer := &pacingTestWriter{header: make(http.Header)}
+		handler.ServeHTTP(writer, req)
+		return writer
+	}
+	first := send()
+	if first.body.String() != "x" || budget.Snapshot().ChargedBytes != 1 || budget.Snapshot().Transfers != 0 {
+		t.Fatalf("response did not reacquire and settle exactly once: body=%q budget=%+v", &first.body, budget.Snapshot())
+	}
+	for range transfers {
+		blocking, err := budget.PacingReserveTransfer()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer blocking.Release()
+	}
+	refused := send()
+	if dispatches != 1 || len(refused.statuses) != 1 || refused.statuses[0] != http.StatusTooManyRequests ||
+		refused.Header().Get("Retry-After") != "1" || refused.body.Len() != 0 {
+		t.Fatalf("wrong saturation response: statuses=%v headers=%v dispatched=%d", refused.statuses, refused.Header(), dispatches)
+	}
+	record := sink.records[1]
+	if record.PacingReason != "download_admission_queue_full" || record.PacingDirection != "download" || record.PacingTier != "parent" {
+		t.Fatalf("lost request attribution: %+v", record)
+	}
+}
+
 func TestDownloadPacingHTTP1PostBodiesAndEarlyResponse(t *testing.T) {
 	budget := pacingBudget(t, 65536, 4)
 	defer budget.Close()

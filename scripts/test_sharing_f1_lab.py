@@ -362,7 +362,7 @@ class TestSharingF1Lab(unittest.TestCase):
 
             # A05 regression: verify an idle WebSocket survives past multiple 0.25s socket timeouts (e.g. 0.8s idle)
             ws_key = base64.b64encode(b"0123456789abcdef").decode("ascii")
-            with socket.create_connection(("127.0.0.1", port), timeout=5) as ws_sock:
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as ws_sock, ws_sock.makefile("rb") as ws_stream:
                 req_bytes = (
                     f"GET /ws HTTP/1.1\r\n"
                     f"Host: {addr}\r\n"
@@ -372,17 +372,19 @@ class TestSharingF1Lab(unittest.TestCase):
                     f"Sec-WebSocket-Version: 13\r\n\r\n"
                 ).encode("ascii")
                 ws_sock.sendall(req_bytes)
-                resp_buf = b""
-                while b"\r\n\r\n" not in resp_buf:
-                    resp_buf += ws_sock.recv(1024)
-                self.assertIn(b"101 Switching Protocols", resp_buf)
+                self.assertIn(b"101 Switching Protocols", ws_stream.readline())
+                # The upgrade headers and first frame can arrive together.
+                # Keep any bytes read ahead in the same buffered stream.
+                while (header := ws_stream.readline()) != b"\r\n":
+                    self.assertTrue(header, "EOF before the end of the WebSocket upgrade")
 
                 # Read initial server greeting text frame
-                b0, b1 = ws_sock.recv(2)
+                b0, b1 = ws_stream.read(2)
                 self.assertEqual(b0 & 0x0F, 0x1)
                 plen = b1 & 0x7F
-                greeting = ws_sock.recv(plen).decode("utf-8")
-                self.assertIn(sharing_f1_lab.DASHBOARD_MARKER, greeting)
+                greeting = ws_stream.read(plen)
+                self.assertEqual(len(greeting), plen)
+                self.assertIn(sharing_f1_lab.DASHBOARD_MARKER, greeting.decode("utf-8"))
 
                 # Stay completely silent for 0.85s (> 3x the backend's 0.25s poll timeout)
                 time.sleep(0.85)
@@ -396,9 +398,9 @@ class TestSharingF1Lab(unittest.TestCase):
                 close_payload = struct.pack("!H", 1008)
                 masked = bytes(b ^ mask_key[i % 4] for i, b in enumerate(close_payload))
                 ws_sock.sendall(bytes([0x88, 0x80 | 2]) + mask_key + masked)
-                cb0, cb1 = ws_sock.recv(2)
+                cb0, cb1 = ws_stream.read(2)
                 self.assertEqual(cb0 & 0x0F, 0x8)
-                cbody = ws_sock.recv(cb1 & 0x7F)
+                cbody = ws_stream.read(cb1 & 0x7F)
                 self.assertEqual(struct.unpack("!H", cbody[:2])[0], 1008)
 
             reset_req = urllib.request.Request(f"http://{addr}/__control/reset", data=b"{}", method="POST")

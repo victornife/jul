@@ -250,7 +250,7 @@ func (s *Server) handleV1AdoptPreview(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeNotImplemented, "External-adoption preview is unavailable."))
 		return
 	}
-	result, err := s.deps.AdoptExternalPreview()
+	result, err := s.previewExternalAdoption(r.Context())
 	if err != nil {
 		writeAPIError(w, r, adminapi.Errorf(adminapi.CodeDriftDetected, "The external configuration cannot be adopted from the current state."))
 		return

@@ -37,16 +37,15 @@ func TestAdmissionLiveSamePathCARotationFencesPendingListener(t *testing.T) {
 	}))
 	defer origin.Close()
 
-	firstAddr, secondAddr := freePort(t), freePort(t)
-	for secondAddr == firstAddr {
-		secondAddr = freePort(t)
-	}
-	cfg := config.ProxyTarget(origin.URL, firstAddr)
+	// Keep distinct configuration keys and let the kernel choose both ports
+	// during the real bind, with no release-and-rebind window.
+	const firstListen, secondListen = "127.0.0.1:0", "localhost:0"
+	cfg := config.ProxyTarget(origin.URL, firstListen)
 	cfg.Servers[0].TLS = &config.TLSConfig{Enabled: true, Cert: firstCert, Key: firstKey,
 		ClientAuth: &config.ClientAuthConfig{Mode: "require", CAFile: firstCA}}
 	cfg.Servers[0].Locations[0].AdmissionPolicy = "edge"
 	second := cfg.Servers[0]
-	second.Listen = secondAddr
+	second.Listen = secondListen
 	second.TLS = &config.TLSConfig{Enabled: true, Cert: secondCert, Key: secondKey,
 		ClientAuth: &config.ClientAuthConfig{Mode: "require", CAFile: secondCA}}
 	second.Locations = append([]config.LocationConfig(nil), second.Locations...)
@@ -141,11 +140,17 @@ func TestAdmissionLiveSamePathCARotationFencesPendingListener(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("initial listeners did not start")
 	}
+	listeners := live.LiveSnapshot().Listeners
+	firstAddr, secondAddr := listeners[firstListen].BoundAddr, listeners[secondListen].BoundAddr
+	if firstAddr == "" || secondAddr == "" || firstAddr == secondAddr {
+		t.Fatalf("expected two distinct bound endpoints, got %q and %q", firstAddr, secondAddr)
+	}
 	firstTransport := &http.Transport{TLSClientConfig: &tls.Config{
 		RootCAs: firstRoots, Certificates: []tls.Certificate{firstClient}, MinVersion: tls.VersionTLS12,
 	}}
 	secondTransport := &http.Transport{TLSClientConfig: &tls.Config{
-		RootCAs: secondRoots, Certificates: []tls.Certificate{secondClient}, MinVersion: tls.VersionTLS12,
+		RootCAs: secondRoots, Certificates: []tls.Certificate{secondClient},
+		ServerName: "app.example.test", MinVersion: tls.VersionTLS12,
 	}}
 	defer firstTransport.CloseIdleConnections()
 	defer secondTransport.CloseIdleConnections()
@@ -183,7 +188,7 @@ func TestAdmissionLiveSamePathCARotationFencesPendingListener(t *testing.T) {
 			t.Fatal("requests did not enter listener verification")
 		}
 	}
-	if !seen[firstAddr] || !seen[secondAddr] {
+	if !seen[firstListen] || !seen[secondListen] {
 		t.Fatalf("verification holds = %v", seen)
 	}
 	if err := os.WriteFile(firstCA, replacementCA, 0o600); err != nil {

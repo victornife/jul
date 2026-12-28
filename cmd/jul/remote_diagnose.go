@@ -22,6 +22,7 @@ type remoteDiagnoseFlags struct {
 	method, scheme, host, path, listen, requestID, intended string
 	question                                                string
 	pool, poolScheme                                        string
+	pacingDirection                                         string
 	transport, streamRef                                    string
 	routeID                                                 string
 	windowSeconds                                           int
@@ -48,8 +49,9 @@ func newRemoteDiagnoseFlagSet() (*flag.FlagSet, *remoteCommon, *remoteDiagnoseFl
 	fs.StringVar(&f.scheme, "scheme", "", "request scheme: http (default) or https for TLS")
 	// Empty sends no question, so the route question also works against a
 	// server that predates the field.
-	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, waf, waf_verify, reload, disk, tls, backend_tls, grpc, grpc_stream, stream, triage, lifecycle, change, auth, pressure, admission, discovery, or http3")
-	fs.StringVar(&f.pool, "pool", "", "named serving upstream for --question upstream, backend_tls, triage, discovery, grpc_stream, or stream")
+	fs.StringVar(&f.question, "question", "", "what to diagnose: route (default), cache, upstream, traffic, pacing_pool, waf, waf_verify, reload, disk, tls, backend_tls, grpc, grpc_stream, stream, triage, lifecycle, change, auth, pressure, admission, discovery, or http3")
+	fs.StringVar(&f.pool, "pool", "", "named pacing pool for --question pacing_pool, or named serving upstream")
+	fs.StringVar(&f.pacingDirection, "pacing-direction", "", "download or upload for --question pacing_pool")
 	fs.StringVar(&f.routeID, "route-id", "", "stable route identifier for tls, backend_tls, triage, change, auth, or long-lived diagnosis")
 	fs.StringVar(&f.transport, "transport", "", "tcp or udp for L4 stream diagnosis")
 	fs.StringVar(&f.streamRef, "stream-ref", "", "Jul-Stream-Reference from a native gRPC call")
@@ -96,6 +98,13 @@ func cmdRemoteDiagnose(args []string) int {
 	common := *commonPtr
 	question := strings.ToLower(strings.TrimSpace(f.question))
 	upstreamQuestion := question == adminapi.DiagnosisQuestionUpstream
+	pacingPoolQuestion := question == adminapi.DiagnosisQuestionPacingPool
+	if !pacingPoolQuestion && f.pacingDirection != "" {
+		return renderUsageError(common.json, "diagnose", "--pacing-direction applies to the pacing_pool question only")
+	}
+	if pacingPoolQuestion && (strings.TrimSpace(f.pool) == "" || (f.pacingDirection != "download" && f.pacingDirection != "upload")) {
+		return renderUsageError(common.json, "diagnose", "pacing_pool requires --pool and --pacing-direction download or upload")
+	}
 	wafQuestion := question == adminapi.DiagnosisQuestionWAF
 	wafVerifyQuestion := question == adminapi.DiagnosisQuestionWAFVerify
 	reloadQuestion := question == adminapi.DiagnosisQuestionReload
@@ -165,7 +174,7 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderUsageError(common.json, "diagnose", "--pool is required for the "+question+" question")
 	}
 	standalone := reloadQuestion || wafQuestion || wafVerifyQuestion || tlsQuestion || backendTLSQuestion || triageQuestion || authQuestion ||
-		pressureQuestion || admissionQuestion || discoveryQuestion || http3Question || longLived || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
+		pressureQuestion || admissionQuestion || discoveryQuestion || http3Question || longLived || pacingPoolQuestion || upstreamQuestion && strings.TrimSpace(f.requestID) == ""
 	if !standalone && (strings.TrimSpace(f.host) == "" || strings.TrimSpace(f.path) == "") {
 		return renderUsageError(common.json, "diagnose", "--host and --path are required")
 	}
@@ -200,7 +209,7 @@ func cmdRemoteDiagnose(args []string) int {
 		RequestID: f.requestID, IntendedTarget: f.intended,
 		SentUnder: optionalTarget(f.sentVersion, f.sentBoot),
 		Target:    optionalTarget(f.targetVersion, f.targetBoot),
-		Pool:      f.pool, PoolScheme: f.poolScheme,
+		Pool:      f.pool, PoolScheme: f.poolScheme, PacingDirection: f.pacingDirection,
 		EventID: f.eventID, TraceID: f.traceID, ApplyID: f.applyID, SNI: f.sni, TLSCheck: f.tlsCheck,
 		RouteID: f.routeID, WindowSec: f.windowSeconds,
 		Transport: f.transport, StreamRef: f.streamRef,
@@ -236,12 +245,15 @@ func cmdRemoteDiagnose(args []string) int {
 		return renderRemoteError(common.json, "diagnose", err, r.RequestID)
 	}
 	switch question {
-	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionBackendTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionLifecycle, adminapi.DiagnosisQuestionChange, adminapi.DiagnosisQuestionAuth,
+	case adminapi.DiagnosisQuestionUpstream, adminapi.DiagnosisQuestionTraffic, adminapi.DiagnosisQuestionPacingPool, adminapi.DiagnosisQuestionWAF, adminapi.DiagnosisQuestionReload, adminapi.DiagnosisQuestionDisk, adminapi.DiagnosisQuestionTLS, adminapi.DiagnosisQuestionBackendTLS, adminapi.DiagnosisQuestionGRPC, adminapi.DiagnosisQuestionTriage, adminapi.DiagnosisQuestionLifecycle, adminapi.DiagnosisQuestionChange, adminapi.DiagnosisQuestionAuth,
 		adminapi.DiagnosisQuestionPressure, adminapi.DiagnosisQuestionAdmission, adminapi.DiagnosisQuestionDiscovery,
 		adminapi.DiagnosisQuestionHTTP3, adminapi.DiagnosisQuestionWAFVerify, adminapi.DiagnosisQuestionGRPCStream, adminapi.DiagnosisQuestionStream:
 		if d.Scope.Question != question {
 			return renderRemoteError(common.json, "diagnose", errors.New("the server answered a different diagnosis question"), r.RequestID)
 		}
+	}
+	if pacingPoolQuestion && (d.Scope.Pool != strings.TrimSpace(req.Pool) || d.Scope.PacingDirection != req.PacingDirection) {
+		return renderRemoteError(common.json, "diagnose", errors.New("the server described a different pacing pool"), r.RequestID)
 	}
 	if common.json {
 		return writeJSON(map[string]any{"command": "diagnose", "ok": true, "diagnosis": d, "error": nil}, 0)
@@ -421,8 +433,27 @@ func renderDiagnosis(w io.Writer, d adminapi.Diagnosis) {
 		case ev.Traffic != nil:
 			t := ev.Traffic
 			fmt.Fprintf(w, "Observed %s: %s (%s) at %s; client status %d\n", t.Control, t.Decision, t.Category, t.Phase, ev.Status)
+			if t.Tier != "" {
+				fmt.Fprintf(w, "  Budget tier: %s\n", t.Tier)
+			}
+			if t.Pool != "" {
+				fmt.Fprintf(w, "  Pacing pool: %s\n", t.Pool)
+			}
 			if t.RoutePolicyBound {
 				fmt.Fprintln(w, "  Current route rate policy matched the recorded local decision.")
+			}
+		case ev.PacingPool != nil:
+			p := ev.PacingPool
+			lending := "off"
+			if p.LendUnusedCapacity {
+				lending = "on"
+			}
+			fmt.Fprintf(w, "Observed %s pool %s at %s: lending %s; configured reservation %d B/s; %d reserved-demand readiness events\n",
+				p.Direction, p.Pool, ev.Time, lending, p.ReservedRateBytesPerSecond, p.ReservedDemandReadyEvents)
+			if p.ShareReductionFreshness == "current" {
+				fmt.Fprintf(w, "  Shared scheduler rate fell by %d B/s at %s.\n", p.SharedRateReductionBytesPerSecond, p.LastShareReductionAt)
+			} else if p.ShareReductionFreshness != "" {
+				fmt.Fprintf(w, "  Shared scheduler rate reduction evidence: %s (%d-second window).\n", p.ShareReductionFreshness, p.ShareReductionWindowSec)
 			}
 		case ev.WAF != nil:
 			e := ev.WAF

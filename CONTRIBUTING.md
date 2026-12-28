@@ -50,6 +50,24 @@ technical merit aligned with the project's vision.
    `internal/admin`, or `internal/upstream` — those packages carry the
    concurrency-sensitive apply/reload and admission paths.
 
+### Hosted PR validation
+
+The hosted `coverage gate` reports the combined CI result. The full suite
+covers product code, build tags, dependencies, workflow changes, and diffs
+outside the editorial allowlist. Codecov enforces the 90% patch target.
+
+Regular-file edits limited to the public website's editorial files, this
+guide, or the code of conduct qualify for the shorter suite. Eligibility
+requires the exact PR merge diff and active `main` rules requiring
+`coverage gate` from GitHub Actions and `codecov/patch` from Codecov. The
+shorter suite still validates documentation, builds and tests the Console,
+uploads Console coverage, and checks the public website in a browser. Add
+the `ci-full` label before a new PR run to request full validation.
+
+The weekly `CI timing` workflow publishes median and 90th-percentile
+latency, runner queue time, cancellations, and reruns. Maintainers can run
+it on demand from Actions and download the sample data for comparisons.
+
 ### Git hooks (optional local gate parity)
 
 Repo-managed Git hooks mirror the CI **fast** gates so common failures surface
