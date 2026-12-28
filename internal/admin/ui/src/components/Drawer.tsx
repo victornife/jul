@@ -28,7 +28,11 @@ export function Drawer({ title, subtitle, onClose, closeLabel, children, footer 
 
   useEffect(() => {
     function onKey(e: KeyboardEvent): void {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
+      const topDialog = dialogs.item(dialogs.length - 1);
+      if (!topDialog.contains(panelRef.current)) return;
+      onClose();
     }
     window.addEventListener("keydown", onKey);
     return () => {

@@ -8,6 +8,7 @@ import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Drawer } from "@/components/Drawer.tsx";
 import { ForbiddenAction } from "@/components/ForbiddenAction.tsx";
+import { ConfirmDialog } from "@/components/ConfirmDialog.tsx";
 import { usePermission } from "@/auth/usePermission.ts";
 import {
   captureAdminIdentity,
@@ -187,6 +188,12 @@ export interface TrafficControlEditorProps {
   readonly onClose: () => void;
 }
 
+interface DiscardConfirmation {
+  readonly title: string;
+  readonly message: string;
+  readonly onConfirm: () => void;
+}
+
 export function TrafficControlEditor({ kind, current, onClose }: TrafficControlEditorProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -196,6 +203,7 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
   const batch = useRunPatchBatch();
   const [localError, setLocalError] = useState<string | null>(null);
   const [cacheReviewing, setCacheReviewing] = useState(false);
+  const [discardConfirmation, setDiscardConfirmation] = useState<DiscardConfirmation | null>(null);
 
   const routes = useQuery({ queryKey: ["routes"], queryFn: fetchRoutes });
   const overview = useQuery({
@@ -499,22 +507,90 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
     }
   };
 
-  const selectServer = (next: ServerLimitsProjection): void => {
-    const dirty =
-      limitBaseline !== null &&
-      buildServerLimitsPatch(selectedRoute ?? next, limitBaseline, serverLimits) !== null;
-    if (
-      dirty &&
-      !window.confirm("Changing server will discard unsaved Limits & Timeouts edits. Continue?")
-    ) {
-      return;
-    }
+  const applyServer = (next: ServerLimitsProjection): void => {
     const seeded = seedServerLimits(next);
     setTargetServerKey(serverTargetKey(next));
     setLimitBaseline(seeded);
     setServerLimits(seeded);
     setReferenceLimits((previous) => ({ ...previous, ...seeded }));
     clearErrors();
+  };
+
+  const selectServer = (next: ServerLimitsProjection): void => {
+    const dirty =
+      limitBaseline !== null &&
+      buildServerLimitsPatch(selectedRoute ?? next, limitBaseline, serverLimits) !== null;
+    if (dirty) {
+      setDiscardConfirmation({
+        title: "Discard unsaved edits?",
+        message: "Changing server will discard the unsaved Limits & Timeouts edits.",
+        onConfirm: () => {
+          applyServer(next);
+        },
+      });
+      return;
+    }
+    applyServer(next);
+  };
+
+  const applyPostRoute = (key: string): void => {
+    const choice = postRoutes.find((item) => item.key === key);
+    setPostRouteKey(key);
+    setPostRouteEnabled(choice?.loc.download_pacing_post ?? false);
+    setPostRouteBaseline(
+      choice === undefined
+        ? null
+        : {
+            enabled: choice.loc.download_pacing_post ?? false,
+            version: choice.route.base_version,
+          },
+    );
+    clearErrors();
+  };
+
+  const selectPostRoute = (key: string): void => {
+    if (postRouteDirty) {
+      setDiscardConfirmation({
+        title: "Discard unsaved route edit?",
+        message: "Changing route will discard the unsaved POST pacing edit.",
+        onConfirm: () => {
+          applyPostRoute(key);
+        },
+      });
+      return;
+    }
+    applyPostRoute(key);
+  };
+
+  const applyUploadRoute = (key: string): void => {
+    const choice = uploadRoutes.find((item) => item.key === key);
+    const methods = normalizeUploadMethods(choice?.loc.upload_pacing_methods ?? []);
+    const timers: UploadRouteTimers = {
+      admissionTimeout: choice?.loc.upload_admission_timeout ?? "",
+      readStallTimeout: choice?.loc.upload_read_stall_timeout ?? "",
+      maxDuration: choice?.loc.upload_max_duration ?? "",
+    };
+    setUploadRouteKey(key);
+    setUploadRouteMethods(methods);
+    setUploadRouteTimers(timers);
+    setUploadRouteBaseline(
+      choice === undefined ? null : { methods, timers, version: choice.route.base_version },
+    );
+    clearErrors();
+  };
+
+  const selectUploadRoute = (key: string): void => {
+    if (uploadRouteDirty) {
+      setDiscardConfirmation({
+        title: "Discard unsaved route edit?",
+        message: "Changing route will discard the unsaved upload pacing edit.",
+        onConfirm: () => {
+          applyUploadRoute(key);
+        },
+      });
+      return;
+    }
+    applyUploadRoute(key);
   };
 
   const meta = TITLES[kind];
@@ -559,6 +635,7 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
     on ? [...values, value] : values.filter((item) => item !== value);
 
   return (
+    <>
     <Drawer
       title={`Edit ${meta.title.toLowerCase()}`}
       subtitle="Review the server-authoritative preview before applying."
@@ -760,27 +837,7 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
               <select
                 value={postRouteKey}
                 onChange={(event) => {
-                  if (
-                    postRouteDirty &&
-                    !window.confirm(
-                      "Changing route will discard the unsaved POST pacing edit. Continue?",
-                    )
-                  ) {
-                    return;
-                  }
-                  const key = event.target.value;
-                  const choice = postRoutes.find((item) => item.key === key);
-                  setPostRouteKey(key);
-                  setPostRouteEnabled(choice?.loc.download_pacing_post ?? false);
-                  setPostRouteBaseline(
-                    choice === undefined
-                      ? null
-                      : {
-                          enabled: choice.loc.download_pacing_post ?? false,
-                          version: choice.route.base_version,
-                        },
-                  );
-                  clearErrors();
+                  selectPostRoute(event.target.value);
                 }}
                 className="w-full rounded-md border border-jul-border bg-jul-surface px-3 py-1.5 text-sm text-jul-text"
               >
@@ -923,31 +980,7 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
               <select
                 value={uploadRouteKey}
                 onChange={(event) => {
-                  if (
-                    uploadRouteDirty &&
-                    !window.confirm(
-                      "Changing route will discard the unsaved upload pacing edit. Continue?",
-                    )
-                  ) {
-                    return;
-                  }
-                  const key = event.target.value;
-                  const choice = uploadRoutes.find((item) => item.key === key);
-                  const methods = normalizeUploadMethods(choice?.loc.upload_pacing_methods ?? []);
-                  const timers: UploadRouteTimers = {
-                    admissionTimeout: choice?.loc.upload_admission_timeout ?? "",
-                    readStallTimeout: choice?.loc.upload_read_stall_timeout ?? "",
-                    maxDuration: choice?.loc.upload_max_duration ?? "",
-                  };
-                  setUploadRouteKey(key);
-                  setUploadRouteMethods(methods);
-                  setUploadRouteTimers(timers);
-                  setUploadRouteBaseline(
-                    choice === undefined
-                      ? null
-                      : { methods, timers, version: choice.route.base_version },
-                  );
-                  clearErrors();
+                  selectUploadRoute(event.target.value);
                 }}
                 className="w-full rounded-md border border-jul-border bg-jul-surface px-3 py-1.5 text-sm text-jul-text"
               >
@@ -1413,5 +1446,23 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
         </div>
       </div>
     </Drawer>
+    {discardConfirmation ? (
+      <ConfirmDialog
+        title={discardConfirmation.title}
+        confirmLabel="Discard and switch"
+        danger
+        onCancel={() => {
+          setDiscardConfirmation(null);
+        }}
+        onConfirm={() => {
+          const pending = discardConfirmation;
+          setDiscardConfirmation(null);
+          pending.onConfirm();
+        }}
+      >
+        {discardConfirmation.message}
+      </ConfirmDialog>
+    ) : null}
+    </>
   );
 }

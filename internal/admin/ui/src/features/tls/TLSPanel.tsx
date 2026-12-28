@@ -18,6 +18,11 @@ import { MTLSEditor } from "@/features/tls/MTLSEditor.tsx";
 import { mtlsServerSummary } from "@/lib/mtls.ts";
 import { useRunPatch } from "@/lib/useRunPatch.ts";
 import { usePersistentState } from "@/lib/usePersistentState.ts";
+import {
+  certificateHasNoLiveData,
+  certificateIdentity,
+  certificateReviewPriority,
+} from "@/lib/certificates.ts";
 
 function daysLeftColor(days: number | undefined): string {
   if (days === undefined) return "text-jul-muted";
@@ -29,17 +34,31 @@ function daysLeftColor(days: number | undefined): string {
 function CertCard({ cert }: { readonly cert: CertProjection }) {
   const daysLeft = cert.days_left;
   const hasError = cert.error && cert.error.length > 0;
-  const cardBorder = hasError ? "border-jul-danger/60" : "border-jul-border";
+  const hasNoLiveData = certificateHasNoLiveData(cert);
+  const cardBorder = hasError
+    ? "border-jul-danger/60"
+    : hasNoLiveData
+      ? "border-jul-warning/60"
+      : "border-jul-border";
 
   return (
     <div className={`rounded-lg border ${cardBorder} bg-jul-surface p-4 space-y-3`}>
       {/* server names */}
       <div className="flex flex-wrap items-center gap-2">
-        {cert.server_names.map((sn) => (
-          <span key={sn} className="font-mono text-sm font-semibold text-jul-text">
-            {sn}
+        {cert.server_names.length > 0 ? (
+          cert.server_names.map((sn) => (
+            <span key={sn} className="font-mono text-sm font-semibold text-jul-text">
+              {sn}
+            </span>
+          ))
+        ) : (
+          <span className="font-mono text-sm font-semibold text-jul-text">Unnamed certificate</span>
+        )}
+        {hasNoLiveData && (
+          <span className="rounded-full bg-jul-warning/15 px-2 py-0.5 text-xs font-medium text-jul-warning">
+            No live data
           </span>
-        ))}
+        )}
         <span
           className={`ml-auto rounded-full px-2 py-0.5 text-xs font-medium ${
             cert.source === "acme"
@@ -64,6 +83,14 @@ function CertCard({ cert }: { readonly cert: CertProjection }) {
             <dt className="text-jul-muted">Status</dt>
             <dd className="col-span-1 sm:col-span-2 text-jul-text">
               {cert.state ?? (cert.not_after ? "available" : "unknown")}
+            </dd>
+          </>
+        )}
+        {hasNoLiveData && (
+          <>
+            <dt className="text-jul-warning">Live data</dt>
+            <dd className="col-span-1 text-jul-warning sm:col-span-2">
+              No installed-certificate metadata is available yet.
             </dd>
           </>
         )}
@@ -297,16 +324,41 @@ function CertTable({ certs }: { readonly certs: CertProjection[] }) {
         <thead className="bg-jul-surface text-jul-muted">
           <tr>
             <th className="px-4 py-2 text-left font-semibold">Server Names</th>
-            <th className="px-4 py-2 text-left font-semibold">Source</th>
+            <th
+              className="px-4 py-2 text-left font-semibold"
+              aria-sort={
+                sortBy === "source" ? (sortDir === "asc" ? "ascending" : "descending") : "none"
+              }
+            >
+              <button
+                type="button"
+                className="select-none"
+                aria-label="Sort by certificate source"
+                onClick={() => {
+                  toggle("source");
+                }}
+              >
+                Source {sortBy === "source" ? (sortDir === "asc" ? "↑" : "↓") : ""}
+              </button>
+            </th>
             <th className="px-4 py-2 text-left font-semibold">Issuer</th>
             <th className="px-4 py-2 text-left font-semibold">Expires</th>
             <th
-              className="px-4 py-2 text-left font-semibold cursor-pointer select-none"
-              onClick={() => {
-                toggle("days_left");
-              }}
+              className="px-4 py-2 text-left font-semibold"
+              aria-sort={
+                sortBy === "days_left" ? (sortDir === "asc" ? "ascending" : "descending") : "none"
+              }
             >
-              Days left {sortBy === "days_left" ? (sortDir === "asc" ? "↑" : "↓") : ""}
+              <button
+                type="button"
+                className="select-none"
+                aria-label="Sort by days left"
+                onClick={() => {
+                  toggle("days_left");
+                }}
+              >
+                Days left {sortBy === "days_left" ? (sortDir === "asc" ? "↑" : "↓") : ""}
+              </button>
             </th>
             <th className="px-4 py-2 text-left font-semibold">Status</th>
           </tr>
@@ -358,7 +410,14 @@ function CertTable({ certs }: { readonly certs: CertProjection[] }) {
                 <td className="px-4 py-2 font-mono text-jul-text">{cert.issuer || "—"}</td>
                 <td className="px-4 py-2 font-mono text-jul-text">{cert.not_after || "—"}</td>
                 <td className={`px-4 py-2 font-semibold ${daysLeftColor(dl)}`}>{dl ?? "—"}</td>
-                <td className={`px-4 py-2 font-semibold ${statusClass}`}>{statusText}</td>
+                <td className={`px-4 py-2 font-semibold ${statusClass}`}>
+                  <span>{statusText}</span>
+                  {unknown && (
+                    <span className="ml-2 rounded-full bg-jul-warning/15 px-2 py-0.5 text-jul-warning">
+                      No live data
+                    </span>
+                  )}
+                </td>
               </tr>
             );
           })}
@@ -380,6 +439,10 @@ export function TLSPanel() {
   if (isError || !data)
     return <PanelError error={error} resource="TLS info" onRetry={() => void refetch()} />;
   const expiringSoon = data.filter((c) => c.days_left !== undefined && c.days_left <= 30);
+  const missingLiveData = data.filter(certificateHasNoLiveData);
+  const reviewedCards = [...data].sort(
+    (a, b) => certificateReviewPriority(a) - certificateReviewPriority(b),
+  );
 
   return (
     <div className="space-y-6">
@@ -427,13 +490,30 @@ export function TLSPanel() {
         </div>
       )}
 
+      {missingLiveData.length > 0 && (
+        <div
+          className="rounded-lg border border-jul-warning/40 bg-jul-warning/10 px-4 py-3 text-sm text-jul-warning"
+          role="alert"
+          aria-label="Certificates with no live data"
+        >
+          <strong>
+            {missingLiveData.length} certificate{missingLiveData.length > 1 ? "s" : ""} with no live
+            data:
+          </strong>{" "}
+          {missingLiveData.map(certificateIdentity).join(", ")}. Jul has not reported installed
+          certificate metadata for{" "}
+          {missingLiveData.length > 1 ? "these listeners" : "this listener"}. Check the listener and
+          certificate issuance or file state below.
+        </div>
+      )}
+
       {data.length === 0 ? (
         <p className="text-jul-muted text-sm">
           No TLS-enabled server blocks. Use “New TLS server” to add one.
         </p>
       ) : viewMode === "cards" ? (
         <div className="grid gap-4 sm:grid-cols-2">
-          {data.map((cert, i) => (
+          {reviewedCards.map((cert, i) => (
             <CertCard key={`${cert.server_names.join(",")}-${String(i)}`} cert={cert} />
           ))}
         </div>

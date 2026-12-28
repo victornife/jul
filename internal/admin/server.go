@@ -556,6 +556,11 @@ type Deps struct {
 	// when a staged restart is pending. This is the structured source of truth
 	// for the overview banner and the /api/config/pending-restart endpoint.
 	PendingRestart func() *PendingRestartStatus
+	// PendingRestartOverview is the inexpensive cached projection for
+	// Runtime Overview. It must not refresh the source or marker state. Apply,
+	// discard and the dedicated pending-restart endpoint continue to use the
+	// synchronous PendingRestart callback above.
+	PendingRestartOverview func() *PendingRestartStatus
 	// LastManagedApply returns the terminal outcome of the most recent managed
 	// apply, including async restoration state (H-05). Nil when no apply has
 	// finalized since startup.
@@ -610,6 +615,13 @@ type Deps struct {
 	// admin endpoint consults it before any side effect (§15); the Console
 	// banner and the runtime overview surface it read-only.
 	Authority func() ConfigAuthorityStatus
+
+	// AuthorityOverviewInitial seeds the Overview's asynchronous authority
+	// projection with a startup-validated value. Production wiring supplies it
+	// so passive polls never need to reread and validate the source before the
+	// first response. Nil preserves synchronous Authority behavior for
+	// embedding callers and tests without a lifecycle composition root.
+	AuthorityOverviewInitial *ConfigAuthorityStatus
 
 	// AuthorityForConfig uses an already-read source for file-owned validation,
 	// so a proposal's final source and authority checks share one snapshot.
@@ -792,6 +804,27 @@ type Server struct {
 	// diagnoseRouters holds the routing table compiled for the current serving
 	// generation, so diagnoses of one generation compile it once.
 	diagnoseRouters diagnoseRouterCache
+	// pendingRestartCache keeps expensive source parsing and secret resolution
+	// off the Overview polling path. File identity and serving generation
+	// changes trigger an async refresh; the result remains available to callers
+	// while the next snapshot is being prepared.
+	pendingRestartMu            sync.Mutex
+	pendingRestartValue         []string
+	pendingRestartCheckedAt     time.Time
+	pendingRestartRefreshing    bool
+	pendingRestartGeneration    uint64
+	pendingRestartFileExists    bool
+	pendingRestartFileSize      int64
+	pendingRestartFileModTimeNS int64
+	authorityMu                 sync.Mutex
+	authorityValue              ConfigAuthorityStatus
+	authorityReady              bool
+	authorityCheckedAt          time.Time
+	authorityRefreshing         bool
+	authorityGeneration         uint64
+	authorityFileExists         bool
+	authorityFileSize           int64
+	authorityFileModTimeNS      int64
 
 	applyMu sync.Mutex
 	// postureMu serializes API and scrape-driven evaluations of the same
@@ -947,6 +980,16 @@ func New(cfg config.AdminConfig, log *slog.Logger, deps Deps) *Server {
 	}
 	s.hist.configPath = deps.ConfigPath
 	s.audit.publicTokenID = s.publicTokenID
+	if deps.AuthorityOverviewInitial != nil {
+		s.authorityValue = *deps.AuthorityOverviewInitial
+		s.authorityReady = true
+		s.authorityCheckedAt = time.Now()
+		s.authorityFileExists, s.authorityFileSize, s.authorityFileModTimeNS =
+			pendingRestartFileStamp(deps.ConfigPath)
+		if deps.LiveSnapshot != nil {
+			s.authorityGeneration = deps.LiveSnapshot().Generation
+		}
+	}
 	if cfg.TLS != nil && cfg.TLS.Enabled {
 		provider, err := server.NewSingleCertProvider(cfg.TLS.Cert, cfg.TLS.Key)
 		if err != nil {

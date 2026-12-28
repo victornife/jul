@@ -676,7 +676,10 @@ export const OverviewSchema = z.object({
   product: z.string(),
   version: z.string(),
   boot_id: z.string().optional(),
-  status: z.array(FeatureStatusSchema),
+  status: z
+    .array(FeatureStatusSchema)
+    .nullable()
+    .transform((rows) => rows ?? []),
   inspection: z
     .object({
       configured: z

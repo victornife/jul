@@ -62,6 +62,45 @@ func TestConsoleHealthMethodNotAllowed(t *testing.T) {
 	}
 }
 
+func TestConsoleHealthDegradesOnHighLatency(t *testing.T) {
+	s := newTestServer(t, config.AdminConfig{}, Deps{})
+	s.health.observe(14000, http.StatusOK)
+	rr := httptest.NewRecorder()
+	s.handleConsoleHealth(rr, httptest.NewRequest(http.MethodGet, "/api/admin/health", nil))
+	var out struct {
+		Status  string  `json:"status"`
+		Latency float64 `json:"latency_p95"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != "degraded" || out.Latency != 14000 {
+		t.Fatalf("slow console health = %+v", out)
+	}
+}
+
+func TestConsoleHealthExcludesSSEConnectionLifetime(t *testing.T) {
+	s := newTestServer(t, config.AdminConfig{}, Deps{})
+	handler := s.observeConsole(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/events", nil))
+	handler.ServeHTTP(
+		httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodGet, "/api/observability/logs/stream", nil),
+	)
+	requests, errors, p50, p95, p99 := s.health.snapshot()
+	if requests != 0 || errors != 0 || p50 != 0 || p95 != 0 || p99 != 0 {
+		t.Fatalf("stream requests entered latency samples: %d %d %.1f %.1f %.1f", requests, errors, p50, p95, p99)
+	}
+
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	requests, _, _, _, _ = s.health.snapshot()
+	if requests != 1 {
+		t.Fatalf("ordinary request count = %d, want 1", requests)
+	}
+}
+
 // ── /api/admin/client-errors (Milestone 5.7) ─────────────────────────────────
 
 func TestClientErrorReportRedactsAndStores(t *testing.T) {
@@ -642,5 +681,30 @@ func TestRuntimeOverviewIncludesPendingRestartStatus(t *testing.T) {
 	}
 	if out.PendingRestartStatus.StagedVersion != "staged-v" {
 		t.Errorf("staged_version = %q, want staged-v", out.PendingRestartStatus.StagedVersion)
+	}
+}
+
+func TestRuntimeOverviewUsesCachedPendingRestartProjection(t *testing.T) {
+	fresh, cached := 0, 0
+	status := &PendingRestartStatus{Managed: true, Staged: true, StagedVersion: "staged-v"}
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		PendingRestart: func() *PendingRestartStatus {
+			fresh++
+			return status
+		},
+		PendingRestartOverview: func() *PendingRestartStatus {
+			cached++
+			return status
+		},
+	})
+	for range 20 {
+		rr := httptest.NewRecorder()
+		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"staged_version":"staged-v"`) {
+			t.Fatalf("runtime overview: %d %s", rr.Code, rr.Body.String())
+		}
+	}
+	if fresh != 0 || cached != 20 {
+		t.Fatalf("pending restart projections: fresh=%d cached=%d, want 0/20", fresh, cached)
 	}
 }

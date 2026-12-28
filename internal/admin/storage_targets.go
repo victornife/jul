@@ -28,7 +28,13 @@ func (s *Server) StorageTargets() []StorageTarget {
 	if pluginUploadEnabled(cfg) && cfg.PluginUploadMaxSize > 0 {
 		out = append(out, StorageTarget{Category: "plugin_upload", Path: normalizePluginUploadDir(cfg.PluginUploadDir)})
 	}
-	if s.hist.enabled() && s.currentAuthority().Mode == "managed" {
+	mode := ""
+	if s.deps.AuthorityOverviewInitial != nil {
+		mode = s.deps.AuthorityOverviewInitial.Mode
+	} else {
+		mode = s.currentAuthority().Mode
+	}
+	if s.hist.enabled() && mode == "managed" {
 		out = append(out, StorageTarget{Category: "config_history", Path: s.hist.dir})
 	}
 	return out

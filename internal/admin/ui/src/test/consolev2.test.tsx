@@ -65,6 +65,15 @@ describe("OverviewSchema", () => {
     expect(() => OverviewSchema.parse({ product: "x" })).toThrow();
   });
 
+  it("treats a null capability list as an empty status inventory", () => {
+    const result = OverviewSchema.parse({
+      product: "Jul.IA",
+      version: "1.0.0",
+      status: null,
+    });
+    expect(result.status).toEqual([]);
+  });
+
   it("parses an optional stream_status reload outcome", () => {
     const result = OverviewSchema.parse({
       product: "Jul.IA",
@@ -510,6 +519,14 @@ describe("RoutesPanel", () => {
     expect(await screen.findByText("proxy")).toBeInTheDocument();
   });
 
+  it("opens a route row from the keyboard", async () => {
+    render(<RoutesPanel />, { wrapper: Wrapper });
+    const row = await screen.findByRole("row", { name: "Open prefix /api" });
+    expect(row).toHaveAttribute("tabindex", "0");
+    fireEvent.keyDown(row, { key: "Enter" });
+    expect(await screen.findByRole("dialog", { name: "prefix /api" })).toBeVisible();
+  });
+
   it("renders auth badge where configured", async () => {
     render(<RoutesPanel />, { wrapper: Wrapper });
     expect(await screen.findByText("auth")).toBeInTheDocument();
@@ -670,6 +687,7 @@ describe("AppsPanel", () => {
 // ── TLSPanel expiry colour logic ──────────────────────────────────────────────
 
 import { TLSPanel } from "@/features/tls/TLSPanel.tsx";
+import { Layout } from "@/app/Layout.tsx";
 
 describe("TLSPanel", () => {
   beforeEach(() => {
@@ -804,11 +822,47 @@ describe("TLSPanel", () => {
     expect(within(row("valid.test")).getByText("ok")).toBeInTheDocument();
     expect(within(row("expired.test")).getByText("expired")).toBeInTheDocument();
     expect(within(table).getAllByRole("row")[1]).toHaveTextContent("expired.test");
-    fireEvent.click(within(table).getByText(/Days left/));
+    const sort = within(table).getByRole("button", { name: "Sort by days left" });
+    fireEvent.click(sort);
+    expect(sort.closest("th")).toHaveAttribute("aria-sort", "descending");
     expect(within(table).getAllByRole("row").at(-1)).toHaveTextContent("expired.test");
     fireEvent.click(screen.getByRole("button", { name: "Cards" }));
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
     expect(screen.getByText("pending")).toBeInTheDocument();
+  });
+});
+
+describe("Console layout scrolling", () => {
+  it("keeps page scrolling inside one main region in the top layout", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            product: "Jul.IA",
+            version: "test",
+            status: [],
+          }),
+      }),
+    );
+    localStorage.setItem("jul_pref:nav_layout", JSON.stringify("top"));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <Routes>
+            <Route element={<Layout />}>
+              <Route index element={<div>Overview content</div>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const main = screen.getByRole("main");
+    expect(main).toHaveClass("min-h-0", "overflow-auto");
+    expect(main.parentElement).toHaveClass("h-screen", "overflow-hidden");
   });
 });
 

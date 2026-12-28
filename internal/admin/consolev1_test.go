@@ -6,11 +6,13 @@ package admin
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +20,198 @@ import (
 	"jul/internal/observability"
 	"jul/internal/server"
 )
+
+func TestRuntimeOverviewUsesLiveSnapshotWhenSourceUnavailable(t *testing.T) {
+	live := &config.Config{Servers: []config.ServerConfig{{
+		Listen: ":8080",
+		Locations: []config.LocationConfig{{
+			Match:     config.MatchConfig{Type: "prefix", Path: "/"},
+			ProxyPass: "http://backend",
+		}},
+	}}}
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		LoadConfig: func() (*config.Config, error) {
+			return nil, errors.New("config source unavailable")
+		},
+		LiveSnapshot: func() server.LiveSnapshot {
+			return server.LiveSnapshot{RawConfig: live, EffectiveConfig: live}
+		},
+	})
+
+	rr := httptest.NewRecorder()
+	s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("runtime overview: %d %s", rr.Code, rr.Body.String())
+	}
+	var overview RuntimeOverview
+	if err := json.Unmarshal(rr.Body.Bytes(), &overview); err != nil {
+		t.Fatal(err)
+	}
+	if len(overview.Status) == 0 {
+		t.Fatalf("live status unavailable after source failure: %s", rr.Body.String())
+	}
+}
+
+func TestRuntimeOverviewDoesNotBlockOnPendingRestartRefresh(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	live := server.LiveSnapshot{Generation: 1, RawConfig: &config.Config{}}
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		LiveSnapshot: func() server.LiveSnapshot { return live },
+		PendingRestartCheck: func(server.LiveSnapshot) []string {
+			close(entered)
+			<-release
+			return []string{"cache"}
+		},
+	})
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rr := httptest.NewRecorder()
+		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+		done <- rr
+	}()
+
+	select {
+	case rr := <-done:
+		if rr.Code != http.StatusOK {
+			t.Fatalf("runtime overview: %d %s", rr.Code, rr.Body.String())
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Overview blocked on pending-restart refresh")
+	}
+	select {
+	case <-entered:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("pending-restart refresh did not start")
+	}
+	close(release)
+
+	deadline := time.Now().Add(time.Second)
+	for {
+		rr := httptest.NewRecorder()
+		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+		if strings.Contains(rr.Body.String(), `"pending_restart":["cache"]`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("refreshed pending restart not published: %s", rr.Body.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRuntimeOverviewCachesAuthorityOffPollingPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jul.toml")
+	if err := os.WriteFile(path, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	live := server.LiveSnapshot{Generation: 1, RawConfig: &config.Config{}}
+	initial := ConfigAuthorityStatus{
+		Mode:        "file_owned",
+		Source:      "config_source",
+		ConfigState: "file_owned_clean",
+	}
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		ConfigPath:               path,
+		AuthorityOverviewInitial: &initial,
+		LiveSnapshot: func() server.LiveSnapshot {
+			return live
+		},
+		Authority: func() ConfigAuthorityStatus {
+			if calls.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
+			return ConfigAuthorityStatus{
+				Mode:        "file_owned",
+				Source:      "config_source",
+				ConfigState: "file_owned_clean",
+			}
+		},
+	})
+
+	for range 4 {
+		rr := httptest.NewRecorder()
+		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+		if rr.Code != http.StatusOK ||
+			!strings.Contains(rr.Body.String(), `"config_authority":"file_owned"`) {
+			t.Fatalf("initial authority: %d %s", rr.Code, rr.Body.String())
+		}
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("authority assessments for unchanged source = %d, want 0", got)
+	}
+
+	if err := os.WriteFile(path, []byte("changed-source\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rr := httptest.NewRecorder()
+		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+		done <- rr
+	}()
+	select {
+	case rr := <-done:
+		if rr.Code != http.StatusOK {
+			t.Fatalf("runtime overview: %d %s", rr.Code, rr.Body.String())
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Overview blocked on authority refresh")
+	}
+	<-entered
+	close(release)
+
+	deadline := time.Now().Add(time.Second)
+	for calls.Load() != 1 {
+		rr := httptest.NewRecorder()
+		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+		if time.Now().After(deadline) {
+			t.Fatal("source change did not schedule authority refresh")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestTLSProjectionUsesLiveSnapshotWhenSourceUnavailable(t *testing.T) {
+	live := &config.Config{Servers: []config.ServerConfig{{
+		Listen:      ":443",
+		ServerNames: []string{"example.test"},
+		TLS:         &config.TLSConfig{Enabled: true},
+	}}}
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		LoadConfig: func() (*config.Config, error) {
+			return nil, errors.New("config source unavailable")
+		},
+		LiveSnapshot: func() server.LiveSnapshot {
+			return server.LiveSnapshot{RawConfig: live, EffectiveConfig: live}
+		},
+		Certs: func() []CertStatus {
+			return []CertStatus{{
+				Listen:      ":443",
+				ServerNames: []string{"example.test"},
+				NotAfter:    time.Now().Add(time.Hour),
+			}}
+		},
+	})
+
+	rr := httptest.NewRecorder()
+	s.handleTLS(rr, httptest.NewRequest(http.MethodGet, "/api/tls", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("TLS projection: %d %s", rr.Code, rr.Body.String())
+	}
+	var certs []CertProjection
+	if err := json.Unmarshal(rr.Body.Bytes(), &certs); err != nil {
+		t.Fatal(err)
+	}
+	if len(certs) != 1 || certs[0].Listen != ":443" || certs[0].DaysLeft == nil {
+		t.Fatalf("live TLS projection unavailable: %+v", certs)
+	}
+}
 
 // validTOML returns a marshaled, validate-passing starter config for tests.
 func validTOML(t *testing.T, dir, listen string) []byte {
