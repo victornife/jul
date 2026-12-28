@@ -92,6 +92,132 @@ func TestDownloadPacingPluginGeneratedOverlongParity(t *testing.T) {
 	}
 }
 
+func TestDownloadPacingPluginGeneratedOverlongParityByBudget(t *testing.T) {
+	const declared = downloadbudget.MaxChunk + 1000
+	payload := bytes.Repeat([]byte("x"), 160<<10)
+	length := fmt.Sprint(declared)
+
+	type responseResult struct {
+		status int
+		body   []byte
+		err    string
+	}
+	request := func(t *testing.T, handler http.Handler) responseResult {
+		t.Helper()
+		server := httptest.NewUnstartedServer(handler)
+		server.EnableHTTP2 = true
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		response, err := server.Client().Get(server.URL)
+		if err != nil {
+			return responseResult{err: err.Error()}
+		}
+		body, readErr := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		message := ""
+		if readErr != nil {
+			message = readErr.Error()
+		}
+		return responseResult{status: response.StatusCode, body: body, err: message}
+	}
+
+	for _, abi := range bothABIs {
+		guest := hostGuest{
+			abi: abi, pages: 4,
+			fns: []hostFn{hfRespHdr, hfWriteBody},
+			data: map[int32][]byte{
+				64:  []byte("Content-Length"),
+				128: []byte(length),
+				192: payload,
+			},
+			body: seq(
+				call(0, 64, 14, 128, int32(len(length))),
+				call(1, 192, int32(len(payload))),
+				i32c(0),
+			),
+		}
+		pluginManager, _ := v2Manager(t, nil)
+		set := buildSet(t, pluginManager, map[string]config.PluginConfig{"stop": guest.config()})
+		plugin := set.Middleware("stop")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Error("short-circuited plugin reached the action")
+		}))
+		baseline := request(t, plugin)
+		if len(baseline.body) != int(declared) || baseline.err == "" {
+			t.Fatalf("%s native overlong response body=%d error=%q",
+				abi, len(baseline.body), baseline.err)
+		}
+
+		for _, scope := range []string{"flat", "global", "named"} {
+			t.Run(abi+"/"+scope, func(t *testing.T) {
+				parent := downloadbudget.Policy{Rate: 10 << 20, Burst: declared}
+				var (
+					budget downloadbudget.PacingBudget
+					close  func()
+				)
+				switch scope {
+				case "flat":
+					flat, err := downloadbudget.New(parent, 8, 8)
+					if err != nil {
+						t.Fatal(err)
+					}
+					budget, close = flat, flat.Close
+				default:
+					manager, err := downloadbudget.NewSubpoolManager(parent, 8, 8)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := manager.Configure(parent, []downloadbudget.SubpoolPolicy{{
+						Name:   "media",
+						Policy: parent,
+					}}); err != nil {
+						t.Fatal(err)
+					}
+					if scope == "named" {
+						budget, err = manager.Select("media")
+					} else {
+						budget, err = manager.SelectGlobal()
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					close = manager.Close
+				}
+				defer close()
+
+				pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+					WaitTimeout:          2 * time.Second,
+					WriteTimeout:         2 * time.Second,
+					RouteGETAdmission:    scope != "flat",
+					ConfiguredBurstFloor: scope != "flat",
+					OnSelection:          func(middleware.DownloadPacingSelection) {},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				served := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					ctx := downloadbudget.WithSelection(
+						r.Context(), downloadbudget.Selection{Pacer: budget},
+					)
+					pacing(plugin).ServeHTTP(w, r.WithContext(ctx))
+				})
+				got := request(t, served)
+				if got.status != baseline.status ||
+					!bytes.Equal(got.body, baseline.body) || got.err != baseline.err {
+					t.Fatalf("response differs from native: status %d/%d body %d/%d error %q/%q",
+						got.status, baseline.status, len(got.body), len(baseline.body), got.err, baseline.err)
+				}
+				if got.status != http.StatusOK || len(got.body) != int(declared) {
+					t.Fatalf("paced response status=%d body=%d error=%q",
+						got.status, len(got.body), got.err)
+				}
+				if charged := budget.Snapshot().ChargedBytes; charged != uint64(declared) {
+					t.Fatalf("charged=%d want=%d", charged, declared)
+				}
+			})
+		}
+	}
+}
+
 func TestDownloadPacingAllowsPluginRouteGeneratedResponse(t *testing.T) {
 	page := filepath.Join(t.TempDir(), "error.html")
 	if err := os.WriteFile(page, bytes.Repeat([]byte("x"), 160<<10), 0o600); err != nil {

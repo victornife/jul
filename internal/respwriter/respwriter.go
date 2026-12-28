@@ -317,7 +317,7 @@ type redirectWriter struct {
 }
 
 func (w redirectWriter) Write(body []byte) (int, error) {
-	return w.ResponseWriter.Write(body)
+	return WriteBufferedBody(w.ResponseWriter, w.request, body)
 }
 
 func writeBody(dst io.Writer, limit int, body []byte) (int, error) {
@@ -342,49 +342,18 @@ func writeBody(dst io.Writer, limit int, body []byte) (int, error) {
 	return total, nil
 }
 
-// WriteBufferedBody applies a requested chunk bound to a buffered body. The
-// caller must not have sent body bytes, and the header must still match the
-// committed header snapshot. Splitting an overlong body lets net/http apply its
-// ordinary Content-Length error at the exact boundary.
+// WriteBufferedBody splits a buffered first body write only if its length does
+// not exceed a declared nonzero Content-Length. The caller must not have sent
+// body bytes, and the header must still match the committed header snapshot.
 func WriteBufferedBody(dst http.ResponseWriter, request *http.Request, body []byte) (int, error) {
 	limit := writeChunkLimit(request)
 	if limit > 0 && len(body) > limit {
 		length, err := strconv.ParseUint(dst.Header().Get("Content-Length"), 10, 63)
-		if err == nil && length > 0 && uint64(len(body)) > length {
-			return writeBodyWithinLength(dst, limit, body, int64(length))
+		if err != nil || length == 0 || uint64(len(body)) <= length {
+			return writeBody(dst, limit, body)
 		}
-		return writeBody(dst, limit, body)
 	}
 	return dst.Write(body)
-}
-
-func writeBodyWithinLength(dst http.ResponseWriter, limit int, body []byte, length int64) (int, error) {
-	total := 0
-	remaining := length
-	for total < len(body) {
-		chunk := min(limit, len(body)-total)
-		if remaining > 0 {
-			chunk = min(chunk, int(min(remaining, int64(chunk))))
-		}
-		n, err := dst.Write(body[total : total+chunk])
-		if n < 0 || n > chunk {
-			return total, io.ErrShortWrite
-		}
-		total += n
-		remaining -= int64(n)
-		if remaining == 0 && total < len(body) {
-			if err := http.NewResponseController(dst).Flush(); err != nil {
-				return total, err
-			}
-		}
-		if err != nil {
-			return total, err
-		}
-		if n != chunk {
-			return total, io.ErrShortWrite
-		}
-	}
-	return total, nil
 }
 
 // BoundedBodyWriter applies a requested chunk bound to transformed body bytes.

@@ -95,70 +95,6 @@ func (w *recordedBodyWrites) Write(p []byte) (int, error) {
 	return w.ResponseRecorder.Write(p)
 }
 
-type scriptedBodyWriter struct {
-	*httptest.ResponseRecorder
-	writes     int
-	write      func(int, []byte) (int, error)
-	flushError error
-}
-
-func (w *scriptedBodyWriter) Write(p []byte) (int, error) {
-	w.writes++
-	return w.write(w.writes, p)
-}
-
-func (w *scriptedBodyWriter) FlushError() error { return w.flushError }
-
-func TestWriteBufferedBodyBoundaryErrors(t *testing.T) {
-	request := WithWriteChunkLimit(httptest.NewRequest(http.MethodGet, "/", nil), 4)
-	sentinel := errors.New("scripted")
-	for _, tc := range []struct {
-		name       string
-		writer     *scriptedBodyWriter
-		want       error
-		flushError bool
-	}{
-		{
-			name: "write error",
-			writer: &scriptedBodyWriter{ResponseRecorder: httptest.NewRecorder(),
-				write: func(int, []byte) (int, error) { return 1, sentinel }},
-			want: sentinel,
-		},
-		{
-			name: "short write",
-			writer: &scriptedBodyWriter{ResponseRecorder: httptest.NewRecorder(),
-				write: func(int, []byte) (int, error) { return 1, nil }},
-			want: io.ErrShortWrite,
-		},
-		{
-			name: "invalid count",
-			writer: &scriptedBodyWriter{ResponseRecorder: httptest.NewRecorder(),
-				write: func(_ int, p []byte) (int, error) { return len(p) + 1, nil }},
-			want: io.ErrShortWrite,
-		},
-		{
-			name: "flush error",
-			writer: &scriptedBodyWriter{
-				ResponseRecorder: httptest.NewRecorder(),
-				write: func(_ int, p []byte) (int, error) {
-					return len(p), nil
-				},
-				flushError: sentinel,
-			},
-			want:       sentinel,
-			flushError: true,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tc.writer.Header().Set("Content-Length", "5")
-			_, err := WriteBufferedBody(tc.writer, request, []byte("abcdefghij"))
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("error = %v, want %v", err, tc.want)
-			}
-		})
-	}
-}
-
 func TestWriteBufferedBodyContentLength(t *testing.T) {
 	for _, tc := range []struct {
 		name, length string
@@ -170,7 +106,7 @@ func TestWriteBufferedBodyContentLength(t *testing.T) {
 		{name: "exact length", length: "10", bounded: true, wantWrites: 3},
 		{name: "zero length", length: "0", bounded: true, wantWrites: 3},
 		{name: "invalid length", length: "invalid", bounded: true, wantWrites: 3},
-		{name: "overlong", length: "5", bounded: true, wantWrites: 4},
+		{name: "overlong", length: "5", bounded: true, wantWrites: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/", nil)
