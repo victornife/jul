@@ -115,18 +115,21 @@ func (s *Server) handleRuntimeOverview(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
-	var status []FeatureStatus
+	status := []FeatureStatus{}
 	var certRisk *CertRiskProjection
-	if s.deps.LoadConfig != nil {
-		if cfg, err := s.deps.LoadConfig(); err == nil && cfg != nil {
-			cfg, effective := s.servingStatusConfigs(cfg)
-			status = s.runtimeStatus(cfg)
-			var certs []CertStatus
-			if s.deps.Certs != nil {
-				certs = s.deps.Certs()
-			}
-			certRisk = projectCertRisk(projectTLS(cfg, effective, certs))
+	cfg, effective := s.servingStatusConfigs(nil)
+	if cfg == nil && s.deps.LoadConfig != nil {
+		if fallback, err := s.deps.LoadConfig(); err == nil && fallback != nil {
+			cfg, effective = s.servingStatusConfigs(fallback)
 		}
+	}
+	if cfg != nil {
+		status = s.runtimeStatus(cfg)
+		var certs []CertStatus
+		if s.deps.Certs != nil {
+			certs = s.deps.Certs()
+		}
+		certRisk = projectCertRisk(projectTLS(cfg, effective, certs))
 	}
 	out := RuntimeOverview{
 		Product:  s.deps.Product,

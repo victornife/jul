@@ -405,8 +405,15 @@ describe("diagnose panel", () => {
     fireEvent.change(screen.getByLabelText("Host (with port when not 80/443)"), { target: { value: "example.test" } });
     fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
     await screen.findByLabelText("Diagnosis finding");
-    fireEvent.click(screen.getByRole("button", { name: "Change diagnostic" }));
-    fireEvent.click(screen.getByRole("button", { name: "Close picker" }));
+    const toolbar = screen.getByRole("heading", { name: "Diagnose" }).parentElement;
+    const change = within(toolbar as HTMLElement).getByRole("button", {
+      name: "Change diagnostic",
+    });
+    expect(change.querySelector("svg")).not.toBeNull();
+    fireEvent.click(change);
+    const close = within(toolbar as HTMLElement).getByRole("button", { name: "Close picker" });
+    expect(close.querySelector("svg")).not.toBeNull();
+    fireEvent.click(close);
     expect(screen.getByLabelText("Host (with port when not 80/443)")).toHaveValue("example.test");
     expect(screen.getByLabelText("Diagnosis finding")).toBeVisible();
     selectDiagnostic("Which route and upstream handled it?");
@@ -2236,6 +2243,15 @@ describe("diagnose panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Diagnose" }));
     await screen.findByText("evidence.target_unattributed");
     selectDiagnostic("What happened to this exact managed apply?");
+    expect(screen.getByText("A preflight diagnosis reference also works here.")).toHaveClass(
+      "sm:col-span-2",
+      "text-xs",
+      "text-jul-muted",
+    );
+    expect(screen.getByLabelText("Exact managed apply ID").closest("form")).toHaveClass(
+      "grid-cols-1",
+      "sm:grid-cols-2",
+    );
     fireEvent.change(screen.getByLabelText("Exact managed apply ID"), {
       target: { value: "rl_abcdef123456_4" },
     });

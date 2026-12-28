@@ -62,6 +62,23 @@ func TestConsoleHealthMethodNotAllowed(t *testing.T) {
 	}
 }
 
+func TestConsoleHealthDegradesOnHighLatency(t *testing.T) {
+	s := newTestServer(t, config.AdminConfig{}, Deps{})
+	s.health.observe(14000, http.StatusOK)
+	rr := httptest.NewRecorder()
+	s.handleConsoleHealth(rr, httptest.NewRequest(http.MethodGet, "/api/admin/health", nil))
+	var out struct {
+		Status  string  `json:"status"`
+		Latency float64 `json:"latency_p95"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != "degraded" || out.Latency != 14000 {
+		t.Fatalf("slow console health = %+v", out)
+	}
+}
+
 // ── /api/admin/client-errors (Milestone 5.7) ─────────────────────────────────
 
 func TestClientErrorReportRedactsAndStores(t *testing.T) {

@@ -177,7 +177,7 @@ func (s *Server) handleConsoleHealth(w http.ResponseWriter, r *http.Request) {
 		clientErrors = s.health.recentClientErrors()
 	}
 	status := "ok"
-	if requests > 0 && float64(errors)/float64(requests) > 0.1 {
+	if (requests > 0 && float64(errors)/float64(requests) > 0.1) || p95 >= 1000 {
 		status = "degraded"
 	}
 	var sseConns int

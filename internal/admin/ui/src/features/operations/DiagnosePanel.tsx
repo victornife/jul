@@ -42,6 +42,7 @@ import { restoreRouteSelection } from "@/lib/routePatch.ts";
 import { previewPatchBatchDraft } from "@/lib/useRunPatchBatch.ts";
 import { DiagnosticPicker } from "./DiagnosticPicker.tsx";
 import { diagnosticTools } from "./diagnosticCatalog.ts";
+import { Button } from "@/components/ui.tsx";
 
 const CacheInvalidationPanel = lazy(() =>
   import("@/features/traffic-controls/CacheInvalidationPanel.tsx").then((m) => ({
@@ -2342,8 +2343,50 @@ export function DiagnosePanel() {
 
   return (
     <div className="space-y-4">
-      <div className="space-y-1">
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-semibold">Diagnose</h2>
+        {selected ? (
+          <Button
+            compact
+            buttonRef={changeButton}
+            icon={
+              pickerOpen ? (
+                <svg
+                  className="h-3.5 w-3.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                >
+                  <path d="m6 6 12 12M18 6 6 18" />
+                </svg>
+              ) : (
+                <svg
+                  className="h-3.5 w-3.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M4 7h14m-4-4 4 4-4 4M20 17H6m4-4-4 4 4 4" />
+                </svg>
+              )
+            }
+            onClick={() => {
+              if (pickerOpen) {
+                focusOnClose.current = "change";
+                setPickerOpen(false);
+              } else {
+                setPickerOpen(true);
+              }
+            }}
+          >
+            {pickerOpen ? "Close picker" : "Change diagnostic"}
+          </Button>
+        ) : null}
       </div>
       <div hidden={!pickerOpen}>
         <DiagnosticPicker
@@ -2351,43 +2394,19 @@ export function DiagnosePanel() {
           canCompareSource={has("diagnose:disk")}
           focusSearch={pickerOpen && selected}
         />
-        {selected ? (
-          <button
-            type="button"
-            className="mt-3 text-sm text-jul-accent"
-            onClick={() => {
-              focusOnClose.current = "change";
-              setPickerOpen(false);
-            }}
-          >
-            Close picker
-          </button>
-        ) : null}
       </div>
       <div hidden={pickerOpen || !selected} className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 ref={formHeading} tabIndex={-1} className="text-base font-semibold">
-            {diagnosticTools.find((tool) => tool.id === question)?.label}
-          </h3>
-          <button
-            ref={changeButton}
-            type="button"
-            className="text-sm text-jul-accent"
-            onClick={() => {
-              setPickerOpen(true);
-            }}
-          >
-            Change diagnostic
-          </button>
-        </div>
+        <h3 ref={formHeading} tabIndex={-1} className="text-base font-semibold">
+          {diagnosticTools.find((tool) => tool.id === question)?.label}
+        </h3>
         <form
-          className="grid max-w-3xl grid-cols-2 gap-3"
+          className="grid max-w-3xl grid-cols-1 gap-3 sm:grid-cols-2"
           onSubmit={(e) => {
             e.preventDefault();
             void submit();
           }}
         >
-          <p className="col-span-2 text-xs text-jul-muted">
+          <p className="text-xs text-jul-muted sm:col-span-2">
             Diagnose is read-only. Only the explicit TLS check opens a connection; no provider is
             used. Required inputs are identified below. Request IDs come from X-Request-ID; route
             and apply IDs are available in Routes and Configuration History.
@@ -2401,7 +2420,7 @@ export function DiagnosePanel() {
           backendTLSQuestion ||
           selectsPool ||
           wafQuestion ? (
-            <p className="col-span-2 text-xs text-jul-muted">
+            <p className="text-xs text-jul-muted sm:col-span-2">
               Required: {needsRoute ? "host and path; " : ""}
               {reloadQuestion ? "managed apply ID; " : ""}
               {authQuestion ? "route ID; " : ""}
@@ -2417,7 +2436,7 @@ export function DiagnosePanel() {
           ) : null}
           {pacingPoolQuestion ? (
             <>
-              <p className="col-span-2 text-xs text-jul-muted">
+              <p className="text-xs text-jul-muted sm:col-span-2">
                 Select one named pool and direction. This check needs observability:read and
                 does not read request history.
               </p>
@@ -2439,7 +2458,7 @@ export function DiagnosePanel() {
           ) : null}
           {longLived ? (
             <>
-              <p role="note" className="col-span-2 text-sm text-jul-muted">
+              <p role="note" className="text-sm text-jul-muted sm:col-span-2">
                 Leave selectors blank to discover installed scopes, then select a scope and diagnose
                 again. Native evidence requires status:read and observability:read.
               </p>
@@ -2485,12 +2504,12 @@ export function DiagnosePanel() {
             </>
           ) : null}
           {diskQuestion && !has("diagnose:disk") ? (
-            <p role="note" className="col-span-2 text-xs text-jul-muted">
+            <p role="note" className="text-xs text-jul-muted sm:col-span-2">
               Configured-source comparison requires the opt-in diagnose:disk permission.
             </p>
           ) : null}
           {question === "cache" && !has("cache:inspect") ? (
-            <p role="note" className="col-span-2 text-xs text-jul-muted">
+            <p role="note" className="text-xs text-jul-muted sm:col-span-2">
               Without cache:inspect the finding shows the serving cache policy only, not the cache's
               sampled decisions.
             </p>
@@ -2551,7 +2570,7 @@ export function DiagnosePanel() {
                 ? field("Bound listener", "triage-listen", triageListen, setTriageListen)
                 : null}
               {!has("observability:read") ? (
-                <p role="note">
+                <p role="note" className="text-xs text-jul-muted sm:col-span-2">
                   Sampled traffic requires observability:read. Current pool gauges may still be
                   available.
                 </p>
@@ -2610,7 +2629,9 @@ export function DiagnosePanel() {
           {reloadQuestion ? (
             <>
               {field("Exact managed apply ID", "apply-id", applyId, setApplyId)}
-              <p>A preflight diagnosis reference also works here.</p>
+              <p className="text-xs text-jul-muted sm:col-span-2">
+                A preflight diagnosis reference also works here.
+              </p>
             </>
           ) : changeQuestion ? (
             <>
@@ -2659,7 +2680,7 @@ export function DiagnosePanel() {
                 controlRequest,
                 setControlRequest,
               )}
-              <p className="col-span-2 text-xs text-jul-muted">
+              <p className="text-xs text-jul-muted sm:col-span-2">
                 Recover separately through History or the file owner. File-owned verification also
                 requires the original boot ID. Diagnose does not issue the verification traffic.
               </p>
@@ -2667,7 +2688,7 @@ export function DiagnosePanel() {
           ) : authQuestion ? (
             <>
               {field("Stable authentication route ID", "auth-route", authRoute, setAuthRoute)}
-              <p className="col-span-2 text-xs text-jul-muted">
+              <p className="text-xs text-jul-muted sm:col-span-2">
                 Reads recent authentication and guarded dependency decisions without a request ID.
                 Requires status:read and observability:read.
               </p>
@@ -2676,7 +2697,7 @@ export function DiagnosePanel() {
             <>
               {field("Configured listener address (optional)", "http3-listen", listen, setListen)}
               {field("Serving host (optional)", "http3-host", host, setHost)}
-              <p className="col-span-2 text-xs text-jul-muted">
+              <p className="text-xs text-jul-muted sm:col-span-2">
                 Leave both empty to find a bound listener. Requires status:read and
                 observability:read.
               </p>
@@ -2686,7 +2707,7 @@ export function DiagnosePanel() {
               {admissionQuestion
                 ? field("Configured listener address", "admission-listen", listen, setListen)
                 : null}
-              <p className="col-span-2 text-xs text-jul-muted">
+              <p className="text-xs text-jul-muted sm:col-span-2">
                 No HTTP request ID is needed. Requires status:read and observability:read.
               </p>
             </>
@@ -2705,7 +2726,7 @@ export function DiagnosePanel() {
                 setBackendRouteId,
               )}
               {field("HTTPS probe pool", "backend-tls-pool", backendPool, setBackendPool)}
-              <p className="col-span-2 text-xs text-jul-muted">
+              <p className="text-xs text-jul-muted sm:col-span-2">
                 Enter a route ID for traffic evidence or a pool name for active probe evidence.
               </p>
             </>
@@ -2714,7 +2735,7 @@ export function DiagnosePanel() {
               {field("WAF event ID", "event-id", eventId, setEventId)}
               {field("WAF request ID hint", "waf-request-id", wafRequestId, setWafRequestId)}
               {field("WAF trace ID hint", "trace-id", traceId, setTraceId)}
-              <p className="col-span-2 text-xs text-jul-muted">
+              <p className="text-xs text-jul-muted sm:col-span-2">
                 Enter one selector. Only a Jul-issued event ID can establish the transaction
                 outcome.
               </p>
@@ -2722,7 +2743,7 @@ export function DiagnosePanel() {
           ) : wafVerifyQuestion ? (
             <WAFVerificationFields form={wafVerification} setForm={setWAFVerification} />
           ) : discoveryQuestion ? (
-            <p className="col-span-2 text-xs text-jul-muted">
+            <p className="text-xs text-jul-muted sm:col-span-2">
               Reads the current discovery worker and pool health without calling the provider.
               Requires status:read and observability:read.
             </p>
@@ -2754,7 +2775,7 @@ export function DiagnosePanel() {
               {field("Sent under boot_id (optional)", "sent-boot", sentBoot, setSentBoot)}
             </>
           ) : null}
-          <div className="col-span-2 flex gap-2">
+          <div className="flex gap-2 sm:col-span-2">
             <button
               type="submit"
               disabled={loading || invalid}

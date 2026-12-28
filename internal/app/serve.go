@@ -675,6 +675,9 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	// Make the live bound-listener snapshot available to the admin overview
 	// for the pending-restart check (R9-11).
 	deps.LiveSnapshot = srv.LiveSnapshot
+	deps.Certs = func() []admin.CertStatus {
+		return AdaptCerts(srv.LiveCertSummaries())
+	}
 	deps.TryPinServingPublication = srv.TryPinServingPublication
 	deps.PoolHealth = srv.ReadPoolHealth
 	deps.DiscoveryHealth = srv.ReadDiscoveryHealth

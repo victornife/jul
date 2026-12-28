@@ -6,6 +6,7 @@ package admin
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,37 @@ import (
 	"jul/internal/observability"
 	"jul/internal/server"
 )
+
+func TestRuntimeOverviewUsesLiveSnapshotWhenSourceUnavailable(t *testing.T) {
+	live := &config.Config{Servers: []config.ServerConfig{{
+		Listen: ":8080",
+		Locations: []config.LocationConfig{{
+			Match:     config.MatchConfig{Type: "prefix", Path: "/"},
+			ProxyPass: "http://backend",
+		}},
+	}}}
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		LoadConfig: func() (*config.Config, error) {
+			return nil, errors.New("config source unavailable")
+		},
+		LiveSnapshot: func() server.LiveSnapshot {
+			return server.LiveSnapshot{RawConfig: live, EffectiveConfig: live}
+		},
+	})
+
+	rr := httptest.NewRecorder()
+	s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("runtime overview: %d %s", rr.Code, rr.Body.String())
+	}
+	var overview RuntimeOverview
+	if err := json.Unmarshal(rr.Body.Bytes(), &overview); err != nil {
+		t.Fatal(err)
+	}
+	if overview.Status == nil || len(overview.Status) == 0 {
+		t.Fatalf("live status unavailable after source failure: %s", rr.Body.String())
+	}
+}
 
 // validTOML returns a marshaled, validate-passing starter config for tests.
 func validTOML(t *testing.T, dir, listen string) []byte {

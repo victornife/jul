@@ -61,7 +61,16 @@ function LocationRow({
 }) {
   return (
     <tr
+      role="button"
+      tabIndex={0}
+      aria-label={`Open ${loc.type} ${loc.match}`}
       onClick={onOpen}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpen();
+        }
+      }}
       className="cursor-pointer border-b border-jul-border last:border-b-0 hover:bg-jul-border/30 transition-colors"
     >
       <td className="px-4 py-2 truncate">
@@ -104,7 +113,12 @@ function LocationRow({
       <td className="px-4 py-2">
         <ActionBadge action={loc.action} />
       </td>
-      <td className="px-4 py-2 font-mono text-xs text-jul-muted truncate">{loc.target ?? "—"}</td>
+      <td
+        className="px-4 py-2 font-mono text-xs text-jul-muted truncate"
+        title={loc.target ?? undefined}
+      >
+        {loc.target ?? "—"}
+      </td>
       <td className="px-4 py-2 text-center">
         {loc.auth && (
           <span className="inline-block rounded-full bg-jul-warning/15 px-2 py-0.5 text-xs text-jul-warning">
