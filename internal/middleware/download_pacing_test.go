@@ -227,7 +227,7 @@ func TestDownloadPacingH2FramingHelperErrors(t *testing.T) {
 		raw.write = func(p []byte) (int, error) { return len(p) + 1, nil }
 		grant := &testPacingGrant{size: 1}
 		pw := newFramingTestWriter(t, raw, testPacingBudget{})
-		_, err := pw.writeH2FramingCallWithGrant([]byte("x"), grant)
+		_, err := pw.writeH2FramingCallWithGrant([]byte("x"), grant, false)
 		if !errors.Is(err, io.ErrShortWrite) || grant.settled != 0 {
 			t.Fatalf("err=%v settled=%d", err, grant.settled)
 		}

@@ -732,6 +732,7 @@ type downloadPacingWriter struct {
 	h1Written          int64
 	h2Length           int64
 	h2Written          int64
+	h2Flushed          bool
 	h3                 bool
 	h3Length           int64
 	h3Written          int64
@@ -1475,7 +1476,7 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 				w.err = err
 				return 0, err
 			}
-			return w.writeH2FramingCallWithGrant(p, grant)
+			return w.writeH2FramingCallWithGrant(p, grant, false)
 		}
 	}
 	total := 0
@@ -1562,12 +1563,13 @@ func (w *downloadPacingWriter) writeH2FramingCall(p []byte, declared int64) (int
 		w.err = err
 		return 0, err
 	}
-	return w.writeH2FramingCallWithGrant(p, grant)
+	return w.writeH2FramingCallWithGrant(p, grant, true)
 }
 
 func (w *downloadPacingWriter) writeH2FramingCallWithGrant(
 	p []byte,
 	grant downloadbudget.PacingGrant,
+	overlong bool,
 ) (n int, err error) {
 	settled := false
 	defer func() {
@@ -1588,6 +1590,9 @@ func (w *downloadPacingWriter) writeH2FramingCallWithGrant(
 		return writeErr
 	})
 	charge := min(int64(n), grant.Size())
+	if overlong && n == 0 && err != nil && !w.h2Flushed {
+		charge = grant.Size()
+	}
 	if settleErr := grant.Settle(charge); settleErr != nil {
 		err = errors.Join(err, settleErr)
 	}
@@ -1722,6 +1727,9 @@ func (w *downloadPacingWriter) FlushError() error {
 		err := w.controller.Flush()
 		if err == nil && w.h3 {
 			w.h3Serialized = true
+		}
+		if err == nil && w.h2 {
+			w.h2Flushed = true
 		}
 		return err
 	})
