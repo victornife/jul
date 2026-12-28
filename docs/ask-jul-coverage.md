@@ -49,7 +49,7 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 | [L4 stream proxy](#stream) | needs `stream_proxy`; optional `console` | qualified | partial | unavailable | unavailable |
 | [Response compression](#compression) | all builds; optional `brotli`, `zstd` | qualified | unavailable | unavailable | unavailable |
 | [Authentication, secrets and egress](#access-security) | all builds; optional `console`, `waf` | qualified | partial | unavailable | unavailable |
-| [Rate limits, quotas, admission and pacing](#traffic-protection) | all builds; optional `console` | qualified | qualified | qualified | qualified |
+| [Traffic protection and pacing](#traffic-protection) | all builds; optional `console` | qualified | qualified | qualified | qualified |
 | [Metrics, tracing, logs and diagnostics](#observability) | all builds; optional `otel`, `console` | qualified | partial | unavailable | unavailable |
 | [Configuration, reload and authority](#config-lifecycle) | all builds; optional `console` | qualified | qualified | unavailable | qualified |
 | [Admin API, remote CLI and admin TLS](#admin-automation) | all builds | qualified | unavailable | unavailable | unavailable |
@@ -256,19 +256,19 @@ corpus, `jul help` and the [admin API](generated/openapi.json).
 
 <a id="traffic-protection"></a>
 
-## Rate limits, quotas, admission and pacing
+## Traffic protection and pacing
 
-- **Features:** Y1-03 (Rate + connection limiting), APP-QUOTA (Composable application quotas and protected classes), EARLY-ADMISSION (Early traffic admission and operation capacity limits), HTTP-GET-PACING (HTTP GET download pacing), HTTP-POST-PACING (HTTP POST response pacing), HTTP-UPLOAD-PACING (Flat HTTP upload pacing)
+- **Features:** Y1-03 (Rate + connection limiting), APP-QUOTA (Composable application quotas and protected classes), EARLY-ADMISSION (Early traffic admission and operation capacity limits), HTTP-GET-PACING (HTTP GET download pacing), HTTP-POST-PACING (HTTP POST response pacing), HTTP-UPLOAD-PACING (Flat HTTP upload pacing), HTTP-NAMED-PACING (Named HTTP pacing pools), TRAFFIC-AGENTS (Native browser-agent traffic policies)
 - **Build:** all builds; optional `console`
-- **Documents:** [ratelimit.md](ratelimit.md), [download-pacing.md](download-pacing.md), [upload-pacing.md](upload-pacing.md), [configuration.md](configuration.md)
+- **Documents:** [ratelimit.md](ratelimit.md), [download-pacing.md](download-pacing.md), [upload-pacing.md](upload-pacing.md), [agent-traffic.md](agent-traffic.md), [configuration.md](configuration.md)
 - **CLI:** `jul check`, `jul diagnose`, `jul propose`
 - **API:** `/api/v1/diagnose`, `/api/v1/diagnose/proposal`
 - **Console:** Traffic, Operations → Diagnose
 
 | Stage | Level | Scope or alternative | Evidence |
 | --- | --- | --- | --- |
-| Explain | qualified | Cases: `traffic-rate-and-connection-limits-lean`, `traffic-rate-and-connection-limits-full`, `traffic-connection-cap-lean`, `traffic-connection-cap-full`, `traffic-quotas-lean`, `traffic-quotas-full`, `traffic-early-admission-lean`, `traffic-early-admission-full`, `traffic-download-post-pacing-lean`, `traffic-download-post-pacing-full`, `traffic-upload-pacing-lean`, `traffic-upload-pacing-full`, `traffic-console-policy-lean`, `traffic-console-policy-enabled`, `traffic-download-post-follow-up`, `traffic-switch-from-acme`, `traffic-switch-from-tls-lean`, `download-pacing-enable-size-lean`, `download-pacing-enable-size-full`. | [#804](https://github.com/victornife/jul/issues/804) |
-| Diagnose | qualified | Native traffic-control owners via the completed-request tail; Lean CLI/API and Console: T1–T9 cover rate, quota, early admission and terminal POST response/upload admission refusals. Separately, the listener admission question proves TCP waits and recovery on HTTP/1.1 and HTTP/2 and QUIC waits and recovery with the http3 tag. The [CLI/API/Console fixture](../internal/admin/ui/e2e/diagnose-admission-real-server.spec.ts) exercises TCP and QUIC in both authorities, with the same QUIC evidence surfaced in the HTTP/3 question. Neither cap reports pre-HTTP refusals. No pre-ID refusal, successful pacing wait or later body-phase attribution. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
+| Explain | qualified | The cases below cover the listed rate limits, quotas, admission, and flat upload and download pacing. Use the native [named pacing](download-pacing.md) and [browser-agent traffic](agent-traffic.md) guides for the additional v2.5.0 controls. Named-pool and browser-agent questions have no separate Ask Jul qualification. Cases: `traffic-rate-and-connection-limits-lean`, `traffic-rate-and-connection-limits-full`, `traffic-connection-cap-lean`, `traffic-connection-cap-full`, `traffic-quotas-lean`, `traffic-quotas-full`, `traffic-early-admission-lean`, `traffic-early-admission-full`, `traffic-download-post-pacing-lean`, `traffic-download-post-pacing-full`, `traffic-upload-pacing-lean`, `traffic-upload-pacing-full`, `traffic-console-policy-lean`, `traffic-console-policy-enabled`, `traffic-download-post-follow-up`, `traffic-switch-from-acme`, `traffic-switch-from-tls-lean`, `download-pacing-enable-size-lean`, `download-pacing-enable-size-full`. | [#804](https://github.com/victornife/jul/issues/804) |
+| Diagnose | qualified | Native traffic-control owners via the completed-request tail; Lean CLI/API and Console: T1–T9 cover rate, quota, early admission and terminal POST response/upload admission refusals. Separately, the listener admission question proves TCP waits and recovery on HTTP/1.1 and HTTP/2 and QUIC waits and recovery with the http3 tag. The [CLI/API/Console fixture](../internal/admin/ui/e2e/diagnose-admission-real-server.spec.ts) exercises TCP and QUIC in both authorities, with the same QUIC evidence surfaced in the HTTP/3 question. Neither cap reports pre-HTTP refusals. No pre-ID refusal, successful pacing wait or later body-phase attribution. Use native Traffic Controls for named-pool status and browser-agent verdict counts. | [ground-truth.json](../examples/ask-jul-baseline/diagnose/ground-truth.json) |
 | Propose | qualified | SP3-L only; a tighter positive sustained rate on an explicitly configured local limiter with a current, policy-bound decision. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
 | Apply/Verify | qualified | SP3-L effective rate and bounded attributed allow/refuse observations, after independent publication and recovery in both authorities. No quota, admission, pacing or general traffic-policy qualification. | [verify-recover.md](../examples/ask-jul-baseline/diagnose/verify-recover.md) |
 

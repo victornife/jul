@@ -484,11 +484,13 @@ families:
   apply_verify: {level: unavailable, note: Use jul posture after a native apply.}
 
 - id: traffic-protection
-  name: Rate limits, quotas, admission and pacing
-  features: [Y1-03, APP-QUOTA, EARLY-ADMISSION, HTTP-GET-PACING, HTTP-POST-PACING, HTTP-UPLOAD-PACING]
+  name: Traffic protection and pacing
+  features: [Y1-03, APP-QUOTA, EARLY-ADMISSION, HTTP-GET-PACING, HTTP-POST-PACING, HTTP-UPLOAD-PACING,
+    HTTP-NAMED-PACING, TRAFFIC-AGENTS]
   requires: []
   optional: [console]
-  docs: [ratelimit.md, download-pacing.md, upload-pacing.md, configuration.md]
+  docs: [ratelimit.md, download-pacing.md, upload-pacing.md, agent-traffic.md,
+    configuration.md]
   topics: [config-rate-limit, upstreams-admission-and-overload-control, 'ratelimit-*',
     'download-*', 'upload-*']
   surfaces:
@@ -497,6 +499,11 @@ families:
     console: [Traffic, Operations → Diagnose]
   explain:
     level: qualified
+    note: 'The cases below cover the listed rate limits, quotas, admission,
+      and flat upload and download pacing. Use the native
+      [named pacing](download-pacing.md) and [browser-agent traffic](agent-traffic.md)
+      guides for the additional v2.5.0 controls. Named-pool and browser-agent
+      questions have no separate Ask Jul qualification.'
     cases: [traffic-rate-and-connection-limits-lean, traffic-rate-and-connection-limits-full,
       traffic-connection-cap-lean, traffic-connection-cap-full, traffic-quotas-lean,
       traffic-quotas-full, traffic-early-admission-lean, traffic-early-admission-full,
@@ -516,7 +523,8 @@ families:
       exercises TCP and QUIC in both authorities, with the same QUIC evidence
       surfaced in the HTTP/3 question. Neither cap reports pre-HTTP
       refusals. No pre-ID refusal, successful pacing wait
-      or later body-phase attribution.'
+      or later body-phase attribution. Use native Traffic Controls for named-pool
+      status and browser-agent verdict counts.'
     evidence: ../examples/ask-jul-baseline/diagnose/ground-truth.json
   propose:
     level: qualified
