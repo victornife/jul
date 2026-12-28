@@ -415,9 +415,7 @@ async function measure(lab, variant, name, phasesToRun = profile, rollbackAtPeak
         slots.add(pending);
       }
     }
-    await Promise.all(slots);
-    result.windows = windows.map(window => ({ offered: window.offered, completed: window.completed,
-      p95ms: percentile(window.latency, .95), p99ms: percentile(window.latency, .99) }));
+    result.windows = windows;
     offset += phase.seconds * 1000;
   }
   await Promise.all(slots);
@@ -441,6 +439,8 @@ async function measure(lab, variant, name, phasesToRun = profile, rollbackAtPeak
     ? counts.verified === attachedSigned && counts.unsigned === attached - attachedSigned && counts.total === attached
     : counts.total === 0;
   for (const phase of Object.values(phases)) {
+    phase.windows = phase.windows.map(window => ({ offered: window.offered, completed: window.completed,
+      p95ms: percentile(window.latency, .95), p99ms: percentile(window.latency, .99) }));
     phase.p95ms = percentile(phase.latency, .95);
     phase.p99ms = percentile(phase.latency, .99);
     phase.scheduleP99ms = percentile(phase.scheduleLag, .99);
