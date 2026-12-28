@@ -657,6 +657,19 @@ func TestReclaimShareRecoveryDetectsLaterUnderService(t *testing.T) {
 	}
 }
 
+func TestReclaimShareRecoveryAtDemandDeadline(t *testing.T) {
+	started := time.Unix(0, 0)
+	firstGrant := started.Add(2 * time.Millisecond)
+	interval := 500 * time.Millisecond
+	// The first window starts before Media has a usable grant. A low
+	// second window leaves only the third and fourth to prove recovery.
+	windows := []int64{720896, 655360, 753664, 819200}
+	confirmed, under := reclaimShareRecovery(windows, started, firstGrant, interval, 668928, 931072)
+	if !confirmed.Equal(started.Add(2*time.Second)) || !under.IsZero() {
+		t.Fatalf("recovery=%v under-service=%v", confirmed.Sub(started), under)
+	}
+}
+
 type tracedReclaimBudget struct {
 	downloadbudget.PacingBudget
 	record func(time.Time, time.Time, int64)
@@ -1368,8 +1381,18 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 			}
 			lastIssue = event.issue
 		}
-		directWindows, lastExcessBoundary, lastExcessGrant := reclaimGrantWindows(directIssues, start, overlapEnd, parent.Rate*4/10, locality, interval)
-		confirmed, underService := reclaimShareRecovery(directWindows, start, lastExcessBoundary, interval, minimum, limit)
+		windowOrigin := start
+		if competitors == 1 {
+			// Align the windows with the demand deadline. Otherwise a full
+			// window ending at two seconds is unobservable whenever first
+			// grant dispatch took even one clock tick.
+			windowOrigin = started
+		}
+		directWindows, lastExcessBoundary, lastExcessGrant := reclaimGrantWindows(directIssues, windowOrigin, overlapEnd, parent.Rate*4/10, locality, interval)
+		if lastExcessBoundary.Before(firstMediaGrant) {
+			lastExcessBoundary = firstMediaGrant
+		}
+		confirmed, underService := reclaimShareRecovery(directWindows, windowOrigin, lastExcessBoundary, interval, minimum, limit)
 		lastExcess := "none during overlap"
 		if !lastExcessGrant.IsZero() {
 			lastExcess = lastExcessGrant.Sub(started).String()
@@ -1382,7 +1405,8 @@ func testBlockedPacingBorrower(t *testing.T, protocol int, upload, blocked, lend
 		t.Logf("while Exports remained blocked: lending=%v, Global %v bytes per 500ms, target %d–%d, last excess grant %s (recovery %s, overlap ended at %v), interactive p95=%v p99=%v",
 			lend, directWindows, minimum, limit, lastExcess, confirmation, overlapEnd.Sub(started),
 			latencies[(95*len(latencies)-1)/100], latencies[(99*len(latencies)-1)/100])
-		if len(directWindows) < 3 || (lend && (confirmed.IsZero() || confirmed.Sub(started) > 2*time.Second)) {
+		if overlapEnd.Sub(firstMediaGrant) < 3*interval ||
+			(lend && (confirmed.IsZero() || confirmed.Sub(started) > 2*time.Second)) {
 			t.Errorf("Global did not reach the idle reservation while Exports held a grant: lending=%v windows=%v target=%d–%d",
 				lend, directWindows, minimum, limit)
 		}
