@@ -143,6 +143,25 @@ func TestDownloadPacingAcceptsPluginRoutesBeforeServing(t *testing.T) {
 	}
 }
 
+func TestNamedPacingPluginGuardRejectsDisallowedMethod(t *testing.T) {
+	policy := &namedPacingPolicy{
+		methods: []string{http.MethodGet},
+		allow:   http.MethodGet,
+	}
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := middleware.PacingPreBodyAdmission(w, r); !ok {
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	request := httptest.NewRequest(http.MethodPut, "http://example.test/", nil)
+	response := httptest.NewRecorder()
+	policy.pluginGuard(inner, nil).ServeHTTP(response, request)
+	if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != http.MethodGet {
+		t.Fatalf("status=%d allow=%q", response.Code, response.Header().Get("Allow"))
+	}
+}
+
 func TestDownloadPacingRuntimeRefusalsAreAttributed(t *testing.T) {
 	cfg := &config.Config{
 		DownloadPacing: &config.DownloadPacingConfig{Enabled: true, RateBytesPerSecond: 1, BurstBytes: 65536},

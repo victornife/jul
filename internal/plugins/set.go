@@ -74,6 +74,9 @@ func (s *Set) Middleware(name string) middleware.Middleware {
 			if owner {
 				defer lease.Close()
 			}
+			if _, ok := middleware.PacingPreBodyAdmission(w, r); !ok {
+				return
+			}
 			action, inv, err := p.invoke(r.Context(), w, r)
 			if err != nil {
 				undoPluginHeaders(w, r, inv)

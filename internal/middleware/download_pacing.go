@@ -1466,17 +1466,6 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 			return w.writeH2FramingCall(p, remaining)
 		case overlong && remaining == 0:
 			return w.writeNativeFramingError(p)
-		case !overlong && int64(len(p)) > downloadbudget.MaxChunk:
-			grant, err := w.acquireH2FramingGrant(w.deadlines.ctx, int64(len(p)))
-			if err != nil {
-				if w.beforeGETAdmission && w.status >= http.StatusBadRequest {
-					w.unbudgetedRefusal = true
-					return w.writeUnbudgeted(p)
-				}
-				w.err = err
-				return 0, err
-			}
-			return w.writeH2FramingCallWithGrant(p, grant, false)
 		}
 	}
 	total := 0
