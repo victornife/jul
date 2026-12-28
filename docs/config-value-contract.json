@@ -233,6 +233,49 @@
       "active_when": "admission policy is configured"
     },
     {
+      "go_field": "AgentTrafficAction.Burst",
+      "path": "agent_traffic.<name>.actions[].burst",
+      "kind": "integer",
+      "constraint": "1..1000000 requests when rate is configured",
+      "zero_semantics": "omit both rate and burst for an alternate-only action",
+      "active_when": "an agent class uses an additional rate limit"
+    },
+    {
+      "go_field": "AgentTrafficAction.Class",
+      "path": "agent_traffic.<name>.actions[].class",
+      "kind": "enum",
+      "constraint": "exact lowercase enum, at most one action per class",
+      "zero_semantics": "required for every configured action",
+      "active_when": "an agent class action is configured",
+      "allowed": ["verified_agent", "suspected_agent", "bot", "unknown"]
+    },
+    {
+      "go_field": "AgentTrafficAction.Rate",
+      "path": "agent_traffic.<name>.actions[].rate",
+      "kind": "integer",
+      "constraint": "1..1000000 requests per second when burst is configured",
+      "zero_semantics": "omit both rate and burst for an alternate-only action",
+      "active_when": "an agent class uses an additional rate limit"
+    },
+    {
+      "go_field": "AgentTrafficFeed.Format",
+      "path": "agent_traffic.<name>.feeds[].format",
+      "kind": "enum",
+      "constraint": "exact lowercase enum",
+      "zero_semantics": "omitted defaults to cidr_asn",
+      "active_when": "an agent network feed is configured",
+      "allowed": ["cidr_asn", "aws", "google"]
+    },
+    {
+      "go_field": "AgentTrafficPolicy.Mode",
+      "path": "agent_traffic.<name>.mode",
+      "kind": "enum",
+      "constraint": "exact lowercase enum",
+      "zero_semantics": "omitted defaults to observe",
+      "active_when": "an agent traffic policy is configured",
+      "allowed": ["observe", "enforce"]
+    },
+    {
       "go_field": "BackendTLSConfig.CAMode",
       "path": "upstreams[].backend_tls.ca_mode / servers[].locations[].backend_tls.ca_mode",
       "kind": "enum",

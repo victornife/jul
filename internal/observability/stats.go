@@ -4,6 +4,7 @@
 package observability
 
 import (
+	"jul/internal/agenttraffic"
 	"math"
 	"runtime"
 	"sort"
@@ -58,7 +59,10 @@ type StatsSnapshot struct {
 	RateLimited map[string]float64 `json:"rateLimited"`
 	// QuotaDecisions holds per-configured-policy decision counts keyed by mode
 	// and bounded reason. Caller identities and request data are never keys.
-	QuotaDecisions map[string]map[string]float64 `json:"quotaDecisions,omitempty"`
+	QuotaDecisions      map[string]map[string]float64 `json:"quotaDecisions,omitempty"`
+	AgentTraffic        []AgentTrafficStat            `json:"agentTraffic,omitempty"`
+	AgentTrafficHealth  []agenttraffic.SourceHealth   `json:"agentTrafficHealth,omitempty"`
+	AgentTrafficSources []AgentTrafficSourceStat      `json:"agentTrafficSources,omitempty"`
 	// QuotaCapacity holds live operation-slot utilization by policy and operation.
 	QuotaCapacity map[string]map[string]QuotaOperationCapacity `json:"quotaCapacity,omitempty"`
 	// AdmissionDecisions holds per-configured-policy early admission outcomes.
@@ -217,6 +221,23 @@ type PoolPressure struct {
 // It maintains a small amount of rolling state (guarded by statsMu) so it can
 // report requests-per-second and a windowed error rate from the underlying
 // monotonic counters. It is safe to call concurrently.
+// AgentTrafficStat contains bounded, aggregate request and action counts.
+type AgentTrafficStat struct {
+	Reason       string  `json:"reason,omitempty"`
+	Network      string  `json:"network"`
+	Class        string  `json:"class"`
+	Verification string  `json:"verification"`
+	Action       string  `json:"action"`
+	Count        float64 `json:"count"`
+}
+
+// AgentTrafficSourceStat counts background refresh outcomes without source URLs.
+type AgentTrafficSourceStat struct {
+	Source string  `json:"source"`
+	State  string  `json:"state"`
+	Count  float64 `json:"count"`
+}
+
 func (m *Metrics) Snapshot() StatsSnapshot {
 	families, err := m.registry.Gather()
 	if err != nil {
@@ -247,6 +268,9 @@ func (m *Metrics) Snapshot() StatsSnapshot {
 		RateLimited:         map[string]float64{},
 		RouteMetricsEnabled: m.routeLabelEnabled,
 		RouteMetrics:        routeMetrics,
+	}
+	if health := m.agentTrafficHealth.Load(); health != nil && *health != nil {
+		snap.AgentTrafficHealth = (*health)()
 	}
 	if source := m.quotaDecisionSource.Load(); source != nil && *source != nil {
 		snap.QuotaDecisions = (*source)()
@@ -279,6 +303,20 @@ func (m *Metrics) Snapshot() StatsSnapshot {
 
 	for _, mf := range families {
 		switch mf.GetName() {
+		case "jul_agent_traffic_decisions_total":
+			for _, metric := range mf.GetMetric() {
+				snap.AgentTraffic = append(snap.AgentTraffic, AgentTrafficStat{
+					Class: labelValue(metric, "class"), Verification: labelValue(metric, "verification"),
+					Action: labelValue(metric, "action"), Reason: labelValue(metric, "reason"), Network: labelValue(metric, "network"), Count: metric.GetCounter().GetValue(),
+				})
+			}
+		case "jul_agent_traffic_source_refresh_total":
+			for _, metric := range mf.GetMetric() {
+				snap.AgentTrafficSources = append(snap.AgentTrafficSources, AgentTrafficSourceStat{
+					Source: labelValue(metric, "source"), State: labelValue(metric, "state"),
+					Count: metric.GetCounter().GetValue(),
+				})
+			}
 		case "jul_transport_retired_total":
 			if snap.GenerationRetirements == nil {
 				continue

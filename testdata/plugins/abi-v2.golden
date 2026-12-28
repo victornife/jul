@@ -1,6 +1,7 @@
 abi jul-abi/v2
 import jul-abi/v2 fetch(i32,i32,i32,i32,i32,i32,i32,i32)->i32
 import jul-abi/v2 fetch_read(i32,i32)->i32
+import jul-abi/v2 get_agent_class(i32,i32)->i32
 import jul-abi/v2 get_config(i32,i32)->i32
 import jul-abi/v2 get_method(i32,i32)->i32
 import jul-abi/v2 get_request_header(i32,i32,i32,i32)->i32

@@ -29,6 +29,8 @@ network scrubbing. A `503` can have other causes; check the corresponding
 bounded reason and upstream health rather than assuming every `503` is a
 quota decision.
 
+Jul can also apply [native browser-agent traffic policies](agent-traffic.md) on selected routes using local trust material or operator-approved HTTPS sources.
+
 ## Provider-free recipes
 
 ### Public traffic and approved integrations

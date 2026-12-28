@@ -380,11 +380,21 @@ func (rc RouteCacheConfig) WithBackendCutover(cfg *config.Config, srv config.Ser
 	return rc
 }
 
+func agentEnforcementPolicy(cfg *config.Config, name string) *config.AgentTrafficPolicy {
+	if cfg != nil && name != "" {
+		if policy, ok := cfg.AgentTraffic[name]; ok && policy.Mode == "enforce" {
+			return &policy
+		}
+	}
+	return nil
+}
+
 func canonicalLocationBackendIdentity(cfg *config.Config, srv config.ServerConfig, loc config.LocationConfig, moduleDigests ...map[string]string) string {
 	type backendSnapshot struct {
 		ServerPlugins []string                       `json:"server_plugins,omitempty"`
 		Loc           config.LocationConfig          `json:"loc"`
 		Upstream      *config.UpstreamConfig         `json:"upstream,omitempty"`
+		AgentTraffic  *config.AgentTrafficPolicy     `json:"agent_traffic,omitempty"`
 		Plugins       map[string]config.PluginConfig `json:"plugins,omitempty"`
 		Modules       map[string]string              `json:"modules,omitempty"`
 	}
@@ -428,6 +438,7 @@ func canonicalLocationBackendIdentity(cfg *config.Config, srv config.ServerConfi
 		ServerPlugins: srv.Plugins,
 		Loc:           locCopy,
 		Upstream:      upPtr,
+		AgentTraffic:  agentEnforcementPolicy(cfg, loc.AgentTraffic),
 	})
 	return string(raw)
 }

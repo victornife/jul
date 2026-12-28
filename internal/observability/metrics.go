@@ -6,6 +6,7 @@
 package observability
 
 import (
+	"jul/internal/agenttraffic"
 	"net"
 	"net/http"
 	"strconv"
@@ -26,11 +27,12 @@ import (
 // Metrics holds the Prometheus collectors and a dedicated registry so the
 // admin /metrics endpoint exposes only this server's metrics.
 type Metrics struct {
-	registry          *prometheus.Registry
-	processRegistry   *prometheus.Registry
-	aggregateRegistry *prometheus.Registry
-	aggregateRequests *prometheus.CounterVec
-	aggregateDuration *prometheus.HistogramVec
+	agentTrafficHealth atomic.Pointer[func() []agenttraffic.SourceHealth]
+	registry           *prometheus.Registry
+	processRegistry    *prometheus.Registry
+	aggregateRegistry  *prometheus.Registry
+	aggregateRequests  *prometheus.CounterVec
+	aggregateDuration  *prometheus.HistogramVec
 
 	// hostLabelEnabled controls the bounded routing-projection "host" label.
 	// Disabled values are empty; enabled values never contain raw Host input.
@@ -90,6 +92,8 @@ type Metrics struct {
 	uploadFailures        *prometheus.CounterVec
 	ratelimited           *prometheus.CounterVec
 	quotaDecisions        *prometheus.CounterVec
+	agentTrafficDecisions *prometheus.CounterVec
+	agentTrafficSources   *prometheus.CounterVec
 	quotaDecisionSource   atomic.Pointer[QuotaDecisionSource]
 	quotaCapacitySource   atomic.Pointer[QuotaCapacitySource]
 	admissionDecisions    *prometheus.CounterVec
@@ -500,6 +504,14 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 			Name: "jul_http_ratelimited_total",
 			Help: "Requests rejected by rate limiting, labeled by key kind (ip/header/jwt).",
 		}, []string{"key"}),
+		agentTrafficDecisions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "jul_agent_traffic_decisions_total",
+			Help: "Evaluated browser-agent requests and route policy decisions.",
+		}, []string{"class", "verification", "reason", "action", "network"}),
+		agentTrafficSources: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "jul_agent_traffic_source_refresh_total",
+			Help: "Browser-agent key directory and network feed refresh outcomes.",
+		}, []string{"source", "state"}),
 		quotaDecisions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "jul_quota_decisions_total",
 			Help: "Application quota decisions, labeled by mode (enforce/observe) and bounded reason.",
@@ -819,6 +831,8 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		m.uploadFailures,
 		m.ratelimited,
 		m.quotaDecisions,
+		m.agentTrafficDecisions,
+		m.agentTrafficSources,
 		m.admissionDecisions,
 		m.clientAddrDerived,
 		m.authDecisions,
@@ -1806,4 +1820,27 @@ func methodLabel(method string) string {
 		return method
 	}
 	return "other"
+}
+
+// ObserveAgentTrafficDecision counts only internal class, verification and
+// disposition enums. The verifier never passes client-supplied values here.
+func (m *Metrics) ObserveAgentTrafficDecision(class, verification, reason, action, network string) {
+	if m != nil && m.agentTrafficDecisions != nil {
+		m.agentTrafficDecisions.WithLabelValues(class, verification, reason, action, network).Inc()
+	}
+}
+
+// ObserveAgentTrafficSource records bounded asynchronous source outcomes.
+func (m *Metrics) ObserveAgentTrafficSource(source, state string) {
+	if m != nil && m.agentTrafficSources != nil {
+		m.agentTrafficSources.WithLabelValues(source, state).Inc()
+	}
+}
+
+// SetAgentTrafficHealth publishes the current configuration generation's
+// bounded source-health projection for the stats endpoint.
+func (m *Metrics) SetAgentTrafficHealth(source func() []agenttraffic.SourceHealth) {
+	if m != nil {
+		m.agentTrafficHealth.Store(&source)
+	}
 }

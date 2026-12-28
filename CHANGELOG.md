@@ -18,6 +18,12 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Configure [native browser-agent traffic policies](docs/agent-traffic.md)
+  with Web Bot Auth verification, guarded network feeds, optional browser
+  probes and decoys, trusted proxy/Wasm context, class limits and isolated
+  alternate upstream routing. Traffic Controls shows verification coverage,
+  policy actions and source refresh outcomes.
+
 - Diagnose [HTTP/3 listener state](docs/http3.md#diagnose-a-listener) from
   CLI, API and Console. Distinguishes installed advertisement, local UDP
   bind and accept-loop failures, QUIC waits, and recent local TCP/HTTP/3

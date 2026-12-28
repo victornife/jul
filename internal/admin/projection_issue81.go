@@ -4,6 +4,7 @@
 package admin
 
 import (
+	"sort"
 	"strings"
 	"time"
 
@@ -225,6 +226,7 @@ type issue81TrafficControlsProjection struct {
 	UploadPacing          UploadPacingProjection           `json:"upload_pacing"`
 	UploadPacingRuntime   *UploadPacingRuntimeProjection   `json:"upload_pacing_runtime,omitempty"`
 	QuotaPolicies         []QuotaPolicyProjection          `json:"quota_policies"`
+	AgentTraffic          []agentTrafficPolicyProjection   `json:"agent_traffic,omitempty"`
 	AdmissionPolicies     []AdmissionPolicyProjection      `json:"admission_policies"`
 	Cache                 *CompleteCacheProjection         `json:"cache"`
 	Servers               []ServerLimitsProjection         `json:"servers"`
@@ -404,9 +406,56 @@ func projectIssue81TrafficControls(c *config.Config) issue81TrafficControlsProje
 		UploadPacing:      projectUploadPacing(c),
 		QuotaPolicies:     projectQuotaPolicies(c),
 		AdmissionPolicies: projectAdmissionPolicies(c),
+		AgentTraffic:      projectAgentTraffic(c),
 		Cache:             projectCacheSettings(c),
 		Servers:           projectServerLimits(c),
 		Tracing:           legacy.Tracing,
 		AccessLog:         legacy.AccessLog,
 	}
+}
+
+type agentTrafficAttachment struct {
+	Listen    string `json:"listen"`
+	RouteID   string `json:"route_id,omitempty"`
+	MatchType string `json:"match_type"`
+	Path      string `json:"path"`
+}
+
+type agentTrafficPolicyProjection struct {
+	Attachments []agentTrafficAttachment `json:"attachments,omitempty"`
+	Name        string                   `json:"name"`
+	Mode        string                   `json:"mode"`
+	Routes      int                      `json:"routes"`
+	Signers     int                      `json:"signers"`
+	Feeds       int                      `json:"feeds"`
+}
+
+func projectAgentTraffic(c *config.Config) []agentTrafficPolicyProjection {
+	routes := make(map[string][]agentTrafficAttachment, len(c.AgentTraffic))
+	for _, server := range c.Servers {
+		for _, route := range server.Locations {
+			if route.AgentTraffic != "" {
+				entry := agentTrafficAttachment{Listen: server.Listen, MatchType: route.Match.Type, Path: route.Match.Path}
+				if route.RouteID != nil {
+					entry.RouteID = *route.RouteID
+				}
+				routes[route.AgentTraffic] = append(routes[route.AgentTraffic], entry)
+			}
+		}
+	}
+	var out []agentTrafficPolicyProjection
+	for name, policy := range c.AgentTraffic {
+		if config.ContainsSecretRef(name) {
+			continue
+		}
+		mode := policy.Mode
+		if mode == "" {
+			mode = "observe"
+		}
+		out = append(out, agentTrafficPolicyProjection{
+			Name: name, Mode: mode, Routes: len(routes[name]), Attachments: routes[name], Signers: len(policy.Signers), Feeds: len(policy.Feeds),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }

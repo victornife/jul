@@ -26,6 +26,7 @@ const (
 	SubAccessControl   Subsystem = "access_control"
 	SubAccessLog       Subsystem = "access_log"
 	SubAdmission       Subsystem = "admission"
+	SubAgentTraffic    Subsystem = "agent_traffic"
 	SubACME            Subsystem = "acme"
 	SubAdmin           Subsystem = "admin"
 	SubAuth            Subsystem = "auth"
@@ -92,6 +93,7 @@ const (
 var subsystemDescriptions = map[Subsystem]string{
 	SubAccessControl:   "Per-location allow/deny gates evaluated by the handler tree.",
 	SubAccessLog:       "Access-record emission and its sinks.",
+	SubAgentTraffic:    "Browser-agent verification, classification and policy",
 	SubAdmission:       "Pre-authentication request-attempt budgets and class-isolated in-flight capacity.",
 	SubACME:            "Automatic certificate management (ACME) for a TLS listener.",
 	SubAdmin:           "The admin/observability listener and its startup-owned resources.",
@@ -209,6 +211,7 @@ var Registry = assemble(
 	globalEntries(),
 	observabilityEntries(),
 	pluginEntries(),
+	agentTrafficEntries(),
 	admissionEntries(),
 	quotaEntries(),
 	rateLimitEntries(),
@@ -219,6 +222,28 @@ var Registry = assemble(
 	upstreamEntries(),
 	wafEntries(),
 )
+
+func agentTrafficEntries() []Entry {
+	return hotGroup(SubAgentTraffic, reasonHandlerRebuild,
+		"agent_traffic.*.actions.*.alternate",
+		"agent_traffic.*.actions.*.burst",
+		"agent_traffic.*.actions.*.class",
+		"agent_traffic.*.actions.*.rate",
+		"agent_traffic.*.decoy",
+		"agent_traffic.*.feeds.*.asns",
+		"agent_traffic.*.feeds.*.format",
+		"agent_traffic.*.feeds.*.url",
+		"agent_traffic.*.forward_class",
+		"agent_traffic.*.mode",
+		"agent_traffic.*.networks.*.asn",
+		"agent_traffic.*.networks.*.cidr",
+		"agent_traffic.*.probe",
+		"agent_traffic.*.signers.*.directory",
+		"agent_traffic.*.signers.*.public_keys",
+		"agent_traffic.*.signers.*.refresh",
+		"servers.*.locations.*.agent_traffic",
+	)
+}
 
 func admissionEntries() []Entry {
 	return hotGroup(SubAdmission, reasonAdmissionPolicy,

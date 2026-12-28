@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"jul/internal/agenttraffic"
 	"jul/internal/config"
 	"jul/internal/middleware"
 	"jul/internal/upstream"
@@ -75,6 +76,53 @@ func TestProxyForwardsRequestAndHeaders(t *testing.T) {
 	}
 	if gotBody != "payload" {
 		t.Errorf("forwarded body = %q, want payload", gotBody)
+	}
+}
+
+func TestProxyAgentClassHeaderOwnership(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, strings.Join(r.Header.Values(config.AgentClassHeader), ","))
+	}))
+	defer origin.Close()
+
+	for _, tt := range []struct {
+		name string
+		mode string
+		want string
+	}{
+		{name: "unattached route retains configured proxy header", want: "configured"},
+		{name: "observe removes untrusted class", mode: "observe"},
+		{name: "enforce replaces class with gateway verdict", mode: "enforce", want: agenttraffic.ClassUnknown},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			location := config.LocationConfig{
+				ProxyPass: origin.URL,
+				Headers:   map[string]string{config.AgentClassHeader: "configured"},
+			}
+			if tt.mode != "" {
+				location.AgentTraffic = "browser"
+			}
+			handler := newProxy(t, location, nil)
+			if tt.mode != "" {
+				manager, err := agenttraffic.New(map[string]config.AgentTrafficPolicy{"browser": {
+					Mode: tt.mode, ForwardClass: true,
+				}}, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				policy := manager.Policy("browser")
+				handler = policy.Dispatcher("browser", nil, nil, false).Observe(handler)
+			}
+
+			request := httptest.NewRequest(http.MethodGet, "https://edge.example/", nil)
+			request.Header.Add(config.AgentClassHeader, "verified_agent")
+			request.Header.Add(config.AgentClassHeader, "bot")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK || response.Body.String() != tt.want {
+				t.Fatalf("status=%d upstream class=%q, want %q", response.Code, response.Body.String(), tt.want)
+			}
+		})
 	}
 }
 

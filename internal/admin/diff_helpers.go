@@ -584,6 +584,10 @@ func coordinatesStillPresent(l *config.LocationConfig, after []config.LocationCo
 
 func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeGlobWAF, afterGlobWAF config.WAFConfig, beforeConfig, afterConfig *config.Config, d *ConfigDiff) {
 	name := server + " " + key
+	d.cover("servers.*.locations.*.agent_traffic")
+	if b.AgentTraffic != a.AgentTraffic {
+		d.mod(DiffEntry{Kind: "agent_traffic", Name: name, Detail: "Change browser-agent policy attachment"}, "route "+name+" agent traffic")
+	}
 
 	if b.BackendTLS != nil && a.BackendTLS != nil && b.BackendTLS.ServerName != a.BackendTLS.ServerName &&
 		proposalTLSName(b.BackendTLS.ServerName) && proposalTLSName(a.BackendTLS.ServerName) {
