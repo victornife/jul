@@ -68,6 +68,65 @@ func TestPacingFencePreventsPluginBodyRead(t *testing.T) {
 	}
 }
 
+func TestPacingPluginRefusalPreservesHeaderMiddlewareOrdering(t *testing.T) {
+	for _, abi := range bothABIs {
+		t.Run(abi, func(t *testing.T) {
+			guest := hostGuest{
+				abi: abi, fns: []hostFn{hfStatus, hfRespHdr},
+				data: map[int32][]byte{
+					64:  []byte("X-Plugin-Only"),
+					128: []byte("discard"),
+				},
+				body: seq(
+					call(1, 64, 13, 128, 7),
+					call(0, http.StatusOK),
+					i32c(0),
+				),
+			}
+			manager, _ := v2Manager(t, nil)
+			set := buildSet(t, manager, map[string]config.PluginConfig{"stop": guest.config()})
+			downstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodOptions {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				w.Header().Set("WWW-Authenticate", "Bearer")
+				w.WriteHeader(http.StatusUnauthorized)
+			})
+			handler := set.Middleware("stop")(downstream)
+
+			for _, tc := range []struct {
+				method string
+				status int
+			}{
+				{http.MethodOptions, http.StatusNoContent},
+				{http.MethodPut, http.StatusUnauthorized},
+			} {
+				request := httptest.NewRequest(tc.method, "http://example.test/", nil)
+				request = request.WithContext(middleware.WithPacingPluginRefusal(
+					request.Context(),
+					func(w http.ResponseWriter, _ *http.Request) int {
+						w.WriteHeader(http.StatusMethodNotAllowed)
+						return http.StatusMethodNotAllowed
+					},
+				))
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				if response.Code != tc.status {
+					t.Fatalf("%s status=%d want=%d", tc.method, response.Code, tc.status)
+				}
+				if tc.status == http.StatusUnauthorized &&
+					response.Header().Get("WWW-Authenticate") != "Bearer" {
+					t.Fatal("authentication challenge was not preserved")
+				}
+				if response.Header().Get("X-Plugin-Only") != "" {
+					t.Fatal("discarded plugin response header reached the ordinary refusal")
+				}
+			}
+		})
+	}
+}
+
 func TestDownloadPacingPluginGeneratedOverlongParity(t *testing.T) {
 	page := filepath.Join(t.TempDir(), "error.html")
 	if err := os.WriteFile(page, bytes.Repeat([]byte("x"), 160<<10), 0o600); err != nil {
@@ -136,8 +195,8 @@ func TestDownloadPacingPluginGeneratedOverlongParity(t *testing.T) {
 }
 
 func TestDownloadPacingPluginGeneratedOverlongParityByBudget(t *testing.T) {
-	const declared = downloadbudget.MaxChunk + 1000
-	payload := bytes.Repeat([]byte("x"), 160<<10)
+	const declared = (4 << 20) + 1
+	payload := bytes.Repeat([]byte("x"), 5<<20)
 	length := fmt.Sprint(declared)
 
 	type responseResult struct {
@@ -166,7 +225,7 @@ func TestDownloadPacingPluginGeneratedOverlongParityByBudget(t *testing.T) {
 
 	for _, abi := range bothABIs {
 		guest := hostGuest{
-			abi: abi, pages: 4,
+			abi: abi, pages: 96,
 			fns: []hostFn{hfRespHdr, hfWriteBody},
 			data: map[int32][]byte{
 				64:  []byte("Content-Length"),
@@ -256,8 +315,122 @@ func TestDownloadPacingPluginGeneratedOverlongParityByBudget(t *testing.T) {
 					t.Fatalf("paced response status=%d body=%d error=%q",
 						got.status, len(got.body), got.err)
 				}
-				if charged := budget.Snapshot().ChargedBytes; charged != uint64(declared) {
-					t.Fatalf("charged=%d want=%d", charged, declared)
+				if charged := budget.Snapshot().ChargedBytes; charged != uint64(len(payload)) {
+					t.Fatalf("charged=%d want=%d", charged, len(payload))
+				}
+			})
+		}
+	}
+}
+
+func TestDownloadPacingPluginZeroLengthChargesAcceptedWrite(t *testing.T) {
+	payload := bytes.Repeat([]byte("x"), 32<<10)
+	for _, abi := range bothABIs {
+		guest := hostGuest{
+			abi: abi, pages: 2,
+			fns: []hostFn{hfRespHdr, hfWriteBody},
+			data: map[int32][]byte{
+				64:  []byte("Content-Length"),
+				128: []byte("0"),
+				192: payload,
+			},
+			body: seq(
+				call(0, 64, 14, 128, 1),
+				call(1, 192, int32(len(payload))),
+				i32c(0),
+			),
+		}
+		manager, _ := v2Manager(t, nil)
+		set := buildSet(t, manager, map[string]config.PluginConfig{"stop": guest.config()})
+		plugin := set.Middleware("stop")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Error("short-circuited plugin reached the action")
+		}))
+		type zeroLengthResult struct {
+			status            int
+			body              []byte
+			requestErr        error
+			responseReadError error
+		}
+		request := func(handler http.Handler) zeroLengthResult {
+			server := httptest.NewUnstartedServer(handler)
+			server.EnableHTTP2 = true
+			server.StartTLS()
+			defer server.Close()
+			response, requestErr := server.Client().Get(server.URL)
+			result := zeroLengthResult{requestErr: requestErr}
+			if response != nil {
+				result.status = response.StatusCode
+				result.body, result.responseReadError = io.ReadAll(response.Body)
+				_ = response.Body.Close()
+			}
+			return result
+		}
+		baseline := request(plugin)
+
+		for _, scope := range []string{"flat", "global", "named"} {
+			t.Run(abi+"/"+scope, func(t *testing.T) {
+				policy := downloadbudget.Policy{Rate: 10 << 20, Burst: 64 << 10}
+				var (
+					budget      downloadbudget.PacingBudget
+					closeBudget func()
+				)
+				if scope == "flat" {
+					flat, err := downloadbudget.New(policy, 8, 8)
+					if err != nil {
+						t.Fatal(err)
+					}
+					budget, closeBudget = flat, flat.Close
+				} else {
+					pools, err := downloadbudget.NewSubpoolManager(policy, 8, 8)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := pools.Configure(policy, []downloadbudget.SubpoolPolicy{{
+						Name: "media", Policy: policy,
+					}}); err != nil {
+						t.Fatal(err)
+					}
+					if scope == "global" {
+						budget, err = pools.SelectGlobal()
+					} else {
+						budget, err = pools.Select("media")
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					closeBudget = pools.Close
+				}
+				defer closeBudget()
+
+				pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+					WaitTimeout:          time.Second,
+					WriteTimeout:         time.Second,
+					RouteGETAdmission:    scope != "flat",
+					ConfiguredBurstFloor: scope != "flat",
+					OnSelection:          func(middleware.DownloadPacingSelection) {},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				served := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					ctx := downloadbudget.WithSelection(
+						r.Context(), downloadbudget.Selection{Pacer: budget},
+					)
+					pacing(plugin).ServeHTTP(w, r.WithContext(ctx))
+				})
+				got := request(served)
+				charged := budget.Snapshot().ChargedBytes
+				if got.status != baseline.status ||
+					!bytes.Equal(got.body, baseline.body) ||
+					fmt.Sprint(got.requestErr) != fmt.Sprint(baseline.requestErr) ||
+					fmt.Sprint(got.responseReadError) != fmt.Sprint(baseline.responseReadError) ||
+					charged != uint64(len(payload)) {
+					t.Fatalf(
+						"paced/native status=%d/%d body=%d/%d request=%v/%v read=%v/%v charged=%d",
+						got.status, baseline.status, len(got.body), len(baseline.body),
+						got.requestErr, baseline.requestErr,
+						got.responseReadError, baseline.responseReadError, charged,
+					)
 				}
 			})
 		}

@@ -191,7 +191,7 @@ func TestPriorityReservationsApplyAcrossGrantSizes(t *testing.T) {
 		}
 		totalBytes += size
 		b.reservePriority(w, size)
-		b.settlePriority(b.issueGrant(w, size, ""), size)
+		b.settlePriority(b.issueGrant(w, size, "", 0), size)
 		b.served(w)
 	}
 	if want := totalBytes * 60 / 100; shortBytes < want-MaxChunk || shortBytes > want+MaxChunk {
@@ -217,7 +217,7 @@ func TestRefundedPriorityProbeYieldsToAnotherReadySource(t *testing.T) {
 		b.detachWaiter(probe)
 		b.reservePriority(probe, 1)
 		b.served(probe)
-		b.settlePriority(b.issueGrant(probe, 1, ""), 0)
+		b.settlePriority(b.issueGrant(probe, 1, "", 0), 0)
 		probe.elem = b.priorityTiny.PushBack(probe)
 	}
 	t.Fatal("refunded probes starved a continuously ready owner")
@@ -321,7 +321,7 @@ func TestPriorityReservationsRefundUnwrittenService(t *testing.T) {
 	b.setPriorityModeLocked(true)
 	w := &waiter{priority: true, priorityKey: "media", priorityRate: 100}
 	b.reservePriority(w, 100)
-	g := b.issueGrant(w, 100, "")
+	g := b.issueGrant(w, 100, "", 0)
 	if g.service.provisional != 1 {
 		t.Fatalf("in-flight authorization was not counted: %+v", g.service)
 	}

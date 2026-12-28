@@ -18,6 +18,7 @@ import (
 
 	"jul/internal/cache"
 	"jul/internal/config"
+	"jul/internal/downloadbudget"
 	"jul/internal/observability"
 )
 
@@ -79,6 +80,69 @@ func get(h http.Handler, hdr ...string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestNamedPacingPluginStopPreservesCORSAndAuth(t *testing.T) {
+	f, cleanup := minimalFactory(t)
+	t.Cleanup(cleanup)
+	f.Inspection = f.RT.Inspection
+	f.DownloadSubpools = pacingTestSubpoolManager(t)
+	f.DownloadBudget = enabledPacingManager(t, 1_000_000, downloadbudget.MaxChunk)
+
+	var originCalls atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		originCalls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(backend.Close)
+	cfg := &config.Config{
+		Plugins: map[string]config.PluginConfig{"p": v2Plugin("")},
+		DownloadPacing: &config.DownloadPacingConfig{
+			Enabled: true, RateBytesPerSecond: 1_000_000, BurstBytes: downloadbudget.MaxChunk,
+			Subpools: map[string]config.PacingSubpoolConfig{
+				"bulk": {RateBytesPerSecond: 100_000, BurstBytes: downloadbudget.MaxChunk},
+			},
+		},
+		Servers: []config.ServerConfig{{
+			Listen: "127.0.0.1:0",
+			Locations: []config.LocationConfig{{
+				Match:     config.MatchConfig{Type: "exact", Path: "/"},
+				ProxyPass: backend.URL, Plugins: []string{"p"},
+				DownloadPacingSubpool: "bulk",
+				Auth:                  pacingTestBasicAuth(t),
+				CORS: &config.CORSConfig{
+					Enabled: true, AllowedOrigins: []string{"*"},
+				},
+			}},
+		}},
+	}
+	handlers, _, err := f.Build(t.Context(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := handlers["127.0.0.1:0"]
+
+	preflight := httptest.NewRequest(http.MethodOptions, "http://example.test/", nil)
+	preflight.Header.Set("Origin", "https://client.example")
+	preflight.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	preflight.Header.Set("X-Op", "stop")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, preflight)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("preflight status=%d body=%q", rec.Code, rec.Body.String())
+	}
+
+	unauthorized := httptest.NewRequest(http.MethodPut, "http://example.test/", nil)
+	unauthorized.Header.Set("X-Op", "stop")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, unauthorized)
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") == "" {
+		t.Fatalf("unauthorized status=%d headers=%v body=%q",
+			rec.Code, rec.Header(), rec.Body.String())
+	}
+	if rec.Header().Get("X-Plugin-Only") != "" || originCalls.Load() != 0 {
+		t.Fatal("discarded plugin response or request reached the ordinary refusal")
+	}
 }
 
 // TestV2ResponsePhaseRunsOnCacheHitsAndCacheStoresOrigin: the hook runs for

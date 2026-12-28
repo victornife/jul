@@ -741,27 +741,6 @@ type downloadPacingWriter struct {
 	h1BodyStop         *pacingHTTP1BodyStop
 }
 
-type compoundPacingGrant struct {
-	grants []downloadbudget.PacingGrant
-	size   int64
-}
-
-func (g *compoundPacingGrant) Size() int64 { return g.size }
-
-func (g *compoundPacingGrant) Settle(written int64) error {
-	var errs []error
-	remaining := written
-	for _, grant := range g.grants {
-		charge := min(remaining, grant.Size())
-		remaining -= charge
-		errs = append(errs, grant.Settle(charge))
-	}
-	if remaining != 0 {
-		errs = append(errs, http.ErrContentLength)
-	}
-	return errors.Join(errs...)
-}
-
 func (w *downloadPacingWriter) acquire(ctx context.Context, want int64) (downloadbudget.PacingGrant, error) {
 	if err := w.ensureTransferSlot(); err != nil {
 		return nil, err
@@ -772,37 +751,14 @@ func (w *downloadPacingWriter) acquire(ctx context.Context, want int64) (downloa
 	return w.budget.PacingAcquire(ctx, want)
 }
 
-func (w *downloadPacingWriter) acquireH2FramingGrant(ctx context.Context, want int64) (downloadbudget.PacingGrant, error) {
-	compound := &compoundPacingGrant{}
-	for compound.size < want {
-		remaining := min(downloadbudget.MaxChunk, want-compound.size)
-		waitTimeout, waitCause := w.opts.WaitTimeout, error(ErrDownloadPacingWaitTimeout)
-		if w.sendTimeout > 0 && w.sendTimeout < waitTimeout {
-			waitTimeout, waitCause = w.sendTimeout, context.DeadlineExceeded
-		}
-		if w.beforeGETAdmission && w.status >= http.StatusBadRequest {
-			waitTimeout = min(waitTimeout, 100*time.Millisecond)
-			waitCause = errDownloadPolicyWait
-		}
-		waitCtx, cancel := context.WithTimeoutCause(ctx, waitTimeout, waitCause)
-		grant, err := w.budget.PacingAcquireAtLeast(waitCtx, remaining, remaining)
-		waitErr := waitCtx.Err()
-		waitCause = context.Cause(waitCtx)
-		cancel()
-		if err == nil && waitErr != nil {
-			err = errors.Join(waitErr, grant.Settle(0))
-		}
-		if err != nil && waitCause != nil &&
-			(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
-			err = errors.Join(err, waitCause)
-		}
-		if err != nil {
-			return nil, errors.Join(err, compound.Settle(0))
-		}
-		compound.grants = append(compound.grants, grant)
-		compound.size += grant.Size()
+func (w *downloadPacingWriter) acquireFramed(ctx context.Context, want int64) (downloadbudget.PacingGrant, error) {
+	if err := w.ensureTransferSlot(); err != nil {
+		return nil, err
 	}
-	return compound, nil
+	if w.slot != nil {
+		return w.slot.AcquireFramed(ctx, want)
+	}
+	return w.budget.PacingAcquireFramed(ctx, want)
 }
 
 func (w *downloadPacingWriter) ensureTransferSlot() error {
@@ -1461,11 +1417,8 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 	if w.h2 && w.h2Length >= 0 {
 		remaining := max(w.h2Length-w.h2Written, 0)
 		overlong := int64(len(p)) > remaining
-		switch {
-		case overlong && int64(len(p)) > downloadbudget.MaxChunk:
-			return w.writeH2FramingCall(p, remaining)
-		case overlong && remaining == 0:
-			return w.writeNativeFramingError(p)
+		if overlong || int64(len(p)) > downloadbudget.MaxChunk {
+			return w.writeH2FramingCall(p, int64(len(p)), overlong)
 		}
 	}
 	total := 0
@@ -1525,34 +1478,35 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-func (w *downloadPacingWriter) writeNativeFramingError(p []byte) (n int, err error) {
-	err = w.deadlines.withIO(w.opts.WriteTimeout, func() error {
-		w.implicitCommit()
-		var writeErr error
-		n, writeErr = w.ResponseWriter.Write(p)
-		if n < 0 || n > len(p) {
-			n = 0
-			return io.ErrShortWrite
-		}
-		return writeErr
-	})
-	return n, err
-}
-
-func (w *downloadPacingWriter) writeH2FramingCall(p []byte, declared int64) (int, error) {
-	if declared == 0 {
-		return w.writeNativeFramingError(p)
+func (w *downloadPacingWriter) writeH2FramingCall(p []byte, framed int64, overlong bool) (int, error) {
+	waitTimeout, waitCause := w.opts.WaitTimeout, error(ErrDownloadPacingWaitTimeout)
+	if w.sendTimeout > 0 && w.sendTimeout < waitTimeout {
+		waitTimeout, waitCause = w.sendTimeout, context.DeadlineExceeded
 	}
-	grant, err := w.acquireH2FramingGrant(w.deadlines.ctx, declared)
+	if w.beforeGETAdmission && w.status >= http.StatusBadRequest {
+		waitTimeout = min(waitTimeout, 100*time.Millisecond)
+		waitCause = errDownloadPolicyWait
+	}
+	waitCtx, cancel := context.WithTimeoutCause(w.deadlines.ctx, waitTimeout, waitCause)
+	grant, err := w.acquireFramed(waitCtx, framed)
+	waitCause = context.Cause(waitCtx)
+	waitErr := waitCtx.Err()
+	cancel()
+	if err == nil && waitErr != nil {
+		err = errors.Join(waitErr, grant.Settle(0))
+	}
 	if err != nil {
 		if w.beforeGETAdmission && w.status >= http.StatusBadRequest {
 			w.unbudgetedRefusal = true
 			return w.writeUnbudgeted(p)
 		}
+		if waitCause != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			err = errors.Join(err, waitCause)
+		}
 		w.err = err
 		return 0, err
 	}
-	return w.writeH2FramingCallWithGrant(p, grant, true)
+	return w.writeH2FramingCallWithGrant(p, grant, overlong)
 }
 
 func (w *downloadPacingWriter) writeH2FramingCallWithGrant(
@@ -1580,7 +1534,7 @@ func (w *downloadPacingWriter) writeH2FramingCallWithGrant(
 	})
 	charge := min(int64(n), grant.Size())
 	if overlong && n == 0 && err != nil && !w.h2Flushed {
-		charge = grant.Size()
+		charge = min(grant.Size(), max(w.h2Length-w.h2Written, 0))
 	}
 	if settleErr := grant.Settle(charge); settleErr != nil {
 		err = errors.Join(err, settleErr)

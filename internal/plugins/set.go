@@ -74,8 +74,10 @@ func (s *Set) Middleware(name string) middleware.Middleware {
 			if owner {
 				defer lease.Close()
 			}
-			if _, ok := middleware.PacingPreBodyAdmission(w, r); !ok {
-				return
+			if !middleware.HasPacingPluginRefusal(r.Context()) {
+				if _, ok := middleware.PacingPreBodyAdmission(w, r); !ok {
+					return
+				}
 			}
 			action, inv, err := p.invoke(r.Context(), w, r)
 			if err != nil {
@@ -100,6 +102,12 @@ func (s *Set) Middleware(name string) middleware.Middleware {
 			status := inv.status
 			if status == 0 {
 				status = http.StatusOK
+			}
+			if middleware.HasPacingPluginRefusal(r.Context()) {
+				undoPluginHeaders(w, r, inv)
+				inv.releaseAll()
+				next.ServeHTTP(w, r)
+				return
 			}
 			if r.Method == http.MethodGet && status < http.StatusBadRequest &&
 				len(inv.respBody) > 0 && !middleware.AdmitDownloadDeliveryGET(w, r) {

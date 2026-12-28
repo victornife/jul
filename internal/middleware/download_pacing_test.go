@@ -104,21 +104,6 @@ func TestDownloadPacingDeferredRefusalUsesBoundedFallback(t *testing.T) {
 	}
 }
 
-func TestCompoundPacingGrantSettlementError(t *testing.T) {
-	first := &testPacingGrant{size: downloadbudget.MaxChunk}
-	second := &testPacingGrant{size: 1}
-	grant := compoundPacingGrant{
-		grants: []downloadbudget.PacingGrant{first, second},
-		size:   downloadbudget.MaxChunk + 1,
-	}
-	if err := grant.Settle(downloadbudget.MaxChunk + 2); !errors.Is(err, http.ErrContentLength) {
-		t.Fatalf("settlement error = %v, want %v", err, http.ErrContentLength)
-	}
-	if first.settled != downloadbudget.MaxChunk || second.settled != 1 {
-		t.Fatalf("settled = %d, %d", first.settled, second.settled)
-	}
-}
-
 type testPacingGrant struct {
 	size    int64
 	settled int64
@@ -141,6 +126,11 @@ func (b testPacingBudget) PacingAcquireAtLeast(
 	ctx context.Context, want, minimum int64,
 ) (downloadbudget.PacingGrant, error) {
 	return b.acquire(ctx, want, minimum)
+}
+func (b testPacingBudget) PacingAcquireFramed(
+	ctx context.Context, want int64,
+) (downloadbudget.PacingGrant, error) {
+	return b.acquire(ctx, want, want)
 }
 func (testPacingBudget) PacingReserveTransfer() (downloadbudget.PacingTransferSlot, error) {
 	return nil, errors.New("not implemented")
@@ -175,19 +165,42 @@ func newFramingTestWriter(
 }
 
 func TestDownloadPacingH2FramingHelperErrors(t *testing.T) {
-	t.Run("declared zero preserves native write", func(t *testing.T) {
+	t.Run("zero declaration charges no native bytes", func(t *testing.T) {
 		sentinel := errors.New("native framing error")
 		raw := pacingWriter()
 		raw.write = func([]byte) (int, error) { return 0, sentinel }
+		grant := &testPacingGrant{size: 1}
 		pw := newFramingTestWriter(t, raw, testPacingBudget{
-			acquire: func(context.Context, int64, int64) (downloadbudget.PacingGrant, error) {
-				t.Fatal("zero declaration acquired pacing credit")
-				return nil, nil
+			acquire: func(_ context.Context, want, minimum int64) (downloadbudget.PacingGrant, error) {
+				if want != 1 || minimum != 1 {
+					t.Fatalf("grant want=%d minimum=%d", want, minimum)
+				}
+				return grant, nil
 			},
 		})
-		n, err := pw.writeH2FramingCall([]byte("x"), 0)
-		if n != 0 || !errors.Is(err, sentinel) || pw.err != nil {
-			t.Fatalf("n=%d err=%v pacing_err=%v", n, err, pw.err)
+		pw.h2Length = 0
+		n, err := pw.writeH2FramingCall([]byte("x"), 1, true)
+		if n != 0 || !errors.Is(err, sentinel) || pw.err != nil || grant.settled != 0 {
+			t.Fatalf("n=%d err=%v pacing_err=%v settled=%d",
+				n, err, pw.err, grant.settled)
+		}
+	})
+
+	t.Run("unflushed native zero count charges declared prefix", func(t *testing.T) {
+		sentinel := errors.New("native framing error")
+		raw := pacingWriter()
+		raw.write = func([]byte) (int, error) { return 0, sentinel }
+		grant := &testPacingGrant{size: 7}
+		pw := newFramingTestWriter(t, raw, testPacingBudget{
+			acquire: func(context.Context, int64, int64) (downloadbudget.PacingGrant, error) {
+				return grant, nil
+			},
+		})
+		pw.status = http.StatusOK
+		pw.h2Length = 3
+		_, err := pw.writeH2FramingCall([]byte("payload"), 7, true)
+		if !errors.Is(err, sentinel) || grant.settled != 3 {
+			t.Fatalf("err=%v settled=%d", err, grant.settled)
 		}
 	})
 
@@ -199,7 +212,7 @@ func TestDownloadPacingH2FramingHelperErrors(t *testing.T) {
 			},
 		})
 		pw.status, pw.beforeGETAdmission = http.StatusForbidden, true
-		n, err := pw.writeH2FramingCall([]byte("denied"), 6)
+		n, err := pw.writeH2FramingCall([]byte("denied"), 6, true)
 		if err != nil || n != 6 || raw.body.String() != "denied" ||
 			!pw.unbudgetedRefusal || pw.err != nil {
 			t.Fatalf("n=%d err=%v body=%q pacing_err=%v fallback=%t",
@@ -217,8 +230,24 @@ func TestDownloadPacingH2FramingHelperErrors(t *testing.T) {
 		})
 		pw.status = http.StatusOK
 		pw.sendTimeout = time.Millisecond
-		n, err := pw.writeH2FramingCall([]byte("payload"), 7)
+		n, err := pw.writeH2FramingCall([]byte("payload"), 7, true)
 		if n != 0 || !errors.Is(err, sentinel) || !errors.Is(pw.err, sentinel) {
+			t.Fatalf("n=%d err=%v pacing_err=%v", n, err, pw.err)
+		}
+	})
+
+	t.Run("send timeout keeps its cause", func(t *testing.T) {
+		raw := pacingWriter()
+		pw := newFramingTestWriter(t, raw, testPacingBudget{
+			acquire: func(ctx context.Context, _, _ int64) (downloadbudget.PacingGrant, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		})
+		pw.sendTimeout = time.Millisecond
+		n, err := pw.writeH2FramingCall([]byte("payload"), 7, true)
+		if n != 0 || !errors.Is(err, context.DeadlineExceeded) ||
+			!errors.Is(pw.err, context.DeadlineExceeded) {
 			t.Fatalf("n=%d err=%v pacing_err=%v", n, err, pw.err)
 		}
 	})
@@ -325,6 +354,13 @@ func TestDownloadPacingHTTP2FramedAdmissionAfterPartialGrant(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			held, err := manager.PacingAcquireAtLeast(
+				t.Context(), downloadbudget.MaxChunk, downloadbudget.MaxChunk,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = held.Settle(0) }()
 			pacing, err := DownloadPacing(budget, DownloadPacingOptions{
 				WriteTimeout:         time.Second,
 				WaitTimeout:          10 * time.Millisecond,

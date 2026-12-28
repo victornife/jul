@@ -122,7 +122,7 @@ func (p *namedPacingPolicy) pluginGuard(next http.Handler, log *slog.Logger) htt
 			next.ServeHTTP(w, r)
 			return
 		}
-		ctx := middleware.WithPacingPreBodyRefusal(r.Context(), func(w http.ResponseWriter, r *http.Request) int {
+		ctx := middleware.WithPacingPluginRefusal(r.Context(), func(w http.ResponseWriter, r *http.Request) int {
 			p.refuse(w, r, status, log)
 			return status
 		})

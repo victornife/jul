@@ -852,12 +852,12 @@ func TestReturningBestEffortShareRepricesSettledAndHeldService(t *testing.T) {
 	a.refreshBestEffortLocked()
 	global := &waiter{source: globalParentSource, priority: true, priorityKey: bestEffortParentSource, priorityRate: 1}
 	b.reservePriority(global, 7000)
-	b.settlePriority(b.issueGrant(global, 7000, ""), 7000)
+	b.settlePriority(b.issueGrant(global, 7000, "", 0), 7000)
 	b.reservePriority(global, 3000)
-	held := b.issueGrant(global, 3000, "")
+	held := b.issueGrant(global, 3000, "", 0)
 	owner := &waiter{source: "ready", priority: true, priorityKey: "ready", priorityRate: 50000}
 	b.reservePriority(owner, 50000)
-	b.settlePriority(b.issueGrant(owner, 50000, ""), 50000)
+	b.settlePriority(b.issueGrant(owner, 50000, "", 0), 50000)
 	owner.elem = b.priorityTiny.PushBack(owner)
 	global.elem = b.priorityTiny.PushBack(global)
 	defer b.priorityTiny.Init()
@@ -1133,7 +1133,7 @@ func TestReturningOwnerEntersByteQueueBeforeCallerResumes(t *testing.T) {
 	if err := a.start(req); err != nil {
 		t.Fatal(err)
 	}
-	grant, err := a.parent.acquireEnrolled(ctx, MaxChunk, MaxChunk, false, req.source, false, "", 0, false, req.waiter)
+	grant, err := a.parent.acquireEnrolled(ctx, MaxChunk, MaxChunk, false, req.source, false, "", 0, false, req.waiter, false)
 	a.parentReturned(req.permit, err == nil)
 	if err != nil {
 		t.Fatalf("Exports obtained the next refill ahead of the returning owner: %v", err)
@@ -3268,5 +3268,44 @@ func TestSubpoolNamesAreCanonicalAtManagerBoundaries(t *testing.T) {
 	defer h.Close()
 	if _, err := h.AddClass("Upper", policy); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("TieredBudget.AddClass accepted noncanonical name: %v", err)
+	}
+}
+func TestTieredFramedGrantChargesPastBurst(t *testing.T) {
+	const burst = MaxChunk + 1000
+	const written = 160 << 10
+	parent := Policy{Rate: 10 << 20, Burst: burst}
+	manager, err := NewSubpoolManager(parent, 8, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	if err := manager.Configure(parent, []SubpoolPolicy{{
+		Name: "media", Policy: parent,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"global", "named"} {
+		t.Run(scope, func(t *testing.T) {
+			var budget PacingBudget
+			var err error
+			if scope == "global" {
+				budget, err = manager.SelectGlobal()
+			} else {
+				budget, err = manager.Select("media")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant, err := budget.PacingAcquireFramed(t.Context(), written)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if grant.Size() != written {
+				t.Fatalf("size=%d want=%d", grant.Size(), written)
+			}
+			if err := grant.Settle(written); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
