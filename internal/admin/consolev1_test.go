@@ -46,7 +46,7 @@ func TestRuntimeOverviewUsesLiveSnapshotWhenSourceUnavailable(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &overview); err != nil {
 		t.Fatal(err)
 	}
-	if overview.Status == nil || len(overview.Status) == 0 {
+	if len(overview.Status) == 0 {
 		t.Fatalf("live status unavailable after source failure: %s", rr.Body.String())
 	}
 }

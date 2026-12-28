@@ -510,10 +510,6 @@ out-of-band file rewrite can never appear live (#100):
   error. A per-variant cleanup warning is separate from issuance state: follow
   the [DNS-01 manual recovery procedure](tls-acme.md#dns-01-manual-recovery)
   and do not remove a record while the CA may still be validating.
-- Configured TLS server blocks without installed-certificate metadata are
-  called out as **No live data** and identified by certificate name and listener.
-  They are prioritized in the card view so the global alert's **Review** action
-  leads to an actionable entry.
 
 No private-key material is ever returned. Backed by `GET /api/certs`.
 
