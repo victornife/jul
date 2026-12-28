@@ -849,8 +849,16 @@ describe("operator-centred Overview", () => {
     ).toBeVisible();
     fireEvent.click(screen.getByText("Show capabilities and configuration"));
     expect(screen.getByText(/Status reflects configuration, not build support/)).toBeVisible();
-    expect(screen.getAllByText("configured")).toHaveLength(2);
-    expect(screen.getByText("not configured")).toBeVisible();
+    const configured = screen.getAllByText("configured");
+    expect(configured).toHaveLength(2);
+    configured.forEach((badge) => {
+      expect(badge).toHaveClass("border-jul-accent/40", "bg-jul-accent/15", "text-jul-accent");
+      expect(badge).toHaveAttribute(
+        "title",
+        "Configured in Jul; build availability is reported separately.",
+      );
+    });
+    expect(screen.getByText("not configured")).toHaveClass("text-jul-muted");
     expect(screen.getByRole("button", { name: /Manage Plugins — WASM plugins/ })).toBeVisible();
     expect(screen.getByText(/does not export spans/)).toBeVisible();
   });

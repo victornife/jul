@@ -35,7 +35,7 @@ def console_asset_moves(root: Path, rows: list[dict], errors: list[str]) -> dict
             errors.append(f"D11-104: invalid Console asset replacement {old}")
             continue
         old_stem, new_stem = CONSOLE_CHUNK.fullmatch(old), CONSOLE_CHUNK.fullmatch(new)
-        original = str(CONSOLE_ASSETS / old)
+        original = (CONSOLE_ASSETS / old).as_posix()
         replacement = directory / new
         if (not old_stem or not new_stem or old_stem.groups() != new_stem.groups()
                 or original not in certified or (root / original).exists() or new in seen

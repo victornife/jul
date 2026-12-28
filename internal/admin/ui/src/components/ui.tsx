@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: agpl
  */
 
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode, type Ref } from "react";
 import { useFocusTrap } from "@/lib/useFocusTrap.ts";
 
 // Shared component system for Console v2 (Milestone 4.5). These primitives wrap
@@ -48,27 +48,41 @@ export function Button({
   variant = "secondary",
   type = "button",
   disabled = false,
+  compact = false,
+  icon,
   onClick,
   title,
   ariaLabel,
+  buttonRef,
 }: {
   readonly children: ReactNode;
   readonly variant?: ButtonVariant;
   readonly type?: "button" | "submit";
   readonly disabled?: boolean;
+  readonly compact?: boolean;
+  readonly icon?: ReactNode;
   readonly onClick?: () => void;
   readonly title?: string;
   readonly ariaLabel?: string;
+  readonly buttonRef?: Ref<HTMLButtonElement>;
 }) {
   return (
     <button
+      ref={buttonRef}
       type={type}
       disabled={disabled}
       onClick={onClick}
       title={title}
       aria-label={ariaLabel}
-      className={`rounded-md px-3 py-1.5 text-sm font-medium transition-[filter,background-color,color] focus:outline-none focus:ring-2 focus:ring-jul-accent disabled:cursor-not-allowed disabled:opacity-50 ${BUTTON_VARIANTS[variant]}`}
+      className={`inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-[filter,background-color,color] focus:outline-none focus:ring-2 focus:ring-jul-accent disabled:cursor-not-allowed disabled:opacity-50 ${
+        compact ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-sm"
+      } ${BUTTON_VARIANTS[variant]}`}
     >
+      {icon ? (
+        <span className="shrink-0" aria-hidden="true">
+          {icon}
+        </span>
+      ) : null}
       {children}
     </button>
   );

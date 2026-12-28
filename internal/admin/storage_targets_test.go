@@ -63,6 +63,31 @@ func TestStorageTargetsFollowTheAdminRuntime(t *testing.T) {
 	}
 }
 
+func TestStorageTargetsUsesStartupAuthorityWithoutDiskRefresh(t *testing.T) {
+	initial := ConfigAuthorityStatus{Mode: "managed", Source: "explicit"}
+	authorityCalls := 0
+	s := New(config.AdminConfig{
+		Enabled:    true,
+		HistoryDir: t.TempDir(),
+	}, slog.New(slog.DiscardHandler), Deps{
+		AuthorityOverviewInitial: &initial,
+		Authority: func() ConfigAuthorityStatus {
+			authorityCalls++
+			return ConfigAuthorityStatus{Mode: "file_owned"}
+		},
+	})
+	t.Cleanup(func() { _ = s.audit.Close() })
+	for range 20 {
+		targets := s.StorageTargets()
+		if len(targets) != 1 || targets[0].Category != "config_history" {
+			t.Fatalf("startup managed targets = %v", targets)
+		}
+	}
+	if authorityCalls != 0 {
+		t.Fatalf("StorageTargets consulted live authority %d times, want 0", authorityCalls)
+	}
+}
+
 func TestAuditWriteHealthWithoutDurableSink(t *testing.T) {
 	s := New(config.AdminConfig{Enabled: true, Listen: "127.0.0.1:0"}, slog.New(slog.DiscardHandler), Deps{})
 	if _, _, ok := s.AuditWriteHealth(); ok {

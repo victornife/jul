@@ -34,6 +34,24 @@ func testLogWriter(t *testing.T) *os.File {
 	return f
 }
 
+func TestPlannedRestartOverviewDoesNotRefreshSource(t *testing.T) {
+	refreshes := 0
+	coordinator := &ConfigApplyCoordinator{
+		RefreshState: func() error {
+			refreshes++
+			return nil
+		},
+	}
+	_ = coordinator.PlannedRestartStatusOverview()
+	if refreshes != 0 {
+		t.Fatalf("Overview refreshes = %d, want 0", refreshes)
+	}
+	_ = coordinator.PlannedRestartStatus()
+	if refreshes != 1 {
+		t.Fatalf("authoritative refreshes = %d, want 1", refreshes)
+	}
+}
+
 func TestPendingRestartCheckLoadConfigErrorReturnsNil(t *testing.T) {
 	startup := &config.Candidate{Raw: &config.Config{}}
 	loadFn := func() (*config.Config, error) {

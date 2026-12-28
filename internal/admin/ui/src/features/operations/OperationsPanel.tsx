@@ -138,7 +138,9 @@ function RequestSamplesTable({ samples }: { readonly samples: RequestSample[] })
                 {new Date(s.time).toLocaleTimeString()}
               </td>
               <td className="px-3 py-1.5 text-jul-text">{s.method}</td>
-              <td className="max-w-xs truncate px-3 py-1.5 text-jul-text">{s.path}</td>
+              <td className="max-w-xs truncate px-3 py-1.5 text-jul-text" title={s.path}>
+                {s.path}
+              </td>
               <td className={`px-3 py-1.5 font-semibold ${statusColor(s.status)}`}>{s.status}</td>
               <td className="px-3 py-1.5 text-jul-muted">
                 {s.duration_ms !== undefined ? `${s.duration_ms.toFixed(1)} ms` : "—"}
@@ -152,7 +154,10 @@ function RequestSamplesTable({ samples }: { readonly samples: RequestSample[] })
                   .filter(Boolean)
                   .join(" ") || "—"}
               </td>
-              <td className="max-w-xs truncate px-3 py-1.5 text-jul-muted">
+              <td
+                className="max-w-xs truncate px-3 py-1.5 text-jul-muted"
+                title={[s.origin ?? "", s.user_agent ?? ""].filter(Boolean).join(" · ") || undefined}
+              >
                 {[s.origin ?? "", s.user_agent ?? ""].filter(Boolean).join(" · ") || "—"}
               </td>
             </tr>
@@ -197,7 +202,9 @@ function FailingRoutesTable({ routes }: { readonly routes: RouteFailure[] }) {
         <tbody className="font-mono">
           {routes.map((r) => (
             <tr key={r.path} className="border-b border-jul-border last:border-b-0">
-              <td className="max-w-xs truncate px-3 py-1.5 text-jul-text">{r.path}</td>
+              <td className="max-w-xs truncate px-3 py-1.5 text-jul-text" title={r.path}>
+                {r.path}
+              </td>
               <td className="px-3 py-1.5 text-jul-warning">{r.status_4xx}</td>
               <td className="px-3 py-1.5 text-jul-danger">{r.status_5xx}</td>
               <td className="px-3 py-1.5 text-jul-text">{`${(r.error_rate * 100).toFixed(1)}%`}</td>

@@ -119,10 +119,14 @@ func (s *Server) observeConsole(next http.Handler) http.Handler {
 		start := time.Now()
 		sw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		if s.health != nil {
+		if s.health != nil && !isConsoleStreamPath(r.URL.Path) {
 			s.health.observe(float64(time.Since(start).Microseconds())/1000.0, sw.status)
 		}
 	})
+}
+
+func isConsoleStreamPath(path string) bool {
+	return path == "/api/events" || path == "/api/observability/logs/stream"
 }
 
 // statusRecorder captures the response status for latency/error accounting. It
@@ -177,7 +181,7 @@ func (s *Server) handleConsoleHealth(w http.ResponseWriter, r *http.Request) {
 		clientErrors = s.health.recentClientErrors()
 	}
 	status := "ok"
-	if requests > 0 && float64(errors)/float64(requests) > 0.1 {
+	if (requests > 0 && float64(errors)/float64(requests) > 0.1) || p95 >= 1000 {
 		status = "degraded"
 	}
 	var sseConns int

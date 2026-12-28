@@ -17,7 +17,7 @@ import { Sparkline } from "@/components/Sparkline";
 import { formatBytes, formatBytesPerSec, formatCores } from "@/lib/formatBytes.ts";
 import type { MetricsHistory } from "@/lib/useMetricsHistory";
 import { PanelError } from "@/components/PanelError.tsx";
-import { Loading } from "@/components/ui.tsx";
+import { Button, Loading } from "@/components/ui.tsx";
 import { INSPECTION_STALE_MS, useInspectionHistory, useMetricsHistory } from "@/lib/useMetricsHistory";
 import { METRIC_META_LIST, type MetricKey } from "@/lib/metricMeta";
 import { resolveFeatureRoute } from "@/lib/featureRoutes";
@@ -60,19 +60,34 @@ function StatusBadge({
   readonly active: boolean;
   readonly buildDependent: boolean;
 }) {
+  const configured = buildDependent && active;
+  const tone =
+    active && !buildDependent
+      ? "bg-jul-success/15 text-jul-success"
+      : configured
+        ? "border border-jul-accent/40 bg-jul-accent/15 text-jul-accent"
+        : "bg-jul-border text-jul-muted";
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ${
-        active && !buildDependent
-          ? "bg-jul-success/15 text-jul-success"
-          : "bg-jul-border text-jul-muted"
-      }`}
+      className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ${tone}`}
+      title={
+        configured
+          ? "Configured in Jul; build availability is reported separately."
+          : buildDependent
+            ? "Not configured in Jul."
+            : active
+              ? "Active in the running configuration."
+              : "Inactive in the running configuration."
+      }
     >
-      {/* Filled dot for active, empty ring for inactive — dual encoding so
-          status is not conveyed by colour alone. */}
+      {/* A filled dot distinguishes configured/active states from an empty inactive ring. */}
       <span
         className={`h-1.5 w-1.5 rounded-full ${
-          active && !buildDependent ? "bg-jul-success" : "border border-jul-muted"
+          configured
+            ? "bg-jul-accent"
+            : active && !buildDependent
+              ? "bg-jul-success"
+              : "border border-jul-muted"
         }`}
         aria-hidden="true"
       />
@@ -764,17 +779,18 @@ function ActionableStatusGroup({
                 </span>
               )}
               {target !== undefined && (
-                <button
-                  type="button"
-                  className="ml-2 flex-shrink-0 cursor-pointer rounded p-1 text-jul-muted hover:text-jul-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-jul-accent"
-                  aria-label={`${target.label} — ${row.name}`}
+                <Button
+                  compact
+                  variant="ghost"
+                  icon={<span>→</span>}
+                  ariaLabel={`${target.label} — ${row.name}`}
                   title={target.label}
                   onClick={() => {
                     void navigate(target.route);
                   }}
                 >
-                  →
-                </button>
+                  {target.label}
+                </Button>
               )}
             </li>
           );
