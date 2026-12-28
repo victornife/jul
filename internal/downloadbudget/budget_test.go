@@ -250,7 +250,7 @@ func TestAtomicBorrowerKeepsPaidProgressAcrossOwnerFlaps(t *testing.T) {
 			}
 			borrower := make(chan result, 1)
 			go func() {
-				g, err := b.acquireScheduled(ctx, 3*batch, 3*batch, false, true, globalParentSource, 50_000)
+				g, err := b.acquireFrom(ctx, 3*batch, 3*batch, false, globalParentSource, false, "", 0, false)
 				borrower <- result{g, err}
 			}()
 			waitFor(t, func() bool { return b.Snapshot().Waiters == 1 })
@@ -267,13 +267,20 @@ func TestAtomicBorrowerKeepsPaidProgressAcrossOwnerFlaps(t *testing.T) {
 					flapping.waiting = 1
 				}
 				a.refreshBestEffortLocked()
+				creditPaused := b.bestEffortPaused()
+				borrowerSelected := b.selected() != nil
 				b.mu.Unlock()
+				if creditPaused != ready || borrowerSelected == ready {
+					t.Fatalf("borrower eligibility after owner ready=%t: paused=%t selected=%t", ready, creditPaused, borrowerSelected)
+				}
 			}
 			for part := int64(1); part <= 2; part++ {
 				refill()
 				waitFor(t, func() bool { return b.Snapshot().ReservedBytes == part*batch })
 				setOwnerReady(true)
 				refill()
+				// The fixture controls Exports readiness directly. Charge
+				// its scheduled service without starting an I/O handoff.
 				g, err := b.acquireScheduled(ctx, batch, batch, false, true, "exports", 50_000)
 				if err != nil {
 					t.Fatalf("returning owner could not get the next batch: %v", err)

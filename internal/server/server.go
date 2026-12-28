@@ -645,6 +645,7 @@ func (g *handlerGen) doRetire() bool {
 // listenerEntry tracks a bound listener and its hot-reloadable TLS provider.
 type listenerEntry struct {
 	addr             string
+	boundAddr        string
 	httpd            *http.Server
 	ln               net.Listener
 	connLimiter      *dynamicConnLimiter  // stable listener-lifetime admission cap
@@ -684,7 +685,9 @@ type listenerEntry struct {
 // LiveSnapshot to expose the runtime listener state to preflight without
 // handing out the full entry.
 type BoundListenerInfo struct {
-	Addr        string
+	Addr string
+	// BoundAddr is the local TCP socket address, including an OS-assigned port.
+	BoundAddr   string
 	Fingerprint string
 	TLSEnabled  bool
 	// H3 is true when a QUIC listener was installed on this address.
@@ -980,6 +983,7 @@ func copyListenerMapFromEntries(src map[string]*listenerEntry) map[string]BoundL
 		}
 		out[addr] = BoundListenerInfo{
 			Addr:              addr,
+			BoundAddr:         e.boundAddr,
 			Fingerprint:       e.boundFingerprint,
 			TLSEnabled:        e.provider != nil,
 			H3:                e.h3 != nil,
@@ -1228,7 +1232,7 @@ func (s *Server) prepareListener(addr string, cfg *config.Config, coldStart bool
 		ln = &proxyProtoListener{Listener: ln, trusted: policy, log: s.log}
 	}
 
-	entry := &listenerEntry{addr: addr, connLimiter: connLimiter}
+	entry := &listenerEntry{addr: addr, boundAddr: ln.Addr().String(), connLimiter: connLimiter}
 	checkAddr, direct := ln.Addr().(*net.TCPAddr)
 	_, proxied := ln.(*proxyProtoListener)
 	ln = respwriter.WithSendTimeoutListener(ln)
