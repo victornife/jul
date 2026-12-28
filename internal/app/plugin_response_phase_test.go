@@ -8,6 +8,8 @@ package app
 import (
 	"compress/gzip"
 	"context"
+	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,11 +17,14 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"jul/internal/cache"
 	"jul/internal/config"
 	"jul/internal/downloadbudget"
 	"jul/internal/observability"
+	"jul/internal/plugins/wasmtest"
+	"jul/internal/reqdeadline"
 )
 
 // These tests pin ADR 0020 §6 — where the jul-abi/v2 response point sits in
@@ -96,7 +101,14 @@ func TestNamedPacingPluginStopPreservesCORSAndAuth(t *testing.T) {
 	}))
 	t.Cleanup(backend.Close)
 	cfg := &config.Config{
-		Plugins: map[string]config.PluginConfig{"p": v2Plugin("")},
+		Plugins: map[string]config.PluginConfig{
+			"p": v2Plugin(""),
+			"reader": {
+				Type: "middleware", ABI: config.PluginABIV2,
+				MaxRequestBody: 1024, MaxResponseBody: 1024,
+				Inline: base64.StdEncoding.EncodeToString(wasmtest.BodyReaderV2(http.StatusOK)),
+			},
+		},
 		DownloadPacing: &config.DownloadPacingConfig{
 			Enabled: true, RateBytesPerSecond: 1_000_000, BurstBytes: downloadbudget.MaxChunk,
 			Subpools: map[string]config.PacingSubpoolConfig{
@@ -113,6 +125,10 @@ func TestNamedPacingPluginStopPreservesCORSAndAuth(t *testing.T) {
 				CORS: &config.CORSConfig{
 					Enabled: true, AllowedOrigins: []string{"*"},
 				},
+			}, {
+				Match:     config.MatchConfig{Type: "exact", Path: "/reader"},
+				ProxyPass: backend.URL, Plugins: []string{"reader"},
+				DownloadPacingSubpool: "bulk",
 			}},
 		}},
 	}
@@ -143,6 +159,78 @@ func TestNamedPacingPluginStopPreservesCORSAndAuth(t *testing.T) {
 	if rec.Header().Get("X-Plugin-Only") != "" || originCalls.Load() != 0 {
 		t.Fatal("discarded plugin response or request reached the ordinary refusal")
 	}
+	t.Run("scoped publication keeps authentication first", func(t *testing.T) {
+		parent := f.DownloadSubpools.Snapshot().Policy
+		affected := func(scope any) bool { return scope == "/" }
+		publication, err := f.DownloadBudget.PrepareScopedPublication(t.Context(), &parent, affected, affected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer publication.Release()
+		for _, authenticated := range []bool{false, true} {
+			r := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+			if authenticated {
+				r.SetBasicAuth("alice", "pw")
+			}
+			budget, lease, err := f.DownloadBudget.SelectScopedWith(nil, "/")
+			if !errors.Is(err, downloadbudget.ErrScopedTransition) {
+				t.Fatalf("scope selection = %v", err)
+			}
+			ctx := downloadbudget.WithSelection(r.Context(), downloadbudget.Selection{
+				Budget: budget, Lease: lease, Err: err,
+			})
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, r.WithContext(ctx))
+			if authenticated {
+				if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" {
+					t.Fatalf("authenticated fenced response = %d, %v", rec.Code, rec.Header())
+				}
+			} else if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") == "" {
+				t.Fatalf("missing authentication challenge = %d, %v", rec.Code, rec.Header())
+			}
+		}
+	})
+
+	t.Run("disallowed method never reads the request body", func(t *testing.T) {
+		reads := make(chan int, 1)
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body := &countedPluginRequestBody{ReadCloser: r.Body}
+			r.Body = body
+			defer func() { reads <- body.bytes }()
+			owner := reqdeadline.NewForRequest(w, r)
+			defer owner.End()
+			handler.ServeHTTP(w, r.WithContext(reqdeadline.With(r.Context(), owner)))
+		}))
+		server.EnableHTTP2 = true
+		server.StartTLS()
+		defer server.Close()
+		req, err := http.NewRequest(http.MethodPut, server.URL+"/reader", strings.NewReader("unread"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := server.Client()
+		client.Timeout = 2 * time.Second
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if n := <-reads; response.ProtoMajor != 2 || response.StatusCode != http.StatusMethodNotAllowed || n != 0 {
+			t.Fatalf("disallowed request = %s %d, body bytes read = %d", response.Proto, response.StatusCode, n)
+		}
+	})
+
+}
+
+type countedPluginRequestBody struct {
+	io.ReadCloser
+	bytes int
+}
+
+func (body *countedPluginRequestBody) Read(p []byte) (int, error) {
+	n, err := body.ReadCloser.Read(p)
+	body.bytes += n
+	return n, err
 }
 
 // TestV2ResponsePhaseRunsOnCacheHitsAndCacheStoresOrigin: the hook runs for

@@ -152,7 +152,7 @@ func (b *Budget) PacingAcquireAtLeast(ctx context.Context, want, minimum int64) 
 }
 
 func (b *Budget) PacingAcquireFramed(ctx context.Context, want int64) (PacingGrant, error) {
-	return b.pacingAcquireFramed(ctx, want, false)
+	return b.pacingAcquireFramed(ctx, want)
 }
 
 func (b *Budget) pacingAcquire(ctx context.Context, slot *TransferSlot, want, minimum int64) (PacingGrant, error) {
@@ -176,7 +176,7 @@ func (b *Budget) pacingAcquire(ctx context.Context, slot *TransferSlot, want, mi
 	return grant, err
 }
 
-func (b *Budget) pacingAcquireFramed(ctx context.Context, want int64, retained bool) (PacingGrant, error) {
+func (b *Budget) pacingAcquireFramed(ctx context.Context, want int64) (PacingGrant, error) {
 	if b.hasSubpools.Load() {
 		grant, err := b.subpools.budget.AcquireFramed(ctx, want)
 		if grant == nil {
@@ -193,7 +193,7 @@ func (b *Budget) pacingAcquireFramed(ctx context.Context, want int64, retained b
 
 func (b *Budget) pacingAcquireFramedWithSlot(ctx context.Context, slot *TransferSlot, want int64) (PacingGrant, error) {
 	if b.hasSubpools.Load() {
-		return b.subpools.budget.AcquireFramed(ctx, want)
+		return b.subpools.budget.acquireMode(ctx, nil, nil, globalParentSource, want, want, true, true)
 	}
 	return slot.AcquireFramed(ctx, want)
 }

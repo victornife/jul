@@ -206,9 +206,10 @@ const (
 // HTTP/1 POST body handling leaves a bounded deadline installed for server-owned
 // post-handler finalization, including buffered bytes and trailers.
 // HTTP/1 whole-write Content-Length checks assume Go's net/http server and
-// a transparent writer chain below pacing. HTTP/2 writes with Content-Length
-// stay atomic. The request carries a MaxChunk write limit for cooperating
-// buffered producers; unframed buffered writes may split at the same boundary.
+// a transparent writer chain below pacing. HTTP/2 uses the same assumptions.
+// Valid writes are bounded by MaxChunk. An overlong write can go through
+// as one native call if the headers are still buffered, after reserving
+// its full size across bounded refills.
 // Bypassed requests retain all existing downstream behavior, including any
 // compression/Expect interaction.
 // Hijack requires a deadline-aware writer whose successful hijack clears the
@@ -706,6 +707,13 @@ func clearPacingBodyHeaders(header http.Header) {
 	}
 }
 
+// net/http's HTTP/2 response writer sends its header snapshot when its
+// 4 KiB body buffer first drains, either implicitly by Write or on Flush.
+const pacingHTTP2BufferSize = 4 << 10
+
+// net/http does not export its HTTP/2 Content-Length error.
+var errPacingHTTP2ContentLength = errors.New("http2: handler wrote more than declared Content-Length")
+
 type downloadPacingWriter struct {
 	http.ResponseWriter
 	ctx                context.Context
@@ -732,7 +740,8 @@ type downloadPacingWriter struct {
 	h1Written          int64
 	h2Length           int64
 	h2Written          int64
-	h2Flushed          bool
+	h2Serialized       bool
+	h2Rejected         bool
 	h3                 bool
 	h3Length           int64
 	h3Written          int64
@@ -1370,6 +1379,9 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 	if w.noBody {
 		return w.ResponseWriter.Write(p)
 	}
+	if w.h2Rejected {
+		return 0, errPacingHTTP2ContentLength
+	}
 	if w.status == 0 {
 		w.closeHTTP1AfterResponse()
 	}
@@ -1414,11 +1426,15 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 	if w.h2 && w.status == 0 {
 		w.captureHTTP2Length()
 	}
-	if w.h2 && w.h2Length >= 0 {
-		remaining := max(w.h2Length-w.h2Written, 0)
-		overlong := int64(len(p)) > remaining
-		if overlong || int64(len(p)) > downloadbudget.MaxChunk {
-			return w.writeH2FramingCall(p, int64(len(p)), overlong)
+	if w.h2 && w.h2Length > 0 && int64(len(p)) > w.h2Length-w.h2Written {
+		if w.h2Serialized {
+			// Once native HTTP/2 has sent the declared length, it rejects
+			// this and later writes without accepting any of their bytes.
+			w.h2Rejected = true
+			return 0, errPacingHTTP2ContentLength
+		}
+		if int64(len(p)) > downloadbudget.MaxChunk {
+			return w.writeH2FramingCall(p)
 		}
 	}
 	total := 0
@@ -1471,14 +1487,14 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 		n, err := w.writeGrant(p[total:total+int(grant.Size())], grant)
 		total += n
 		if err != nil {
-			w.err = err
+			w.recordWriteError(err)
 			return total, err
 		}
 	}
 	return total, nil
 }
 
-func (w *downloadPacingWriter) writeH2FramingCall(p []byte, framed int64, overlong bool) (int, error) {
+func (w *downloadPacingWriter) writeH2FramingCall(p []byte) (int, error) {
 	waitTimeout, waitCause := w.opts.WaitTimeout, error(ErrDownloadPacingWaitTimeout)
 	if w.sendTimeout > 0 && w.sendTimeout < waitTimeout {
 		waitTimeout, waitCause = w.sendTimeout, context.DeadlineExceeded
@@ -1488,7 +1504,7 @@ func (w *downloadPacingWriter) writeH2FramingCall(p []byte, framed int64, overlo
 		waitCause = errDownloadPolicyWait
 	}
 	waitCtx, cancel := context.WithTimeoutCause(w.deadlines.ctx, waitTimeout, waitCause)
-	grant, err := w.acquireFramed(waitCtx, framed)
+	grant, err := w.acquireFramed(waitCtx, int64(len(p)))
 	waitCause = context.Cause(waitCtx)
 	waitErr := waitCtx.Err()
 	cancel()
@@ -1506,44 +1522,23 @@ func (w *downloadPacingWriter) writeH2FramingCall(p []byte, framed int64, overlo
 		w.err = err
 		return 0, err
 	}
-	return w.writeH2FramingCallWithGrant(p, grant, overlong)
-}
-
-func (w *downloadPacingWriter) writeH2FramingCallWithGrant(
-	p []byte,
-	grant downloadbudget.PacingGrant,
-	overlong bool,
-) (n int, err error) {
-	settled := false
-	defer func() {
-		if !settled {
-			if settleErr := grant.Settle(0); settleErr != nil {
-				err = errors.Join(err, settleErr)
-			}
-		}
-	}()
-	err = w.deadlines.withIO(w.opts.WriteTimeout, func() error {
-		w.implicitCommit()
-		var writeErr error
-		n, writeErr = w.ResponseWriter.Write(p)
-		if n < 0 || n > len(p) {
-			n = 0
-			return io.ErrShortWrite
-		}
-		return writeErr
-	})
-	charge := min(int64(n), grant.Size())
-	if overlong && n == 0 && err != nil && !w.h2Flushed {
-		charge = min(grant.Size(), max(w.h2Length-w.h2Written, 0))
-	}
-	if settleErr := grant.Settle(charge); settleErr != nil {
-		err = errors.Join(err, settleErr)
-	}
-	settled = true
-	if w.h2 {
-		w.h2Written += charge
+	n, err := w.writeGrant(p, grant)
+	if err != nil {
+		w.recordWriteError(err)
 	}
 	return n, err
+}
+
+func (w *downloadPacingWriter) recordWriteError(err error) {
+	if w.h2 && isHTTP2ContentLengthError(err) {
+		w.h2Rejected = true
+		return
+	}
+	w.err = err
+}
+
+func isHTTP2ContentLengthError(err error) bool {
+	return err != nil && (errors.Is(err, http.ErrContentLength) || err.Error() == errPacingHTTP2ContentLength.Error())
 }
 
 func (w *downloadPacingWriter) implicitCommit() {
@@ -1612,13 +1607,20 @@ func (w *downloadPacingWriter) writeGrant(p []byte, grant downloadbudget.PacingG
 		settle = grant.Size()
 		var writeErr error
 		n, writeErr = w.ResponseWriter.Write(p)
-		if w.h2 {
-			w.h2Written += int64(n)
-		}
 		if n < 0 || n > len(p) {
 			panic(http.ErrAbortHandler)
 		}
 		settle = int64(n)
+		if w.h2 {
+			w.h2Written += settle
+			w.h2Serialized = w.h2Serialized || w.h2Written > pacingHTTP2BufferSize
+			if writeErr != nil && !isHTTP2ContentLengthError(writeErr) && !errors.Is(writeErr, http.ErrBodyNotAllowed) {
+				// net/http reports no partial DATA count when an HTTP/2
+				// write fails mid-frame or the client resets the stream.
+				// Keep the pre-acquired charge for that ambiguous write.
+				settle = grant.Size()
+			}
+		}
 		if w.h3 {
 			w.h3Written += int64(n)
 			if w.h3Written >= pacingHTTP3BufferSize {
@@ -1672,7 +1674,7 @@ func (w *downloadPacingWriter) FlushError() error {
 			w.h3Serialized = true
 		}
 		if err == nil && w.h2 {
-			w.h2Flushed = true
+			w.h2Serialized = true
 		}
 		return err
 	})

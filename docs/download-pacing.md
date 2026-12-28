@@ -293,7 +293,7 @@ already-started responses drain under their old budget. Unrelated routes keep
 serving. If the drain exceeds `reload_timeout`, Jul keeps the old binding and
 lifts the fence. Preview lists the affected route and its before/after methods.
 
-Grants are at most 65,536 bytes. The parent caps outstanding grants and
+Ordinary grants are at most 65,536 bytes. The parent caps outstanding grants and
 scheduler lanes at 1,024 each. Retained flat waiters share those lanes.
 Tiered transfers and slotless acquisitions share 1,024 ordinary places;
 up to 65 extra first-source slots can each park one acquisition outside
@@ -305,20 +305,21 @@ on the clock advancing and outstanding writers completing; a slow downstream
 writer can hold a grant and a paced proxy response can hold an upstream
 admission slot.
 
-In addition to rate and burst, delayed use of existing grants can add up to
-65,536 bytes times the sum of the parent byte-budget limits to a later
-writer-acceptance interval. The 1,024 outstanding grants alone can reserve
-64 MiB (1,024 x 65,536 bytes); queued minimum-grant waiters can conservatively
-add up to another 64 MiB. At 10 Mbit/s (1,250,000 bytes/s), 64 MiB represents
-about 53.7 seconds of link capacity, and 128 MiB about 107.4 seconds. These
-are upper bounds, not an instantaneous initial allocation: credit has to
-accumulate at the configured rate, and held reservations occupy slots. The
-30-second cap applies to each blocked HTTP/1.1 POST write, not to all
-protocols, queued reservations or network emission.
+An overlong HTTP/2 write with buffered headers may need one native write
+to preserve Go's Content-Length handling. One waiter per budget tier
+prefunds the write, up to 1 GiB. It can release that accumulated credit
+in one write even when it exceeds one burst. When HTTP/2 fails with an
+unknown partial count, Jul retains the grant. Content-Length rejections
+refund unused credit.
+
+Ordinary grants and queued minimums can retain up to 64 MiB each, or
+about 54 seconds of link capacity each at 10 Mbit/s. Credit accumulates
+at the configured rate and occupies waiter or grant slots until settled.
+The 30-second cap limits each blocked HTTP/1.1 POST write.
 
 At 262,144 bytes/s, one 65,536-byte grant represents 250 ms of refill; at
 1 byte/s it represents over 18 hours. The configured minimum burst is also
-65,536 bytes to preserve supported HTTP/2 atomic writes. Very low rates can
+65,536 bytes to support one ordinary HTTP/2 grant. Very low rates can
 therefore have a large burst relative to the link and very long waits. Choose
 the smallest supported burst when appropriate, bound concurrent work and use
 link shaping when a tighter physical burst limit is required. Transport

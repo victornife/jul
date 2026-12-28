@@ -86,8 +86,6 @@ type unpacedUploadKey struct{}
 
 type pacingPreBodyRefusalKey struct{}
 
-type pacingPluginRefusalKey struct{}
-
 // WithPacingPreBodyRefusal lets the selected route refuse after header
 // inspection but before a body consumer could trigger 100 Continue.
 func WithPacingPreBodyRefusal(ctx context.Context, refuse func(http.ResponseWriter, *http.Request) int) context.Context {
@@ -97,18 +95,6 @@ func WithPacingPreBodyRefusal(ctx context.Context, refuse func(http.ResponseWrit
 func HasPacingPreBodyRefusal(ctx context.Context) bool {
 	_, ok := ctx.Value(pacingPreBodyRefusalKey{}).(func(http.ResponseWriter, *http.Request) int)
 	return ok
-}
-
-// WithPacingPluginRefusal defers a named-route refusal until after ordinary
-// header middleware has had a chance to handle the request.
-func WithPacingPluginRefusal(ctx context.Context, refuse func(http.ResponseWriter, *http.Request) int) context.Context {
-	ctx = context.WithValue(ctx, pacingPreBodyRefusalKey{}, refuse)
-	return context.WithValue(ctx, pacingPluginRefusalKey{}, true)
-}
-
-func HasPacingPluginRefusal(ctx context.Context) bool {
-	value, _ := ctx.Value(pacingPluginRefusalKey{}).(bool)
-	return value
 }
 
 // UploadPacing paces the request bodies of opted-in methods against the

@@ -57,8 +57,10 @@ func TestPacingFencePreventsPluginBodyRead(t *testing.T) {
 				},
 			))
 			response := httptest.NewRecorder()
-			set.Middleware("reader")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-				t.Error("fenced request reached the action")
+			set.Middleware("reader")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, ok := middleware.PacingPreBodyAdmission(w, r); ok {
+					t.Error("fenced request reached the action")
+				}
 			})).ServeHTTP(response, request)
 			if response.Code != http.StatusServiceUnavailable || refusals != 1 || body.reads != 0 {
 				t.Fatalf("status=%d refusals=%d reads=%d",
@@ -103,7 +105,7 @@ func TestPacingPluginRefusalPreservesHeaderMiddlewareOrdering(t *testing.T) {
 				{http.MethodPut, http.StatusUnauthorized},
 			} {
 				request := httptest.NewRequest(tc.method, "http://example.test/", nil)
-				request = request.WithContext(middleware.WithPacingPluginRefusal(
+				request = request.WithContext(middleware.WithPacingPreBodyRefusal(
 					request.Context(),
 					func(w http.ResponseWriter, _ *http.Request) int {
 						w.WriteHeader(http.StatusMethodNotAllowed)
@@ -251,7 +253,7 @@ func TestDownloadPacingPluginGeneratedOverlongParityByBudget(t *testing.T) {
 
 		for _, scope := range []string{"flat", "global", "named"} {
 			t.Run(abi+"/"+scope, func(t *testing.T) {
-				parent := downloadbudget.Policy{Rate: 10 << 20, Burst: declared}
+				parent := downloadbudget.Policy{Rate: 20 << 20, Burst: 128 << 10}
 				var (
 					budget      downloadbudget.PacingBudget
 					closeBudget func()
@@ -287,7 +289,7 @@ func TestDownloadPacingPluginGeneratedOverlongParityByBudget(t *testing.T) {
 				defer closeBudget()
 
 				pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
-					WaitTimeout:          2 * time.Second,
+					WaitTimeout:          5 * time.Second,
 					WriteTimeout:         2 * time.Second,
 					RouteGETAdmission:    scope != "flat",
 					ConfiguredBurstFloor: scope != "flat",

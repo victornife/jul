@@ -333,13 +333,7 @@ func (a *parentArbiter) pumpLocked() {
 				dispatched = true
 				break
 			}
-			waitMinimum := req.minimum
-			waitWant := req.want
-			if req.framed {
-				waitMinimum = min(waitMinimum, a.parent.policy.Burst)
-				waitWant = min(waitWant, a.parent.policy.Burst)
-			}
-			if waitMinimum > a.parent.policy.Burst {
+			if !req.framed && req.minimum > a.parent.policy.Burst {
 				req.ready <- ErrInvalid
 				a.pruneLocked(req.source)
 				dispatched = true
@@ -352,10 +346,7 @@ func (a *parentArbiter) pumpLocked() {
 			// Enroll in byte arbitration before publishing readiness or
 			// waking the caller; neither peer may spend the refill first.
 			key, rate := a.priorityLocked(req.source)
-			req.waiter = a.parent.enqueueWaiterLocked(waitWant, req.source, key, rate, rate > 0, false, false)
-			if req.framed {
-				req.waiter.framedLimit = req.want
-			}
+			req.waiter = a.parent.enqueueWaiterLocked(req.want, req.source, key, rate, rate > 0, false, false)
 			req.waiter.arbitrated = true
 			if reserved {
 				a.refreshBestEffortLocked()

@@ -64,6 +64,12 @@ func (s *Set) Middleware(name string) middleware.Middleware {
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Known refusals go through the ordinary header policies and reach
+			// the route checkpoint without invoking a body-consuming plugin.
+			if middleware.HasPacingPreBodyRefusal(r.Context()) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			// The outermost inspecting layer owns the request lease and
 			// holds it through the whole downstream handler and its
 			// synchronous response callbacks (ADR 0032 §4).
@@ -73,11 +79,6 @@ func (s *Set) Middleware(name string) middleware.Middleware {
 			}
 			if owner {
 				defer lease.Close()
-			}
-			if !middleware.HasPacingPluginRefusal(r.Context()) {
-				if _, ok := middleware.PacingPreBodyAdmission(w, r); !ok {
-					return
-				}
 			}
 			action, inv, err := p.invoke(r.Context(), w, r)
 			if err != nil {
@@ -102,12 +103,6 @@ func (s *Set) Middleware(name string) middleware.Middleware {
 			status := inv.status
 			if status == 0 {
 				status = http.StatusOK
-			}
-			if middleware.HasPacingPluginRefusal(r.Context()) {
-				undoPluginHeaders(w, r, inv)
-				inv.releaseAll()
-				next.ServeHTTP(w, r)
-				return
 			}
 			if r.Method == http.MethodGet && status < http.StatusBadRequest &&
 				len(inv.respBody) > 0 && !middleware.AdmitDownloadDeliveryGET(w, r) {

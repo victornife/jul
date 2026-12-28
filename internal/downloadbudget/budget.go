@@ -13,9 +13,11 @@
 // envelope: in addition to the credit and refill available during an interval,
 // bytes reserved before that interval may be accepted during it. That exposure
 // is bounded by MaxChunk times the sum of the configured outstanding grant
-// and waiter limits. If the caller settles when an output writer accepts
-// bytes, transport or writer buffering can delay their actual emission; this
-// package does not bound that additional exposure.
+// and waiter limits for ordinary grants. A framed write can pre-reserve more
+// than MaxChunk, up to MaxFramedWrite, in one waiter and one grant. If the
+// caller settles when an output writer accepts bytes, transport or writer
+// buffering can delay their actual emission; this package does not bound that
+// additional exposure.
 //
 // Requests use bounded tiny-, short- and large-grant FIFO queues. At most
 // eight tiny grants overtake a waiting short grant, and at most eight tiny or
@@ -50,9 +52,11 @@ import (
 
 const (
 	// Limits bound arithmetic and per-grant and queue resource consumption.
-	MaxRate        int64 = 1 << 30
-	MaxBurst       int64 = 16 << 20
-	MaxChunk       int64 = 64 << 10
+	MaxRate  int64 = 1 << 30
+	MaxBurst int64 = 16 << 20
+	MaxChunk int64 = 64 << 10
+	// MaxFramedWrite matches the largest supported buffered Wasm response.
+	MaxFramedWrite int64 = 1 << 30
 	MaxWaiters           = 1024
 	MaxOutstanding       = 1024
 	minBatch       int64 = 64
@@ -140,7 +144,6 @@ type waiter struct {
 	provisional   float64
 	virtualStart  float64
 	rateEpoch     uint64
-	framedLimit   int64
 	legacy        bool
 	slotless      bool
 	arbitrated    bool
@@ -684,7 +687,8 @@ func (b *Budget) AcquireAtLeast(ctx context.Context, want, minimum int64) (*Gran
 }
 
 // AcquireFramed reserves one grant for a complete framed response write. The
-// reservation may exceed MaxChunk, but never the configured burst.
+// reservation may exceed the burst. A single waiter accumulates it across
+// refills before a grant is returned to the writer.
 func (b *Budget) AcquireFramed(ctx context.Context, want int64) (*Grant, error) {
 	return b.acquireEnrolled(
 		ctx, want, want, false, "", false, "", 0, false, nil, true,
@@ -711,22 +715,16 @@ func (b *Budget) acquireEnrolled(ctx context.Context, want, minimum int64, reser
 	if ctx == nil || want <= 0 {
 		return nil, ErrInvalid
 	}
-	framedLimit := int64(0)
 	if framed {
-		if want > MaxBurst || minimum != want {
+		if want > MaxFramedWrite || minimum != want {
 			return nil, ErrInvalid
 		}
-		framedLimit = want
-	} else if want > MaxChunk {
-		want = MaxChunk
+	} else {
+		want = min(want, MaxChunk)
 	}
 	b.mu.Lock()
 	legacy := source == "" && b.subpools != nil
 	for {
-		if framed {
-			want = min(framedLimit, b.policy.Burst)
-			minimum = want
-		}
 		if err := ctx.Err(); err != nil {
 			b.remove(w)
 			b.mu.Unlock()
@@ -737,7 +735,7 @@ func (b *Budget) acquireEnrolled(ctx context.Context, want, minimum int64, reser
 			b.mu.Unlock()
 			return nil, ErrClosed
 		}
-		if minimum > b.policy.Burst {
+		if !framed && minimum > b.policy.Burst {
 			b.remove(w)
 			b.mu.Unlock()
 			return nil, ErrInvalid
@@ -786,7 +784,7 @@ func (b *Budget) acquireEnrolled(ctx context.Context, want, minimum int64, reser
 					continue
 				}
 				extra := int64(0)
-				if !competing {
+				if !competing && w.reserved < min(want, b.policy.Burst) {
 					extra = min(want-w.reserved, b.policy.Burst-w.reserved, b.credit/scale)
 				}
 				b.credit -= extra * scale
@@ -795,7 +793,7 @@ func (b *Budget) acquireEnrolled(ctx context.Context, want, minimum int64, reser
 				w.reserved = 0
 				b.outstanding++
 				b.reservePriority(w, extra)
-				grant := b.issueGrant(w, n, source, framedLimit)
+				grant := b.issueGrant(w, n, source)
 				b.served(w)
 				b.remove(w)
 				b.refreshGrantRoomLocked()
@@ -815,12 +813,12 @@ func (b *Budget) acquireEnrolled(ctx context.Context, want, minimum int64, reser
 					priority: true, priorityKey: priorityKey, priorityRate: priorityRate,
 				}
 				b.reservePriority(&p, n)
-				grant = b.issueGrant(&p, n, source, framedLimit)
+				grant = b.issueGrant(&p, n, source)
 			} else {
 				if w != nil {
 					b.reservePriority(w, n)
 				}
-				grant = b.issueGrant(w, n, source, framedLimit)
+				grant = b.issueGrant(w, n, source)
 			}
 			if w != nil {
 				b.served(w)
@@ -866,7 +864,6 @@ func (b *Budget) acquireEnrolled(ctx context.Context, want, minimum int64, reser
 				waitCounted = true
 			}
 			w = b.enqueueWaiterLocked(want, source, priorityKey, priorityRate, priority, legacy, slotless)
-			w.framedLimit = framedLimit
 			continue
 		}
 		if !waitCounted {
@@ -1137,12 +1134,11 @@ type Grant struct {
 	provisional  float64
 	virtualStart float64
 	rateEpoch    uint64
-	framedLimit  int64
 	settled      bool // guarded by budget.mu
 }
 
-func (b *Budget) issueGrant(w *waiter, size int64, source string, framedLimit int64) *Grant {
-	g := &Grant{budget: b, size: size, framedLimit: framedLimit}
+func (b *Budget) issueGrant(w *waiter, size int64, source string) *Grant {
+	g := &Grant{budget: b, size: size}
 	if b.arbiter != nil {
 		if source == "" {
 			source = globalParentSource
@@ -1159,14 +1155,7 @@ func (b *Budget) issueGrant(w *waiter, size int64, source string, framedLimit in
 	return g
 }
 
-func (g *Grant) Size() int64 {
-	if g.framedLimit != 0 {
-		return g.framedLimit
-	}
-	return g.size
-}
-
-func (g *Grant) reservationSize() int64 { return g.size }
+func (g *Grant) Size() int64 { return g.size }
 
 // trim refunds unused authorization before the grant is handed to the caller.
 func (g *Grant) trim(size int64) {
@@ -1195,11 +1184,7 @@ func (g *Grant) trim(size int64) {
 // grant, allowing the caller to correct the mistake. Concurrent calls settle
 // exactly once.
 func (g *Grant) Settle(written int64) error {
-	limit := g.size
-	if g.framedLimit != 0 {
-		limit = g.framedLimit
-	}
-	if written < 0 || written > limit {
+	if written < 0 || written > g.size {
 		return ErrInvalid
 	}
 	b := g.budget

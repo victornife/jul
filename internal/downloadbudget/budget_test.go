@@ -115,6 +115,82 @@ func TestVirtualClockEnvelopeAndReconfigure(t *testing.T) {
 	}
 }
 
+func TestFramedGrantAccumulatesCreditBeforeIssuing(t *testing.T) {
+	const burst = 16
+	const body = 2*burst + 1
+	policy := Policy{Rate: 1, Burst: burst}
+	b, c := makeBudget(t, policy, 1, 1)
+	t.Cleanup(b.Close)
+	type result struct {
+		grant *Grant
+		err   error
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan result, 1)
+	go func() {
+		grant, err := b.AcquireFramed(ctx, body)
+		done <- result{grant, err}
+	}()
+
+	for _, held := range []int64{burst, 2 * burst} {
+		waitFor(t, func() bool {
+			snapshot := b.Snapshot()
+			return snapshot.ReservedBytes == held && snapshot.Outstanding == 0
+		})
+		if held == burst {
+			c.advance(burst * time.Second)
+		} else {
+			c.advance(time.Second)
+		}
+		if err := b.Reconfigure(policy); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	select {
+	case got := <-done:
+		if got.err != nil || got.grant.Size() != body {
+			t.Fatalf("framed acquisition = %v, %v", got.grant, got.err)
+		}
+		settle(t, got.grant, body)
+	case <-time.After(time.Second):
+		t.Fatal("fully funded framed grant did not complete")
+	}
+	if got := b.Snapshot(); got.ChargedBytes != body || got.AvailableBytes != 0 ||
+		got.ReservedBytes != 0 || got.Outstanding != 0 {
+		t.Fatalf("unexpected accounting after settlement: %+v", got)
+	}
+}
+
+func TestFramedWaitCancellationRefundsCreditAndAdmission(t *testing.T) {
+	const burst = 16
+	b, _ := makeBudget(t, Policy{Rate: 1, Burst: burst}, 1, 1)
+	t.Cleanup(b.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.AcquireFramed(ctx, 3*burst)
+		done <- err
+	}()
+
+	waitFor(t, func() bool {
+		got := b.Snapshot()
+		return got.ReservedBytes == burst && got.Outstanding == 0
+	})
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled acquisition = %v", err)
+	}
+	if got := b.Snapshot(); got.ChargedBytes != 0 || got.ReservedBytes != 0 ||
+		got.AvailableBytes != burst || got.Waiters != 0 {
+		t.Fatalf("cancelled waiter did not return its credit: %+v", got)
+	}
+	g := acquire(t, b, burst)
+	settle(t, g, burst)
+}
+
 func TestPriorityOwnersPreserveLargeGrantProgress(t *testing.T) {
 	policy := Policy{Rate: 1_000_000, Burst: MaxChunk + 16}
 	b, c := makeBudget(t, policy, 32, 32)
@@ -191,7 +267,7 @@ func TestPriorityReservationsApplyAcrossGrantSizes(t *testing.T) {
 		}
 		totalBytes += size
 		b.reservePriority(w, size)
-		b.settlePriority(b.issueGrant(w, size, "", 0), size)
+		b.settlePriority(b.issueGrant(w, size, ""), size)
 		b.served(w)
 	}
 	if want := totalBytes * 60 / 100; shortBytes < want-MaxChunk || shortBytes > want+MaxChunk {
@@ -217,7 +293,7 @@ func TestRefundedPriorityProbeYieldsToAnotherReadySource(t *testing.T) {
 		b.detachWaiter(probe)
 		b.reservePriority(probe, 1)
 		b.served(probe)
-		b.settlePriority(b.issueGrant(probe, 1, "", 0), 0)
+		b.settlePriority(b.issueGrant(probe, 1, ""), 0)
 		probe.elem = b.priorityTiny.PushBack(probe)
 	}
 	t.Fatal("refunded probes starved a continuously ready owner")
@@ -321,7 +397,7 @@ func TestPriorityReservationsRefundUnwrittenService(t *testing.T) {
 	b.setPriorityModeLocked(true)
 	w := &waiter{priority: true, priorityKey: "media", priorityRate: 100}
 	b.reservePriority(w, 100)
-	g := b.issueGrant(w, 100, "", 0)
+	g := b.issueGrant(w, 100, "")
 	if g.service.provisional != 1 {
 		t.Fatalf("in-flight authorization was not counted: %+v", g.service)
 	}

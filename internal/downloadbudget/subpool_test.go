@@ -852,12 +852,12 @@ func TestReturningBestEffortShareRepricesSettledAndHeldService(t *testing.T) {
 	a.refreshBestEffortLocked()
 	global := &waiter{source: globalParentSource, priority: true, priorityKey: bestEffortParentSource, priorityRate: 1}
 	b.reservePriority(global, 7000)
-	b.settlePriority(b.issueGrant(global, 7000, "", 0), 7000)
+	b.settlePriority(b.issueGrant(global, 7000, ""), 7000)
 	b.reservePriority(global, 3000)
-	held := b.issueGrant(global, 3000, "", 0)
+	held := b.issueGrant(global, 3000, "")
 	owner := &waiter{source: "ready", priority: true, priorityKey: "ready", priorityRate: 50000}
 	b.reservePriority(owner, 50000)
-	b.settlePriority(b.issueGrant(owner, 50000, "", 0), 50000)
+	b.settlePriority(b.issueGrant(owner, 50000, ""), 50000)
 	owner.elem = b.priorityTiny.PushBack(owner)
 	global.elem = b.priorityTiny.PushBack(global)
 	defer b.priorityTiny.Init()
@@ -3270,7 +3270,7 @@ func TestSubpoolNamesAreCanonicalAtManagerBoundaries(t *testing.T) {
 		t.Fatalf("TieredBudget.AddClass accepted noncanonical name: %v", err)
 	}
 }
-func TestTieredFramedGrantChargesPastBurst(t *testing.T) {
+func TestTieredFramedGrantAccumulatesPastBurst(t *testing.T) {
 	const burst = MaxChunk + 1000
 	const written = 160 << 10
 	parent := Policy{Rate: 10 << 20, Burst: burst}
@@ -3302,6 +3302,12 @@ func TestTieredFramedGrantChargesPastBurst(t *testing.T) {
 			}
 			if grant.Size() != written {
 				t.Fatalf("size=%d want=%d", grant.Size(), written)
+			}
+			if reserved := budget.Snapshot().ReservedBytes; reserved != written {
+				t.Fatalf("reserved=%d want=%d", reserved, written)
+			}
+			if reserved := manager.Snapshot().ReservedBytes; reserved != written {
+				t.Fatalf("parent reserved=%d want=%d", reserved, written)
 			}
 			if err := grant.Settle(written); err != nil {
 				t.Fatal(err)

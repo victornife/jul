@@ -195,7 +195,7 @@ func (h *TieredBudget) acquire(ctx context.Context, child *Budget, childSlot *Tr
 
 func (h *TieredBudget) acquireMode(ctx context.Context, child *Budget, childSlot *TransferSlot, source string, want, minimum int64, reservedSlot, framed bool) (*TieredGrant, error) {
 	if ctx == nil || want <= 0 || minimum < 0 || minimum > want ||
-		(!framed && minimum > MaxChunk) || (framed && (minimum != want || want > MaxBurst)) {
+		(!framed && minimum > MaxChunk) || (framed && (minimum != want || want > MaxFramedWrite)) {
 		return nil, ErrInvalid
 	}
 	h.mu.Lock()
@@ -242,7 +242,7 @@ func (h *TieredBudget) acquireMode(ctx context.Context, child *Budget, childSlot
 		return nil, &tierError{"parent", err}
 	}
 	if childGrant != nil {
-		childGrant.trim(parentGrant.reservationSize())
+		childGrant.trim(parentGrant.Size())
 	}
 	failed = false
 	return &TieredGrant{
