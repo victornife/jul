@@ -483,6 +483,14 @@
       "active_when": "always"
     },
     {
+      "go_field": "DownloadPacingConfig.LendUnusedCapacity",
+      "path": "download_pacing.lend_unused_capacity",
+      "kind": "boolean",
+      "constraint": "true lends idle reserved download capacity to competing eligible traffic",
+      "zero_semantics": "omitted/false keeps child capacity isolated",
+      "active_when": "download pacing enabled"
+    },
+    {
       "go_field": "DownloadPacingConfig.RateBytesPerSecond",
       "path": "download_pacing.rate_bytes_per_second",
       "kind": "integer",
@@ -868,6 +876,14 @@
       "active_when": "download pacing enabled"
     },
     {
+      "go_field": "LocationConfig.DownloadPacingSubpool",
+      "path": "servers[].locations[].download_pacing_subpool",
+      "kind": "string",
+      "constraint": "empty or a canonical configured download subpool name",
+      "zero_semantics": "omitted/empty uses the shared parent budget",
+      "active_when": "download pacing enabled"
+    },
+    {
       "go_field": "LocationConfig.Expires",
       "path": "servers[].locations[].expires",
       "kind": "duration",
@@ -954,6 +970,14 @@
       "constraint": "0 < value <= 168h; requires upload_pacing_methods",
       "zero_semantics": "omitted/zero inherits upload_pacing.max_upload_duration",
       "active_when": "used for this route's paced uploads when upload pacing is enabled"
+    },
+    {
+      "go_field": "LocationConfig.UploadPacingSubpool",
+      "path": "servers[].locations[].upload_pacing_subpool",
+      "kind": "string",
+      "constraint": "empty or a canonical configured upload subpool name",
+      "zero_semantics": "omitted/empty uses the shared parent budget",
+      "active_when": "upload pacing enabled"
     },
     {
       "go_field": "LocationConfig.UploadReadStallTimeout",
@@ -1054,6 +1078,30 @@
         "prefix",
         "regex"
       ]
+    },
+    {
+      "go_field": "PacingSubpoolConfig.BurstBytes",
+      "path": "download_pacing.subpools.<name>.burst_bytes / upload_pacing.subpools.<name>.burst_bytes",
+      "kind": "integer",
+      "constraint": "65536..16777216 and no greater than the directional parent burst",
+      "zero_semantics": "required for every configured subpool",
+      "active_when": "subpool configured"
+    },
+    {
+      "go_field": "PacingSubpoolConfig.RateBytesPerSecond",
+      "path": "download_pacing.subpools.<name>.rate_bytes_per_second / upload_pacing.subpools.<name>.rate_bytes_per_second",
+      "kind": "integer",
+      "constraint": "1..1073741824 and no greater than the directional parent rate",
+      "zero_semantics": "required for every configured subpool",
+      "active_when": "subpool configured"
+    },
+    {
+      "go_field": "PacingSubpoolConfig.ReservedRateBytesPerSecond",
+      "path": "download_pacing.subpools.<name>.reserved_rate_bytes_per_second / upload_pacing.subpools.<name>.reserved_rate_bytes_per_second",
+      "kind": "integer",
+      "constraint": "0..1073741824, no greater than the subpool or parent rate, and the sum must not exceed the parent rate",
+      "zero_semantics": "omitted/zero reserves no scheduler entitlement",
+      "active_when": "subpool configured"
     },
     {
       "go_field": "PluginConfig.ABI",
@@ -1720,6 +1768,14 @@
       "constraint": "true requires a positive rate and a burst of at least 65536 bytes",
       "zero_semantics": "omitted/false leaves upload pacing disabled",
       "active_when": "always"
+    },
+    {
+      "go_field": "UploadPacingConfig.LendUnusedCapacity",
+      "path": "upload_pacing.lend_unused_capacity",
+      "kind": "boolean",
+      "constraint": "true lends idle reserved upload capacity to competing eligible traffic",
+      "zero_semantics": "omitted/false keeps child capacity isolated",
+      "active_when": "upload pacing enabled"
     },
     {
       "go_field": "UploadPacingConfig.MaxUploadDuration",

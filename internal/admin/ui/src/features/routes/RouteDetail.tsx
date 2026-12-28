@@ -271,6 +271,13 @@ function generatedFragment(route: RouteProjection, loc: LocationProjection): str
       );
   }
   if (loc.cache) lines.push("  cache = true");
+  if (loc.download_pacing_post) lines.push("  download_pacing_post = true");
+  if (loc.download_pacing_subpool)
+    lines.push(`  download_pacing_subpool = ${quoted(loc.download_pacing_subpool)}`);
+  if (loc.upload_pacing_methods?.length)
+    lines.push(`  upload_pacing_methods = [${loc.upload_pacing_methods.map(quoted).join(", ")}]`);
+  if (loc.upload_pacing_subpool)
+    lines.push(`  upload_pacing_subpool = ${quoted(loc.upload_pacing_subpool)}`);
   if (loc.rate_limit) {
     const rl = loc.rate_limit_detail;
     if (rl) {
@@ -1031,6 +1038,13 @@ export interface RouteDetailProps {
   readonly onEdit: () => void;
 }
 
+function servingPacingLabel(pacing: LocationProjection["download_pacing_serving"]) {
+  if (!pacing) return "Serving policy unavailable for this configuration revision";
+  if (pacing.mode === "none") return "No pacing";
+  const pool = pacing.mode === "named" ? `Named pool: ${pacing.pool}` : "Global";
+  return `${pool} (${pacing.methods.join(", ")})`;
+}
+
 /** Route detail drawer (Milestone 2.1): explains what a route does, shows its
  * effective config and any warnings, without the operator reading TOML. */
 export function RouteDetail({ route, loc, onClose, onEdit }: RouteDetailProps) {
@@ -1355,6 +1369,22 @@ export function RouteDetail({ route, loc, onClose, onEdit }: RouteDetailProps) {
           <Flag on={Boolean(loc.response_headers)} label="response headers" />
           <Flag on={Boolean(loc.cors?.enabled)} label="CORS" />
         </div>
+
+        {(loc.action === "static" || loc.action === "proxy") && (
+          <div className="space-y-1">
+            <Row
+              label="Serving download pacing"
+              value={servingPacingLabel(loc.download_pacing_serving)}
+            />
+            <Row
+              label="Serving upload pacing"
+              value={servingPacingLabel(loc.upload_pacing_serving)}
+            />
+            <Link to="/traffic#pacing-pools" className="text-sm text-jul-accent underline">
+              Open pacing pools in Traffic Controls
+            </Link>
+          </div>
+        )}
 
         <QuickEdits route={route} loc={loc} />
 

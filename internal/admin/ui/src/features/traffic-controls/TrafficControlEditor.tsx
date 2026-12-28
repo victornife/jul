@@ -735,6 +735,18 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
                 clearErrors();
               }}
             />
+            <Toggle
+              label="Use idle reserved capacity"
+              checked={downloadPacing.lendUnusedCapacity}
+              onChange={(lendUnusedCapacity) => {
+                setDownloadPacing((previous) => ({ ...previous, lendUnusedCapacity }));
+                clearErrors();
+              }}
+            />
+            <p className="text-xs text-jul-muted">
+              Hard caps still apply. When enabled, eligible pools and direct-global downloads
+              can use idle reserved capacity. Unbound downloads have no guaranteed share.
+            </p>
             <p className="text-xs text-jul-muted">
               Applies to eligible GET responses and explicitly opted-in POST responses, not
               WebSocket tunnel frames. Counts content-encoded body bytes accepted by the response
@@ -862,6 +874,18 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
                 clearErrors();
               }}
             />
+            <Toggle
+              label="Use idle reserved capacity"
+              checked={uploadPacing.lendUnusedCapacity}
+              onChange={(lendUnusedCapacity) => {
+                setUploadPacing((previous) => ({ ...previous, lendUnusedCapacity }));
+                clearErrors();
+              }}
+            />
+            <p className="text-xs text-jul-muted">
+              Hard caps still apply. When enabled, eligible pools and direct-global uploads
+              can use idle reserved capacity. Unbound uploads have no guaranteed share.
+            </p>
             <TextField
               label="Admission timeout (max 5s)"
               value={uploadPacing.admissionTimeout}
@@ -963,7 +987,8 @@ export function TrafficControlEditor({ kind, current, onClose }: TrafficControlE
                   <>
                     <p className="text-xs text-jul-muted">
                       Route timer overrides replace the policy values for this route only. Leave a
-                      field empty to inherit. Edits apply to requests selected after publication; requests already in progress keep their timers.
+                      field empty to inherit. Edits apply to requests selected after publication;
+                      requests already in progress keep their timers.
                     </p>
                     <TextField
                       label="Route admission timeout (optional, max 5s)"

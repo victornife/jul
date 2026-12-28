@@ -15,7 +15,7 @@ const baseURL = `http://127.0.0.1:${String(PREVIEW_PORT)}`;
 // real-server.spec.ts can validate that the Go admin API response shapes match
 // the Zod schemas in client.ts without any mocking. Playwright rebuilds the
 // console-enabled binary after the SPA build so Go embeds the exact frontend
-// under test. Include the "grpc" tag so the gRPC passthrough tests can hot-reload.
+// under test. The real process also supports the gRPC and HTTP/3 test listeners.
 const REAL_SERVER_PORT = 9291;
 const realServerURL = `http://127.0.0.1:${String(REAL_SERVER_PORT)}`;
 

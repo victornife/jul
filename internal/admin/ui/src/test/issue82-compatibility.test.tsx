@@ -40,12 +40,17 @@ vi.mock("@/lib/useRunPatchBatch.ts", async () => {
 
 import { TrafficControlsPanel } from "@/features/traffic-controls/TrafficControlsPanel.tsx";
 import { TrafficControlEditor } from "@/features/traffic-controls/TrafficControlEditor.tsx";
+import { PacingSubpoolEditor } from "@/features/traffic-controls/PacingSubpoolEditor.tsx";
 import { PermissionContext } from "@/auth/usePermission.ts";
-import { buildDownloadPacingPatch, seedDownloadPacing } from "@/lib/trafficPatchBuilders.ts";
+import {
+  buildDownloadPacingPatch,
+  buildPacingSubpoolPatch,
+  seedDownloadPacing,
+} from "@/lib/trafficPatchBuilders.ts";
 import { fireEvent } from "@testing-library/react";
 
 beforeEach(() => {
-  mocks.fetchRoutes.mockResolvedValue([]);
+  mocks.fetchRoutes.mockReset().mockResolvedValue([]);
   mocks.runPatchBatch.mockReset();
 });
 
@@ -63,6 +68,261 @@ function renderPanel() {
 }
 
 describe("issue #82 optional traffic-control projections", () => {
+  it("sparsely edits lending and reserved subpool rate fields", () => {
+    const current = {
+      download_pacing: {
+        enabled: false,
+        available: true,
+        rate_bytes_per_second: 1000,
+        burst_bytes: 65536,
+        lend_unused_capacity: false,
+      },
+    };
+    const initial = seedDownloadPacing(current);
+    expect(buildDownloadPacingPatch(initial, { ...initial, lendUnusedCapacity: true })).toEqual({
+      op: "download_pacing_set",
+      download_pacing: { lend_unused_capacity: true },
+    });
+    expect(
+      buildPacingSubpoolPatch(
+        { rateBytesPerSecond: 500, burstBytes: 65536, reservedRateBytesPerSecond: 100 },
+        { rateBytesPerSecond: 500, burstBytes: 65536, reservedRateBytesPerSecond: 200 },
+      ),
+    ).toEqual({ reserved_rate_bytes_per_second: 200 });
+  });
+
+  it("renames a pool to a valid object-prototype name in one atomic patch batch", async () => {
+    mocks.fetchRoutes.mockResolvedValue([
+      {
+        base_version: "revision-1",
+        listen: ":443",
+        server_names: ["example.test"],
+        locations: [
+          {
+            match: "/export",
+            type: "prefix",
+            action: "proxy",
+            route_id: "export-route",
+            download_pacing_post: true,
+            download_pacing_subpool: "old",
+          },
+          {
+            match: "/export",
+            type: "prefix",
+            action: "proxy",
+            predicates: "header X-Tenant present",
+            route_id: "tenant-export",
+            download_pacing_post: true,
+          },
+        ],
+      },
+      ...[0, 1].map((ordinal) => ({
+        listen: ":443",
+        server_names: ["example.test"],
+        base_version: "revision-1",
+        locations: [{
+          match: "/rollout", type: "exact", action: "proxy",
+          match_ordinal: ordinal, selector_version: "revision-1",
+        }],
+      })),
+    ]);
+    mocks.runPatchBatch.mockResolvedValue(undefined);
+    const current = {
+      base_version: "revision-1",
+      download_pacing: {
+        enabled: false,
+        available: true,
+        rate_bytes_per_second: 1000,
+        burst_bytes: 65536,
+        lend_unused_capacity: true,
+        subpools: {
+          old: {
+            rate_bytes_per_second: 500,
+            burst_bytes: 65536,
+            reserved_rate_bytes_per_second: 100,
+          },
+        },
+      },
+      upload_pacing: {
+        enabled: false,
+        rate_bytes_per_second: 1000,
+        burst_bytes: 65536,
+        admission_timeout: "250ms",
+        read_stall_timeout: "1m0s",
+        max_upload_duration: "1h0m0s",
+        subpools: {},
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const editor = (baseVersion: string, canReadRoutes = true, permissionsLoading = false) => (
+      <QueryClientProvider client={client}>
+        <PermissionContext.Provider value={{
+          identity: null,
+          isLoading: permissionsLoading,
+          ready: !permissionsLoading,
+          has: (permission) => permission !== "status:read" || canReadRoutes,
+        }}>
+          <MemoryRouter>
+            <PacingSubpoolEditor current={{ ...current, base_version: baseVersion }} />
+          </MemoryRouter>
+        </PermissionContext.Provider>
+      </QueryClientProvider>
+    );
+    const view = render(editor("revision-1", true, true));
+    expect(screen.getByText("Checking route access…")).toBeVisible();
+    expect(mocks.fetchRoutes).not.toHaveBeenCalled();
+    view.rerender(editor("revision-1", false));
+    expect(screen.getByText("Route bindings require status:read.")).toBeVisible();
+    expect(mocks.fetchRoutes).not.toHaveBeenCalled();
+    view.rerender(editor("revision-2"));
+    const tenantOption = await screen.findByRole<HTMLOptionElement>("option", {
+      name: /header X-Tenant present.*tenant-export/,
+    });
+    expect(screen.getByRole("option", { name: /export-route$/ })).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Route"), { target: { value: tenantOption.value } });
+    expect(screen.getByLabelText("Subpool")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save route binding" })).toBeDisabled();
+    view.rerender(editor("revision-1"));
+    expect(screen.getByLabelText("Subpool")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Route"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Route"), { target: { value: tenantOption.value } });
+    fireEvent.change(screen.getByLabelText("Subpool"), { target: { value: "old" } });
+    view.rerender(editor("revision-2"));
+    expect(screen.getByRole("button", { name: "Save route binding" })).toBeDisabled();
+    expect(mocks.runPatchBatch).not.toHaveBeenCalled();
+    view.rerender(editor("revision-1"));
+    fireEvent.click(screen.getByRole("button", { name: "Save route binding" }));
+    expect(mocks.runPatchBatch).toHaveBeenCalledWith(
+      [
+        {
+          op: "location_set_download_pacing_subpool",
+          listen: ":443",
+          server_names: ["example.test"],
+          match_type: "prefix",
+          path: "/export",
+          route_id: "tenant-export",
+          subpool_name: "old",
+        },
+      ],
+      "revision-1",
+    );
+    const first = screen.getByRole<HTMLOptionElement>("option", { name: /\/rollout.*match 1$/ });
+    const second = screen.getByRole<HTMLOptionElement>("option", { name: /\/rollout.*match 2$/ });
+    expect(first.value).not.toBe(second.value);
+    fireEvent.change(screen.getByLabelText("Route"), { target: { value: second.value } });
+    fireEvent.change(screen.getByLabelText("Subpool"), { target: { value: "old" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save route binding" }));
+    expect(mocks.runPatchBatch).toHaveBeenLastCalledWith(
+      [expect.objectContaining({
+        op: "location_set_download_pacing_subpool",
+        path: "/rollout", match_ordinal: 1, selector_version: "revision-1", subpool_name: "old",
+      })],
+      "revision-1",
+    );
+    fireEvent.change(await screen.findByLabelText("Pool definition"), {
+      target: { value: "old" },
+    });
+    expect(screen.getByLabelText("Reserved rate (bytes per second)")).toHaveValue(100);
+    fireEvent.change(screen.getByLabelText("Rename pool to"), {
+      target: { value: "constructor" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Rename pool and rebind routes" }));
+    expect(mocks.runPatchBatch).toHaveBeenCalledWith(
+      [
+        {
+          op: "download_pacing_subpool_rename",
+          subpool_name: "old",
+          new_subpool_name: "constructor",
+        },
+      ],
+      "revision-1",
+    );
+    view.rerender(editor("revision-1", false));
+    expect(screen.queryByRole("heading", { name: "Download route bindings" })).not.toBeInTheDocument();
+    const routeFetches = mocks.fetchRoutes.mock.calls.length;
+    await act(async () => client.invalidateQueries({ queryKey: ["routes"] }));
+    expect(mocks.fetchRoutes).toHaveBeenCalledTimes(routeFetches);
+  });
+
+  it("hides dormant reservations from hard-cap edits and restores them when lending returns", async () => {
+    mocks.fetchRoutes.mockResolvedValue([]);
+    mocks.runPatchBatch.mockResolvedValue(undefined);
+    const current = {
+      base_version: "revision-1",
+      download_pacing: {
+        enabled: false,
+        available: true,
+        rate_bytes_per_second: 1000,
+        burst_bytes: 65536,
+        lend_unused_capacity: false,
+        subpools: {
+          saved: {
+            rate_bytes_per_second: 500,
+            burst_bytes: 65536,
+            reserved_rate_bytes_per_second: 100,
+          },
+        },
+      },
+      upload_pacing: {
+        enabled: false,
+        rate_bytes_per_second: 1000,
+        burst_bytes: 65536,
+        lend_unused_capacity: false,
+        admission_timeout: "250ms",
+        read_stall_timeout: "1m0s",
+        max_upload_duration: "1h0m0s",
+        subpools: {},
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const editor = (lend: boolean) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <PacingSubpoolEditor current={{
+            ...current,
+            download_pacing: { ...current.download_pacing, lend_unused_capacity: lend },
+          }} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(editor(false));
+    fireEvent.change(await screen.findByLabelText("Pool definition"), {
+      target: { value: "saved" },
+    });
+    expect(screen.queryByLabelText("Reserved rate (bytes per second)")).not.toBeInTheDocument();
+    expect(screen.getByText("Saved reservations are dormant while lending is off.")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Rate (bytes per second)"), { target: { value: "300" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save pool" }));
+    expect(mocks.runPatchBatch).toHaveBeenCalledWith(
+      [
+        {
+          op: "download_pacing_subpool_set",
+          subpool_name: "saved",
+          subpool: { rate_bytes_per_second: 300 },
+        },
+      ],
+      "revision-1",
+    );
+    rerender(editor(true));
+    expect(screen.getByLabelText("Reserved rate (bytes per second)")).toHaveValue(100);
+    rerender(editor(false));
+    expect(screen.queryByLabelText("Reserved rate (bytes per second)")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Rate (bytes per second)"), { target: { value: "80" } });
+    const reservation = screen.getByLabelText("Reserved rate (bytes per second)");
+    expect(reservation).toHaveValue(100);
+    expect(screen.getByRole("button", { name: "Save pool" })).toBeDisabled();
+    fireEvent.change(reservation, { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save pool" }));
+    expect(mocks.runPatchBatch).toHaveBeenLastCalledWith(
+      [{
+        op: "download_pacing_subpool_set",
+        subpool_name: "saved",
+        subpool: { rate_bytes_per_second: 80, reserved_rate_bytes_per_second: 0 },
+      }],
+      "revision-1",
+    );
+  });
+
   it("disables no-op actions and explains omitted compatibility projections", async () => {
     mocks.fetchTrafficControls.mockResolvedValue({});
     renderPanel();
@@ -156,6 +416,21 @@ describe("issue #82 optional traffic-control projections", () => {
         waits: 6,
         queue_rejected: 7,
         post_admission_refusals: 8,
+        subpools: [
+          {
+            name: "media",
+            rate_bytes_per_second: 200000,
+            burst_bytes: 32768,
+            reserved_rate_bytes_per_second: 100000,
+            waiters: 1,
+            outstanding: 1,
+            charged_bytes: 310,
+            waits: 2,
+            queue_rejected: 0,
+            reserved_demand_ready_events: 9,
+            last_reserved_demand_ready_at: "2026-01-01T14:10:00Z",
+          },
+        ],
       },
     });
     renderPanel();
@@ -176,6 +451,10 @@ describe("issue #82 optional traffic-control projections", () => {
     ]) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }
+    fireEvent.click(screen.getByText("Observed for named pools"));
+    expect(screen.getByText("media")).toBeVisible();
+    expect(screen.getByText("2026-01-01T14:10:00Z")).toBeVisible();
+    expect(screen.getByText(/not proof of capacity reclaimed/)).toBeVisible();
   });
 
   it("previews a route POST opt-in against its projected revision with the shared policy", async () => {

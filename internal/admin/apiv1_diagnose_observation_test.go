@@ -21,6 +21,7 @@ import (
 	"jul/internal/adminoidc/oidctest"
 	"jul/internal/config"
 	"jul/internal/diagnose"
+	"jul/internal/downloadbudget"
 	"jul/internal/middleware"
 	"jul/internal/observability"
 	"jul/internal/rbac"
@@ -198,6 +199,7 @@ func TestDiagnoseTrafficRequiresBoundOwnerDecision(t *testing.T) {
 	const body = `{"question":"traffic","host":"127.0.0.1:18081","path":"/api/","request_id":"decision"}`
 	for _, tc := range []struct {
 		name, pace, want, control string
+		pool, tier                string
 		flag                      middleware.TrafficDecision
 		alter                     func(*diagnoseFixture)
 	}{
@@ -207,6 +209,109 @@ func TestDiagnoseTrafficRequiresBoundOwnerDecision(t *testing.T) {
 		{name: "admission", flag: middleware.TrafficAdmissionCapacity, want: adminapi.DiagnosisTrafficObserved, control: "early_admission"},
 		{name: "download", pace: "download_admission_queue_full", want: adminapi.DiagnosisTrafficObserved, control: "download_pacing"},
 		{name: "upload", pace: "upload_admission_timeout", want: adminapi.DiagnosisTrafficObserved, control: "upload_pacing"},
+		{name: "download queue full status conflict", pace: "download_admission_queue_full", want: adminapi.DiagnosisInconsistent, alter: func(f *diagnoseFixture) {
+			f.logs[0].Status = http.StatusServiceUnavailable
+			f.logs[0].PacingDirection, f.logs[0].PacingTier = "download", "parent"
+		}},
+		{name: "upload timeout status conflict", pace: "upload_admission_timeout", want: adminapi.DiagnosisInconsistent, alter: func(f *diagnoseFixture) {
+			f.logs[0].Status = http.StatusServiceUnavailable
+			f.logs[0].PacingDirection, f.logs[0].PacingTier = "upload", "parent"
+		}},
+		{name: "unavailable status conflict", pace: "upload_admission_unavailable", want: adminapi.DiagnosisInconsistent},
+		{name: "upload unavailable", pace: "upload_admission_unavailable", want: adminapi.DiagnosisTrafficObserved, control: "upload_pacing", alter: func(f *diagnoseFixture) {
+			f.logs[0].Status = http.StatusServiceUnavailable
+		}},
+		{name: "download reload fence", pace: "download_transition", want: adminapi.DiagnosisTrafficObserved, control: "download_pacing", alter: func(f *diagnoseFixture) {
+			f.logs[0].Status = http.StatusServiceUnavailable
+			f.logs[0].PacingDirection, f.logs[0].PacingTier = "download", "parent"
+		}},
+		{name: "named method refused", pace: "upload_unsupported_method", want: adminapi.DiagnosisTrafficObserved, control: "upload_pacing", alter: func(f *diagnoseFixture) {
+			f.logs[0].Status = http.StatusMethodNotAllowed
+		}},
+		{name: "flat upload compatibility refusal", pace: "upload_unsupported_request", want: adminapi.DiagnosisTrafficObserved, control: "upload_pacing", alter: func(f *diagnoseFixture) {
+			f.logs[0].Status = http.StatusBadRequest
+		}},
+		{name: "upload deadline owner unavailable", pace: "upload_unsupported_deadline", want: adminapi.DiagnosisTrafficObserved, control: "upload_pacing", alter: func(f *diagnoseFixture) {
+			f.logs[0].Status = http.StatusServiceUnavailable
+		}},
+		{name: "named upload compatibility refusal", pace: "upload_unsupported_request", want: adminapi.DiagnosisTrafficObserved, control: "upload_pacing", pool: "exports", alter: func(f *diagnoseFixture) {
+			f.cfg.Servers[0].Locations[2].UploadPacingSubpool = "exports"
+			f.logs[0].Status = http.StatusServiceUnavailable
+			f.logs[0].PacingDirection, f.logs[0].PacingPool = "upload", "exports"
+			f.logs[0].Route = middleware.ServingRouteCoordinates{ServerIndex: 0, LocationIndex: 2, Recorded: true}
+		}},
+		{name: "named upload with flat compatibility status", pace: "upload_unsupported_request", want: adminapi.DiagnosisTrafficUnknown, alter: func(f *diagnoseFixture) {
+			f.logs[0].Status = http.StatusBadRequest
+			f.logs[0].PacingDirection, f.logs[0].PacingPool = "upload", "exports"
+		}},
+		{name: "named compatibility refusal", pace: "download_unsupported_request", want: adminapi.DiagnosisTrafficObserved, control: "download_pacing", pool: "exports", alter: func(f *diagnoseFixture) {
+			f.cfg.Servers[0].Locations[2].DownloadPacingSubpool = "exports"
+			f.logs[0].Status = http.StatusServiceUnavailable
+			f.logs[0].PacingDirection, f.logs[0].PacingPool = "download", "exports"
+			f.logs[0].Route = middleware.ServingRouteCoordinates{ServerIndex: 0, LocationIndex: 2, Recorded: true}
+		}},
+		{name: "named publication refusal with no grant tier", pace: "download_transition", want: adminapi.DiagnosisTrafficObserved, control: "download_pacing", pool: "exports", alter: func(f *diagnoseFixture) {
+			f.cfg.Servers[0].Locations[2].DownloadPacingSubpool = "exports"
+			f.logs[0].Status = http.StatusServiceUnavailable
+			f.logs[0].PacingDirection, f.logs[0].PacingPool = "download", "exports"
+			f.logs[0].Route = middleware.ServingRouteCoordinates{ServerIndex: 0, LocationIndex: 2, Recorded: true}
+		}},
+		{name: "compatibility refusal with conflicting binding", pace: "download_unsupported_request", want: adminapi.DiagnosisInconsistent, alter: func(f *diagnoseFixture) {
+			f.cfg.Servers[0].Locations[2].DownloadPacingSubpool = "exports"
+			f.logs[0].Status = http.StatusServiceUnavailable
+			f.logs[0].PacingDirection, f.logs[0].PacingPool = "download", "media"
+			f.logs[0].Route = middleware.ServingRouteCoordinates{ServerIndex: 0, LocationIndex: 2, Recorded: true}
+		}},
+		{name: "pacing status conflict", pace: "download_transition", want: adminapi.DiagnosisTrafficUnknown},
+		{name: "upstream admission owner", want: adminapi.DiagnosisTrafficObserved, control: "upstream_admission", alter: func(f *diagnoseFixture) {
+			f.logs[0].Status = http.StatusServiceUnavailable
+			f.logs[0].UpstreamNotAttempted = middleware.UpstreamNotAttemptedAdmission
+		}},
+		{name: "upstream admission provenance conflict", want: adminapi.DiagnosisTrafficUnknown, alter: func(f *diagnoseFixture) {
+			f.logs[0].Status = http.StatusServiceUnavailable
+			f.logs[0].UpstreamNotAttempted = middleware.UpstreamNotAttemptedAdmission
+			f.logs[0].AttemptsTotal = 1
+		}},
+		{name: "flat download with header predicate", pace: "download_admission_queue_full", want: adminapi.DiagnosisTrafficObserved, control: "download_pacing", alter: func(f *diagnoseFixture) {
+			f.cfg.Servers[0].Locations[2].Match.Headers = []config.HeaderMatch{{Name: "X-Selected", Op: "present"}}
+		}},
+		{name: "named child missing predicate route provenance", pace: "download_admission_queue_full", want: adminapi.DiagnosisObservationUnavailable, alter: func(f *diagnoseFixture) {
+			f.cfg.DownloadPacing = &config.DownloadPacingConfig{
+				Enabled: true, RateBytesPerSecond: 100, BurstBytes: 1024,
+				Subpools: map[string]config.PacingSubpoolConfig{"exports": {RateBytesPerSecond: 50, BurstBytes: 512}},
+			}
+			f.cfg.Servers[0].Locations[2].DownloadPacingSubpool = "exports"
+			f.cfg.Servers[0].Locations[2].RouteID = nil
+			f.cfg.Servers[0].Locations[2].Match.Headers = []config.HeaderMatch{{Name: "X-Bulk", Op: "present"}}
+			f.logs[0].PacingDirection, f.logs[0].PacingTier, f.logs[0].PacingPool = "download", "child", "exports"
+		}},
+		{name: "named child with recorded predicate route", pace: "download_admission_queue_full", want: adminapi.DiagnosisTrafficObserved, control: "download_pacing", pool: "exports", tier: "child", alter: func(f *diagnoseFixture) {
+			f.cfg.DownloadPacing = &config.DownloadPacingConfig{
+				Enabled: true, RateBytesPerSecond: 100, BurstBytes: 1024,
+				Subpools: map[string]config.PacingSubpoolConfig{"exports": {RateBytesPerSecond: 50, BurstBytes: 512}},
+			}
+			loc := &f.cfg.Servers[0].Locations[2]
+			loc.DownloadPacingSubpool = "exports"
+			loc.Match.Headers = []config.HeaderMatch{{Name: "X-Selected", Op: "present"}}
+			loc.RouteID = nil
+			f.logs[0].Route = middleware.ServingRouteCoordinates{ServerIndex: 0, LocationIndex: 2, Recorded: true}
+			f.logs[0].PacingDirection, f.logs[0].PacingTier, f.logs[0].PacingPool = "download", "child", "exports"
+		}},
+		{name: "named pool without owner attribution", pace: "download_admission_queue_full", want: adminapi.DiagnosisObservationUnavailable, alter: func(f *diagnoseFixture) {
+			f.cfg.DownloadPacing = &config.DownloadPacingConfig{
+				Enabled: true, RateBytesPerSecond: 100, BurstBytes: 1024,
+				Subpools: map[string]config.PacingSubpoolConfig{"exports": {RateBytesPerSecond: 50, BurstBytes: 512}},
+			}
+			f.cfg.Servers[0].Locations[2].DownloadPacingSubpool = "exports"
+		}},
+		{name: "mismatched named pool", pace: "download_admission_queue_full", want: adminapi.DiagnosisInconsistent, alter: func(f *diagnoseFixture) {
+			f.cfg.DownloadPacing = &config.DownloadPacingConfig{
+				Enabled: true, RateBytesPerSecond: 100, BurstBytes: 1024,
+				Subpools: map[string]config.PacingSubpoolConfig{"exports": {RateBytesPerSecond: 50, BurstBytes: 512}},
+			}
+			f.cfg.Servers[0].Locations[2].DownloadPacingSubpool = "exports"
+			f.logs[0].PacingDirection, f.logs[0].PacingTier, f.logs[0].PacingPool = "download", "child", "media"
+		}},
 		{name: "other pacing phase", pace: "download_write_timeout", want: adminapi.DiagnosisTrafficUnknown},
 		{name: "stale", flag: middleware.TrafficRateRejected, want: adminapi.DiagnosisStaleGeneration, alter: func(f *diagnoseFixture) { f.gen.Add(1) }},
 		{name: "listener conflict", flag: middleware.TrafficRateRejected, want: adminapi.DiagnosisAmbiguous, alter: func(f *diagnoseFixture) { f.logs[0].ServingListener = "other" }},
@@ -245,8 +350,126 @@ func TestDiagnoseTrafficRequiresBoundOwnerDecision(t *testing.T) {
 					d.Evidence[0].Traffic == nil || d.Evidence[0].Traffic.Control != tc.control {
 					t.Fatalf("missing owner evidence: %s", raw)
 				}
+				if strings.HasSuffix(tc.control, "_pacing") {
+					decision := d.Evidence[0].Traffic
+					if decision.Direction == "" || (strings.Contains(tc.pace, "_admission_") && decision.Tier == "") || decision.Reason != tc.pace ||
+						decision.Freshness != "current" || (tc.pool != "" && (decision.Pool != tc.pool || decision.Tier != tc.tier)) {
+						t.Fatalf("pacing attribution was not preserved: %s", raw)
+					}
+				}
 			} else if d.Conclusion != adminapi.ConclusionUnknown || len(d.Evidence) != 0 {
 				t.Fatalf("unbound evidence: %s", raw)
+			}
+		})
+	}
+}
+
+func TestDiagnoseTrafficSeparatesPoolSampleFromRequest(t *testing.T) {
+	f := newDiagnoseFixture()
+	f.cfg.DownloadPacing = &config.DownloadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 100, BurstBytes: 1024,
+		Subpools: map[string]config.PacingSubpoolConfig{"exports": {RateBytesPerSecond: 50, BurstBytes: 512}},
+	}
+	f.cfg.Servers[0].Locations[2].DownloadPacingSubpool = "exports"
+	f.record("decision", 429, "")
+	entry := &f.logs[0]
+	entry.Generation, entry.ServingListener = 1, f.cfg.Servers[0].Listen
+	entry.Route = middleware.ServingRouteCoordinates{ServerIndex: 0, LocationIndex: 2, Recorded: true}
+	entry.PacingDirection, entry.PacingTier, entry.PacingPool = "download", "child", "exports"
+	entry.PacingReason = "download_admission_queue_full"
+	entry.DownloadDeliveryRefusal = true
+	deps := f.deps()
+	lastReady := time.Now().Add(-time.Minute)
+	deps.DownloadPacingSnapshot = func() observability.DownloadPacingMetricsSnapshot {
+		return observability.DownloadPacingMetricsSnapshot{Enabled: true, LendUnusedCapacity: true, Subpools: []downloadbudget.SubpoolSnapshot{
+			{Name: "unrelated", ReservedDemandReadyEvents: 99},
+			{Name: "exports", ReservedRateBytesPerSecond: 25, ReservedDemandReadyEvents: 3, LastReservedDemandReady: lastReady},
+		}}
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	status, d, raw := diagnoseRequest(t, s, `{"question":"traffic","host":"127.0.0.1:18081","path":"/api/","request_id":"decision"}`, context.Background())
+	if status != http.StatusOK || d.Code != adminapi.DiagnosisTrafficObserved || d.Provenance.EvidenceReads != 2 ||
+		len(d.Evidence) != 2 || d.Evidence[0].RequestID != "decision" || d.Evidence[0].Traffic == nil ||
+		d.Evidence[0].Traffic.Phase != "before_response_delivery" {
+		t.Fatalf("unexpected request evidence: %d %s", status, raw)
+	}
+	ev := d.Evidence[1]
+	pool := ev.PacingPool
+	if ev.RequestID != "" || ev.Generation != d.Target.Generation || ev.Time == "" || ev.Source != "pacing.runtime" ||
+		pool == nil || pool.Direction != "download" || pool.Pool != "exports" || !pool.LendUnusedCapacity ||
+		pool.ReservedRateBytesPerSecond != 25 || pool.ReservedDemandReadyEvents != 3 ||
+		pool.LastReservedDemandReadyAt != adminapi.Timestamp(lastReady) {
+		t.Fatalf("invalid pool evidence: %s", raw)
+	}
+}
+
+func TestDiagnosePacingPoolReportsOnlyBoundAggregateEvidence(t *testing.T) {
+	const body = `{"question":"pacing_pool","pool":"media","pacing_direction":"upload"}`
+	for _, tc := range []struct {
+		name  string
+		age   time.Duration
+		code  string
+		state string
+	}{
+		{"current", time.Second, adminapi.DiagnosisPacingPoolObserved, "current"},
+		{"stale", time.Minute, adminapi.DiagnosisPacingPoolObserved, "stale"},
+		{"unavailable", 0, adminapi.DiagnosisPacingPoolObserved, "unavailable"},
+		{"wrong direction", time.Second, adminapi.DiagnosisObservationUnavailable, ""},
+		{"publication during read", time.Second, adminapi.DiagnosisStaleGeneration, ""},
+		{"publication before revision swap", time.Second, adminapi.DiagnosisStaleGeneration, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDiagnoseFixture()
+			deps := f.deps()
+			if tc.name == "publication before revision swap" {
+				deps.TryPinServingPublication = func() func() { return nil }
+			}
+			pool := downloadbudget.SubpoolSnapshot{Name: "media", ReservedRateBytesPerSecond: 60, ReservedDemandReadyEvents: 2}
+			if tc.age != 0 {
+				pool.LastShareReduction = time.Now().Add(-tc.age)
+				pool.LastShareReductionBytesPerSecond = 60
+			}
+			deps.DownloadPacingSnapshot = func() observability.DownloadPacingMetricsSnapshot {
+				t.Error("read pool from wrong direction")
+				return observability.DownloadPacingMetricsSnapshot{}
+			}
+			if tc.name != "wrong direction" {
+				deps.UploadPacingSnapshot = func() observability.DownloadPacingMetricsSnapshot {
+					if tc.name == "publication during read" {
+						f.gen.Add(1)
+					}
+					return observability.DownloadPacingMetricsSnapshot{Enabled: true, LendUnusedCapacity: true, Subpools: []downloadbudget.SubpoolSnapshot{{
+						Name: "unrelated", ReservedDemandReadyEvents: 99,
+					}, pool}}
+				}
+			}
+			status, d, raw := diagnoseRequest(t, newTestServer(t, config.AdminConfig{}, deps), body, t.Context())
+			if status != http.StatusOK || d.Code != tc.code || f.logReads.Load() != 0 || strings.Contains(raw, "unrelated") {
+				t.Fatalf("unexpected diagnostic outcome: %d %s", status, raw)
+			}
+			if tc.state == "" {
+				if len(d.Evidence) != 0 || d.Conclusion != adminapi.ConclusionUnknown {
+					t.Fatalf("unbound evidence disclosed: %s", raw)
+				}
+				return
+			}
+			if len(d.Evidence) != 1 || d.Evidence[0].RequestID != "" || d.Scope.RequestID != "" ||
+				d.Evidence[0].Generation != d.Target.Generation || d.Evidence[0].PacingPool == nil ||
+				d.Provenance.EvidenceReads != 1 {
+				t.Fatalf("expected only one pool sample: %s", raw)
+			}
+			p := d.Evidence[0].PacingPool
+			if p.Direction != "upload" || p.Pool != "media" || !p.LendUnusedCapacity ||
+				p.ShareReductionWindowSec != 30 || p.ShareReductionFreshness != tc.state ||
+				p.ReservedDemandReadyEvents != 2 {
+				t.Fatalf("unexpected pool sample: %s", raw)
+			}
+			if tc.state == "current" {
+				if p.SharedRateReductionBytesPerSecond != 60 || p.LastShareReductionAt != adminapi.Timestamp(pool.LastShareReduction) {
+					t.Fatalf("current reduction missing: %s", raw)
+				}
+			} else if p.SharedRateReductionBytesPerSecond != 0 || p.LastShareReductionAt != "" {
+				t.Fatalf("historical reduction should not be projected as current: %s", raw)
 			}
 		})
 	}
@@ -827,6 +1050,10 @@ func TestDiagnoseRejectsIncompatibleSelectorsBeforeReaders(t *testing.T) {
 	}
 	s := newTestServer(t, config.AdminConfig{}, deps)
 	for _, body := range []string{
+		`{"question":"pacing_pool","pool":"../media","pacing_direction":"download"}`,
+		`{"question":"pacing_pool","pool":"media","pacing_direction":"download","request_id":"decision"}`,
+		`{"question":"pacing_pool","pool":"media","pacing_direction":"download","pool_scheme":"https"}`,
+		`{"question":"upstream","pool":"media","pacing_direction":"download"}`,
 		`{"question":"traffic","host":"127.0.0.1","path":"/"}`,
 		`{"question":"traffic","host":"127.0.0.1","path":"/","request_id":"abc","trace_id":"0123456789abcdef0123456789abcdef"}`,
 		`{"question":"upstream","pool":"api","trace_id":"0123456789abcdef0123456789abcdef"}`,

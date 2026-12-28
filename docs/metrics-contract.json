@@ -278,16 +278,79 @@
       "state": "merged_release_pending"
     },
     {
+      "name": "jul_download_pacing_subpool_charged_bytes_total",
+      "type": "counter",
+      "help": "Body bytes charged to the child budget at settlement.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_download_pacing_subpool_grants",
+      "type": "gauge",
+      "help": "Current outstanding child grants, including grants waiting on the parent.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_download_pacing_subpool_last_reserved_demand_ready_timestamp_seconds",
+      "type": "gauge",
+      "help": "Unix timestamp of the latest reserved-demand readiness event, or zero if none was observed.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_download_pacing_subpool_queue_rejections_total",
+      "type": "counter",
+      "help": "Acquisitions refused by the full child wait queue.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_download_pacing_subpool_reserved_demand_ready_events_total",
+      "type": "counter",
+      "help": "Transitions to schedulable reserved demand while another source held a parent permit.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_download_pacing_subpool_waiters",
+      "type": "gauge",
+      "help": "Current child-budget waiters.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_download_pacing_subpool_waits_total",
+      "type": "counter",
+      "help": "Acquisitions that entered the child-budget wait queue.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
       "name": "jul_download_pacing_waiters",
       "type": "gauge",
-      "help": "Current requests waiting for download budget grants.",
+      "help": "Current requests waiting at the download parent arbiter or byte budget.",
       "labels": [],
       "state": "merged_release_pending"
     },
     {
       "name": "jul_download_pacing_waits_total",
       "type": "counter",
-      "help": "Download budget acquisitions that entered the bounded wait queue.",
+      "help": "Download acquisitions that waited at either parent stage, counted once.",
       "labels": [],
       "state": "merged_release_pending"
     },
@@ -912,16 +975,79 @@
       "state": "merged_release_pending"
     },
     {
+      "name": "jul_upload_pacing_subpool_charged_bytes_total",
+      "type": "counter",
+      "help": "Body bytes charged to the child budget at settlement.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_subpool_grants",
+      "type": "gauge",
+      "help": "Current outstanding child grants, including grants waiting on the parent.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_subpool_last_reserved_demand_ready_timestamp_seconds",
+      "type": "gauge",
+      "help": "Unix timestamp of the latest reserved-demand readiness event, or zero if none was observed.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_subpool_queue_rejections_total",
+      "type": "counter",
+      "help": "Acquisitions refused by the full child wait queue.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_subpool_reserved_demand_ready_events_total",
+      "type": "counter",
+      "help": "Transitions to schedulable reserved demand while another source held a parent permit.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_subpool_waiters",
+      "type": "gauge",
+      "help": "Current child-budget waiters.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
+      "name": "jul_upload_pacing_subpool_waits_total",
+      "type": "counter",
+      "help": "Acquisitions that entered the child-budget wait queue.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
       "name": "jul_upload_pacing_waiters",
       "type": "gauge",
-      "help": "Current requests waiting for upload budget grants.",
+      "help": "Current requests waiting at the upload parent arbiter or byte budget.",
       "labels": [],
       "state": "merged_release_pending"
     },
     {
       "name": "jul_upload_pacing_waits_total",
       "type": "counter",
-      "help": "Upload budget acquisitions that entered the bounded wait queue.",
+      "help": "Upload acquisitions that waited at either parent stage, counted once.",
       "labels": [],
       "state": "merged_release_pending"
     },

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"jul/internal/adminapi"
 	"jul/internal/askjul"
 	"jul/internal/config"
 	"jul/internal/rbac"
@@ -134,6 +135,56 @@ func TestAskJulFindingReviewRequiresPermissionsAndCurrentTarget(t *testing.T) {
 	handler := s.routes()
 	body := `{"question":"What should I check next?","finding_context":{"schema":"jul.diagnosis.v1","code":"cache.bypass_observed","conclusion":"observed","freshness":"current","evidence":[]},"finding_binding":{"question":"cache","target":{"kind":"serving","serving_version":"ev1:test","boot_id":"boot-1","generation":1},"activated_at":"2026-01-01T00:00:00Z"}}`
 	firstFollowUp := strings.Replace(body, `"question":"What should I check next?"`, `"question":"How do I validate that?","context":{"turns":[],"topic_ids":["cache-observed-decisions"]}`, 1)
+	t.Run("traffic review projects only request refusal and checks permissions again on confirm", func(t *testing.T) {
+		finding, err := adminapi.ProjectDiagnosis(adminapi.Diagnosis{
+			Schema: adminapi.DiagnosisSchemaV1, Code: adminapi.DiagnosisTrafficObserved, Conclusion: adminapi.ConclusionObserved,
+			Freshness: adminapi.DiagnosisFreshness{State: "current"},
+			Scope:     adminapi.DiagnosisScope{Question: adminapi.DiagnosisQuestionTraffic},
+			Evidence: []adminapi.DiagnosisEvidence{
+				{Type: "observed", Source: "access_log.tail", RequestID: "private-id", Traffic: &adminapi.DiagnosisTrafficDecision{
+					Control: "download_pacing", Tier: "child", Decision: "refused", Pool: "private-pool",
+					Reason: "download_admission_queue_full",
+				}},
+				{Type: "observed", Source: "pacing.runtime", Fact: "pool_sample", Time: "private-time",
+					PacingPool: &adminapi.DiagnosisPacingPool{Pool: "private-pool", ReservedDemandReadyEvents: 648131}},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(askjul.Request{
+			Question: "What should I check next?", FindingContext: &finding,
+			FindingBinding: &askjul.FindingBinding{
+				Question: "traffic", ActivatedAt: "2026-01-01T00:00:00Z",
+				Target: askjul.FindingTarget{Kind: "serving", ServingVersion: "ev1:test", BootID: "boot-1", Generation: 1},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := askJulRequest(handler, askToken, "/api/ask-jul/prepare", string(raw)); got.Code != http.StatusForbidden {
+			t.Fatalf("missing traffic evidence permission: %d %s", got.Code, got.Body.String())
+		}
+		got := askJulRequest(handler, routeToken, "/api/ask-jul/prepare", string(raw))
+		var prepared struct {
+			Preview askjul.Preview `json:"preview"`
+		}
+		if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &prepared) != nil || prepared.Preview.Token == "" ||
+			!strings.Contains(got.Body.String(), "pacing_child_refusal") || strings.Contains(got.Body.String(), "private-") ||
+			strings.Contains(got.Body.String(), "648131") {
+			t.Fatalf("unsafe or unusable traffic review: %d %s", got.Code, got.Body.String())
+		}
+		spoof := strings.Replace(body, `"question":"cache","target"`, `"question":"traffic","target"`, 1)
+		if got := askJulRequest(handler, routeToken, "/api/ask-jul/prepare", spoof); got.Code != http.StatusConflict {
+			t.Fatalf("traffic binding bypassed cache permission: %d %s", got.Code, got.Body.String())
+		}
+		generation.Store(2)
+		defer generation.Store(1)
+		got = askJulRequest(handler, routeToken, "/api/ask-jul/confirm", `{"token":"`+prepared.Preview.Token+`","confirmed":true}`)
+		if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"provider_egress":"not_sent"`) {
+			t.Fatalf("stale traffic review was not refused: %d %s", got.Code, got.Body.String())
+		}
+	})
 	t.Run("first finding follow-up through Console prepare", func(t *testing.T) {
 		t.Run("provider enabled", func(t *testing.T) {
 			got := askJulRequest(handler, fullToken, "/api/ask-jul/prepare", firstFollowUp)

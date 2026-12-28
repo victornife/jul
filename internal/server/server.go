@@ -229,6 +229,11 @@ type Server struct {
 	// UploadBudget is the independent process-owned request-body pacing
 	// manager. Its selections wrap download selections (lock order).
 	UploadBudget *downloadbudget.Manager
+	// DownloadSubpools and UploadSubpools own the process-wide aggregate
+	// parent and the generation-published named child buckets for each
+	// independent direction.
+	DownloadSubpools *downloadbudget.SubpoolManager
+	UploadSubpools   *downloadbudget.SubpoolManager
 
 	// HTTP3ConnHook, when set, is invoked with +1 when an HTTP/3 (QUIC)
 	// connection opens and -1 when it closes, so the composition root can track
@@ -478,6 +483,10 @@ func (s *Server) publishHandlerGeneration(g *handlerGen) {
 		activation = prev.ActivationID + 1
 	}
 	g.activation.Store(activation)
+	g.pacingPools = downloadbudget.GenerationPoolBindings{
+		Download: s.DownloadSubpools.SnapshotBindings(),
+		Upload:   s.UploadSubpools.SnapshotBindings(),
+	}
 	s.handlers.Store(g)
 	s.grpcPoolGeneration.Store(g.genID)
 }
@@ -536,10 +545,11 @@ func (s *Server) candidateStillValid(req ReloadRequest) bool {
 // a background lease, which is counted in the SAME in-flight counter, so a
 // generation cannot retire while leased work is still using its handler tree.
 type handlerGen struct {
-	handlers   map[string]http.Handler
-	snapshots  upstream.SnapshotMap
-	genID      uint64
-	activation atomic.Uint64
+	handlers    map[string]http.Handler
+	snapshots   upstream.SnapshotMap
+	pacingPools downloadbudget.GenerationPoolBindings
+	genID       uint64
+	activation  atomic.Uint64
 
 	inflight   atomic.Int64
 	retiring   atomic.Bool
@@ -1051,8 +1061,37 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 	}
 	var pacingPublications []*downloadbudget.Publication
 	defer func() { releasePacingPublications(pacingPublications) }()
+	var subpoolPublications []*downloadbudget.SubpoolConfiguration
+	defer func() { releaseSubpoolConfigurations(subpoolPublications) }()
 	for _, dir := range s.pacingDirections() {
 		policy := dir.policy(s.cfg)
+		if dir.pools != nil {
+			if dir.manager == nil {
+				if abort != nil {
+					abort()
+				}
+				return fmt.Errorf("%s pacing: manager unavailable", dir.name)
+			}
+			parent, children, lending := dir.resolvedPoolConfig(s.cfg)
+			configuration, err := dir.pools.PrepareConfigurationWithLending(parent, children, lending)
+			if err != nil {
+				if abort != nil {
+					abort()
+				}
+				return fmt.Errorf("%s pacing subpools: %w", dir.name, err)
+			}
+			configuration.SetEnabled(policy != nil)
+			subpoolPublications = append(subpoolPublications, configuration)
+			publication, err := dir.manager.PreparePublication(ctx, nil)
+			if err != nil {
+				if abort != nil {
+					abort()
+				}
+				return fmt.Errorf("%s pacing: %w", dir.name, err)
+			}
+			pacingPublications = append(pacingPublications, publication)
+			continue
+		}
 		if policy == nil {
 			continue
 		}
@@ -1080,8 +1119,11 @@ func (s *Server) Run(ctx context.Context, reload <-chan ReloadRequest, initialRe
 	}
 	s.registerRedactionGen(genID, initialRedaction)
 	newGen := s.newGeneration(handlers, snapshots, genID)
-	commitPacingPublications(pacingPublications, func() { s.publishHandlerGeneration(newGen) })
+	commitPacingPublications(pacingPublications, func() {
+		commitSubpoolConfigurations(subpoolPublications, func() { s.publishHandlerGeneration(newGen) })
+	})
 	releasePacingPublications(pacingPublications)
+	releaseSubpoolConfigurations(subpoolPublications)
 
 	addrs := uniqueListenAddrs(s.cfg.Servers)
 	if len(addrs) == 0 {
@@ -1590,6 +1632,13 @@ func (s *Server) dynamicHandler(addr string) http.Handler {
 
 func (s *Server) listenerHandler(addr string, protocols *listenerProtocolHistory) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trackUpload := s.UploadBudget != nil && uploadCandidate(r)
+		trackDownloadScope := s.DownloadBudget != nil && s.DownloadSubpools != nil
+		var pacingScope *pacingRequestScope
+		if trackDownloadScope || trackUpload {
+			r = middleware.NormalizeRequestID(r)
+			pacingScope = newPacingRequestScope(addr, r)
+		}
 		var (
 			g          *handlerGen
 			holds      *genAccessHolds
@@ -1613,23 +1662,37 @@ func (s *Server) listenerHandler(addr string, protocols *listenerProtocolHistory
 				}
 			}
 		}
-		if s.DownloadBudget != nil {
-			pinGen := pin
-			pin = func() {
-				budget, lease, err := s.DownloadBudget.SelectTrackedWith(pinGen)
-				r = r.WithContext(downloadbudget.WithSelection(r.Context(), downloadbudget.Selection{Budget: budget, Lease: lease, Err: err}))
-			}
-		}
-		if s.UploadBudget != nil && uploadCandidate(r) {
-			budget, lease, err := s.UploadBudget.SelectScopedWith(pin, newUploadScope(addr, r))
-			r = r.WithContext(downloadbudget.WithUploadSelection(r.Context(), downloadbudget.Selection{Budget: budget, Lease: lease, Err: err}))
+		if trackUpload && trackDownloadScope {
+			upload, download := downloadbudget.SelectScopedPair(s.UploadBudget, s.DownloadBudget, pacingScope, pin)
+			ctx := downloadbudget.WithSelection(r.Context(), download)
+			r = r.WithContext(downloadbudget.WithUploadSelection(ctx, upload))
 		} else {
-			pin()
-		}
-		for _, sel := range []func(context.Context) (downloadbudget.Selection, bool){downloadbudget.UploadSelectionFromContext, downloadbudget.SelectionFromContext} {
-			if selection, ok := sel(r.Context()); ok && selection.Lease != nil {
-				defer selection.Lease.Done()
+			if s.DownloadBudget != nil {
+				pinGen := pin
+				pin = func() {
+					var budget *downloadbudget.Budget
+					var lease *downloadbudget.UnpacedLease
+					var err error
+					if trackDownloadScope {
+						budget, lease, err = s.DownloadBudget.SelectScopedWith(pinGen, pacingScope)
+					} else {
+						budget, lease, err = s.DownloadBudget.SelectTrackedWith(pinGen)
+					}
+					r = r.WithContext(downloadbudget.WithSelection(r.Context(), downloadbudget.Selection{Budget: budget, Lease: lease, Err: err}))
+				}
 			}
+			if trackUpload {
+				budget, lease, err := s.UploadBudget.SelectScopedWith(pin, pacingScope)
+				r = r.WithContext(downloadbudget.WithUploadSelection(r.Context(), downloadbudget.Selection{Budget: budget, Lease: lease, Err: err}))
+			} else {
+				pin()
+			}
+		}
+		if selection, ok := downloadbudget.UploadSelectionFromContext(r.Context()); ok && selection.Lease != nil {
+			defer selection.Lease.DoneUnlessBodyOwned()
+		}
+		if selection, ok := downloadbudget.SelectionFromContext(r.Context()); ok && selection.Lease != nil {
+			defer selection.Lease.Done()
 		}
 		for _, d := range discarded {
 			d.release()
@@ -1663,6 +1726,7 @@ func (s *Server) listenerHandler(addr string, protocols *listenerProtocolHistory
 			activation = before.ActivationID
 		}
 		ctx := holds.attach(r.Context())
+		ctx = downloadbudget.WithGenerationPoolBindings(ctx, g.pacingPools)
 		if len(g.snapshots) > 0 {
 			ctx = upstream.WithSnapshot(ctx, g.snapshots)
 		}

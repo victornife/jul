@@ -81,12 +81,12 @@ subsystems:
   worker_threads: "The GOMAXPROCS cap applied to the process."
 
 counts:
-  schema_paths: 568
-  schema_leaves: 475
-  registry_entries: 475
+  schema_paths: 580
+  schema_leaves: 485
+  registry_entries: 485
   startup_consumed: 49
   by_class:
-    hot_reload: 413
+    hot_reload: 423
     restart_required: 49
     new_listener_only: 7
     ignored_deprecated: 4
@@ -464,10 +464,26 @@ fields:
     class: hot_reload
     subsystem: download_pacing
     reason: "the process-owned budget is published with the handler generation; enable waits for existing unpaced requests to finish"
+  - path: "download_pacing.lend_unused_capacity"
+    class: hot_reload
+    subsystem: download_pacing
+    reason: "publishes the direction's scheduler mode; existing grants settle normally while new eligible work follows the selected lending policy"
   - path: "download_pacing.rate_bytes_per_second"
     class: hot_reload
     subsystem: download_pacing
     reason: "enabled rate/burst-only tuning keeps admission open and preserves budget credit; mixed changes may fence selections and disabled values are stored"
+  - path: "download_pacing.subpools.*.burst_bytes"
+    class: hot_reload
+    subsystem: download_pacing
+    reason: "retained child tuning preserves pool identity; route fences apply only when eligible route bindings change"
+  - path: "download_pacing.subpools.*.rate_bytes_per_second"
+    class: hot_reload
+    subsystem: download_pacing
+    reason: "retained child tuning preserves pool identity; route fences apply only when eligible route bindings change"
+  - path: "download_pacing.subpools.*.reserved_rate_bytes_per_second"
+    class: hot_reload
+    subsystem: download_pacing
+    reason: "reservations publish with the parent scheduler and are active only when lending is enabled; retained tuning preserves pool identity"
   - path: "egress.allow"
     class: hot_reload
     subsystem: egress
@@ -1080,6 +1096,10 @@ fields:
     class: hot_reload
     subsystem: download_pacing
     reason: "POST eligibility is published with the handler generation under the download pacing selection fence"
+  - path: "servers.*.locations.*.download_pacing_subpool"
+    class: hot_reload
+    subsystem: download_pacing
+    reason: "the route's child selection is published with the serving generation; affected route requests are fenced while bindings change"
   - path: "servers.*.locations.*.expires"
     class: hot_reload
     subsystem: headers
@@ -1361,6 +1381,10 @@ fields:
     class: hot_reload
     subsystem: upload_pacing
     reason: "method eligibility is published with the handler generation under the upload pacing selection fence"
+  - path: "servers.*.locations.*.upload_pacing_subpool"
+    class: hot_reload
+    subsystem: upload_pacing
+    reason: "the route's child selection is published with the serving generation; affected route requests are fenced while bindings change"
   - path: "servers.*.locations.*.upload_read_stall_timeout"
     class: hot_reload
     subsystem: upload_pacing
@@ -1724,6 +1748,10 @@ fields:
     class: hot_reload
     subsystem: upload_pacing
     reason: "the process-owned upload budget is published with the handler generation; enable waits for in-flight unpaced body-bearing requests to finish"
+  - path: "upload_pacing.lend_unused_capacity"
+    class: hot_reload
+    subsystem: upload_pacing
+    reason: "publishes the direction's scheduler mode; existing grants settle normally while new eligible work follows the selected lending policy"
   - path: "upload_pacing.max_upload_duration"
     class: hot_reload
     subsystem: upload_pacing
@@ -1736,6 +1764,18 @@ fields:
     class: hot_reload
     subsystem: upload_pacing
     reason: "timeouts are rebuilt with the handler generation and apply to uploads admitted afterwards; admitted uploads keep their original bounds"
+  - path: "upload_pacing.subpools.*.burst_bytes"
+    class: hot_reload
+    subsystem: upload_pacing
+    reason: "retained child tuning preserves pool identity; route fences apply only when eligible route bindings change"
+  - path: "upload_pacing.subpools.*.rate_bytes_per_second"
+    class: hot_reload
+    subsystem: upload_pacing
+    reason: "retained child tuning preserves pool identity; route fences apply only when eligible route bindings change"
+  - path: "upload_pacing.subpools.*.reserved_rate_bytes_per_second"
+    class: hot_reload
+    subsystem: upload_pacing
+    reason: "reservations publish with the parent scheduler and are active only when lending is enabled; retained tuning preserves pool identity"
   - path: "upstreams.*.backend_tls.ca_file"
     class: hot_reload
     subsystem: backend_tls

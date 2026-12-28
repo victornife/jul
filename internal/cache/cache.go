@@ -18,6 +18,7 @@ import (
 	"jul/internal/background"
 	"jul/internal/config"
 	"jul/internal/logthrottle"
+	"jul/internal/middleware"
 	"jul/internal/respwriter"
 	"jul/internal/tracing"
 	"jul/internal/versionid"
@@ -1484,14 +1485,17 @@ func (c *Cache) serveCachedWithIdentity(w http.ResponseWriter, r *http.Request, 
 			span.End()
 			return effKey, true
 		case reuseStale:
-			if !c.serve(w, r, e, stateStale, now) {
+			handled, reused := c.serveWithOutcome(w, r, e, stateStale, now)
+			if !handled {
 				continue
 			}
 			span.SetString("cache.status", "STALE")
 			span.End()
 			// Start the background refresh before returning, so the lease
 			// is taken while this request still holds its generation.
-			c.startRevalidateWithPolicy(effKey, r, next, e, pol)
+			if reused {
+				c.startRevalidateWithPolicy(effKey, r, next, e, pol)
+			}
 			return effKey, true
 		case reuseValidate:
 			c.recordDecision(r, "revalidation_required")
@@ -2175,6 +2179,11 @@ func initialAge(h http.Header, now time.Time) time.Duration {
 // and streams the body in fixed 32 KiB chunks without loading the whole object
 // into memory.
 func (c *Cache) serve(w http.ResponseWriter, r *http.Request, e *Entry, state string, now time.Time) bool {
+	handled, _ := c.serveWithOutcome(w, r, e, state, now)
+	return handled
+}
+
+func (c *Cache) serveWithOutcome(w http.ResponseWriter, r *http.Request, e *Entry, state string, now time.Time) (handled, reused bool) {
 	modified := !notModified(r, e)
 	var bodyReader BodyReader
 	if modified && r.Method != http.MethodHead && e.diskBody != nil {
@@ -2182,9 +2191,12 @@ func (c *Cache) serve(w http.ResponseWriter, r *http.Request, e *Entry, state st
 		bodyReader, err = e.OpenBody()
 		if err != nil {
 			c.recordDecision(r, "disk_read_failed")
-			return false
+			return false, false
 		}
 		defer func() { _ = bodyReader.Close() }()
+	}
+	if !middleware.AdmitDownloadDeliveryGET(w, r) {
+		return true, false
 	}
 
 	age := int(now.Sub(e.CreatedAt).Seconds())
@@ -2208,7 +2220,7 @@ func (c *Cache) serve(w http.ResponseWriter, r *http.Request, e *Entry, state st
 				c.observeRange(rangeOutcomeIfRangeFull)
 			} else {
 				c.serveRangeResponse(w, r, e, spec, bodyReader, state, age)
-				return true
+				return true, true
 			}
 		}
 	}
@@ -2237,7 +2249,7 @@ func (c *Cache) serve(w http.ResponseWriter, r *http.Request, e *Entry, state st
 
 	if !modified {
 		w.WriteHeader(http.StatusNotModified)
-		return true
+		return true, true
 	}
 	w.WriteHeader(e.Status)
 	if r.Method != http.MethodHead {
@@ -2247,7 +2259,7 @@ func (c *Cache) serve(w http.ResponseWriter, r *http.Request, e *Entry, state st
 			_, _ = respwriter.WriteBody(w, r, e.Body)
 		}
 	}
-	return true
+	return true, true
 }
 
 // freshness decides whether a response is cacheable and for how long.

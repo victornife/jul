@@ -29,6 +29,9 @@ const (
 	// outcomeCanceled means process shutdown, generation retirement, or the
 	// bounded operation deadline ended the refresh.
 	outcomeCanceled revalidateOutcome = "canceled"
+	// outcomeAdmissionRefused means client pacing refused the validating fetch
+	// before upstream dispatch.
+	outcomeAdmissionRefused revalidateOutcome = "admission_refused"
 	// outcomePanic means the downstream handler panicked.
 	outcomePanic revalidateOutcome = "panic"
 	// outcomeNoLease means no generation lease could be acquired, so no refresh

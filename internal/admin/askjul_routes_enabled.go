@@ -96,11 +96,14 @@ func (s *Server) handleAskJulPrepare(w http.ResponseWriter, r *http.Request) {
 		current := s.diagnosisTarget(live)
 		activated, err := time.Parse(time.RFC3339Nano, binding.ActivatedAt)
 		cacheFinding := strings.HasPrefix(req.FindingContext.Code, "cache.")
+		trafficFinding := req.FindingContext.Code == adminapi.DiagnosisTrafficObserved
 		for _, evidence := range req.FindingContext.Evidence {
 			cacheFinding = cacheFinding || strings.HasPrefix(evidence.SourceID, "cache.")
+			trafficFinding = trafficFinding || evidence.FactCode == "pacing_parent_refusal" || evidence.FactCode == "pacing_child_refusal"
 		}
-		if binding.Question != adminapi.DiagnosisQuestionRoute && binding.Question != adminapi.DiagnosisQuestionCache ||
+		if binding.Question == "" || !adminapi.AllowsDiagnosisHandoff(binding.Question) ||
 			(cacheFinding && binding.Question != adminapi.DiagnosisQuestionCache) ||
+			(trafficFinding && binding.Question != adminapi.DiagnosisQuestionTraffic) ||
 			binding.Target.Kind != current.Kind || binding.Target.BootID == "" ||
 			binding.Target.ServingVersion == "" || binding.Target.BootID != current.BootID ||
 			binding.Target.ServingVersion != current.ServingVersion || binding.Target.Generation != current.Generation ||

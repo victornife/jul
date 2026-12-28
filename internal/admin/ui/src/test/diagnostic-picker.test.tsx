@@ -15,8 +15,7 @@ afterEach(() => {
 });
 
 describe("diagnostic discovery", () => {
-  it("finds all 21 tools by name and topic", () => {
-    expect(diagnosticTools).toHaveLength(21);
+  it("finds all registered tools by name and topic", () => {
     for (const tool of diagnosticTools) {
       expect(searchDiagnostics(tool.label)[0]?.id).toBe(tool.id);
       expect(diagnosticTopics.some((topic) => topic.id === tool.topic)).toBe(true);

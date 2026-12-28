@@ -1396,6 +1396,150 @@ func TestManagerEnableConcurrentSelections(t *testing.T) {
 	}
 }
 
+func TestUnrelatedSelectionContinuesDuringScopedClassification(t *testing.T) {
+	m, err := NewManager(4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	_, lease, err := m.SelectScopedWith(nil, "affected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Done()
+	_, active, err := m.SelectScopedWith(nil, "affected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Done()
+	entered := make(chan struct{})
+	proceed := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(proceed) })
+	defer finish()
+	classifying := sync.OnceFunc(func() { close(entered) })
+	staged := make(chan error, 1)
+	match := func(scope any) bool { return scope == "affected" }
+	go func() {
+		pub, err := m.PrepareScopedPublication(t.Context(), nil, match, func(scope any) bool {
+			classifying()
+			<-proceed
+			return match(scope)
+		})
+		if pub != nil {
+			pub.CommitWith(nil)
+			pub.Release()
+		}
+		staged <- err
+	}()
+	<-entered
+	unrelated := make(chan error, 1)
+	go func() {
+		_, other, err := m.SelectScopedWith(nil, "unrelated")
+		if other != nil {
+			other.Done()
+		}
+		unrelated <- err
+	}()
+	select {
+	case err := <-unrelated:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("classification held the selection lock")
+	}
+	if err := active.Begin(); err != nil {
+		t.Fatalf("preexisting lease could not begin during classification: %v", err)
+	}
+	finish()
+	deadline := time.After(time.Second)
+	for {
+		m.mu.Lock()
+		draining := m.scopedDraining
+		m.mu.Unlock()
+		if draining == 1 {
+			break
+		}
+		select {
+		case err := <-staged:
+			t.Fatalf("publication missed the lease that began during classification: %v", err)
+		case <-deadline:
+			t.Fatal("publication did not reconcile the active lease")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	active.Done()
+	if err := <-staged; err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Begin(); !errors.Is(err, ErrTransition) {
+		t.Fatalf("affected lease was not revoked at publication: %v", err)
+	}
+}
+
+func TestLiveScopeClassificationDoesNotHoldEitherSelectionLock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	makeManager := func() *Manager {
+		t.Helper()
+		m, err := NewManager(4, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(m.Close)
+		return m
+	}
+	outer, inner := makeManager(), makeManager()
+	classifying, finish := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(finish) })
+	defer release()
+	fence := func(scope any) bool {
+		if scope != "affected" {
+			return false
+		}
+		close(classifying)
+		<-finish
+		return true
+	}
+	publication, err := inner.PrepareScopedPublication(ctx, nil, fence, func(any) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer publication.Release()
+	selectBoth := func(scope string, pin func()) error {
+		a, b := SelectScopedPair(outer, inner, scope, pin)
+		for _, result := range []Selection{a, b} {
+			if result.Lease != nil {
+				result.Lease.Done()
+			}
+		}
+		return errors.Join(a.Err, b.Err)
+	}
+	affected := make(chan error, 1)
+	pins := 0
+	go func() { affected <- selectBoth("affected", func() { pins++ }) }()
+	select {
+	case <-classifying:
+	case <-ctx.Done():
+		t.Fatal("request never reached the live fence")
+	}
+	unrelated := make(chan error, 1)
+	go func() { unrelated <- selectBoth("unrelated", nil) }()
+	select {
+	case err := <-unrelated:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("live fence classification held a selection lock")
+	}
+	publication.Release()
+	release()
+	if err := <-affected; err != nil || pins != 1 {
+		t.Fatalf("removed fence returned a stale refusal or pinned more than once: err=%v, pins=%d", err, pins)
+	}
+}
+
 // Scoped publications reject invalid input and concurrent transitions, and a
 // drain that is canceled or outlives the manager lifts the fence and keeps
 // every lease.

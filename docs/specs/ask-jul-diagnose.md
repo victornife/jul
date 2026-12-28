@@ -836,6 +836,15 @@ the decision owner. The supported pacing decisions are terminal admission
 refusals for opted-in POST response credit and the upload's first-grant
 admission; they occur before dispatch. A matching upstream status, a slow
 request and missing or evicted evidence cannot establish a local refusal.
+For pacing, the access-log owner also records the direction and budget tier;
+named-pool records include the canonical pool name. Diagnose checks that
+attribution against the currently selected route binding. A flat-policy record
+without tier fields is treated as a parent decision only when that route has
+no named binding. Missing legacy child attribution is unavailable, and a
+pool/direction mismatch is inconsistent rather than guessed. The typed
+traffic evidence carries direction, tier, exact bounded refusal reason,
+freshness, and pool when safe to disclose. Its Ask Jul handoff retains only a
+categorical parent-versus-child refusal and omits the request and pool details.
 An attributable allow or refusal from a route-local rate limiter can also
 report that its exact recorded policy matches the current selected route.
 The accounting key value is never included. An allow does not explain the

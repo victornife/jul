@@ -453,6 +453,18 @@ func resolveLocationMutationTarget(c *config.Config, req patchRequest) (*config.
 		}
 		srv = &c.Servers[si]
 		loc = &srv.Locations[li]
+		if strings.TrimSpace(listen) != "" || strings.TrimSpace(path) != "" || ordinal != nil {
+			textSI, textLI, err := findLocationIndex(c, routeTarget{
+				Listen: listen, ServerNames: serverNames, MatchType: matchType, Path: path,
+				Ordinal: ordinal, SelectorVersion: selectorVer,
+			})
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", req.Op, err)
+			}
+			if textSI != si || textLI != li {
+				return nil, nil, fmt.Errorf("%s: positional and textual selectors identify different routes", req.Op)
+			}
+		}
 	case strings.TrimSpace(listen) != "" || strings.TrimSpace(path) != "":
 		target := routeTarget{
 			Listen:          listen,

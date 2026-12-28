@@ -4,8 +4,8 @@
   "generated_by": "internal/configcontract",
   "regenerate_command": "make config-contract-generate",
   "counts": {
-    "schema_paths": 568,
-    "schema_leaves": 475,
+    "schema_paths": 580,
+    "schema_leaves": 485,
     "resources": 9
   },
   "capability_build_tags": {
@@ -1287,6 +1287,22 @@
       "description": "Enabled requests node-wide download pacing",
       "anchor": "download_pacing-enabled"
     },
+    "download_pacing.lend_unused_capacity": {
+      "kind": "scalar",
+      "scalar": "bool",
+      "go_type": "bool",
+      "optional": true,
+      "dynamic": false,
+      "subsystem": "download_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "publishes the direction's scheduler mode; existing grants settle normally while new eligible work follows the selected lending policy",
+      "value_kind": "boolean",
+      "constraint": "true lends idle reserved download capacity to competing eligible traffic",
+      "zero_semantics": "omitted/false keeps child capacity isolated",
+      "active_when": "download pacing enabled",
+      "description": "LendUnusedCapacity configures lending of unused child capacity in this direction",
+      "anchor": "download_pacing-lend_unused_capacity"
+    },
     "download_pacing.rate_bytes_per_second": {
       "kind": "scalar",
       "scalar": "integer",
@@ -1302,6 +1318,54 @@
       "active_when": "validated when set; used when pacing is enabled",
       "description": "RateBytesPerSecond is the sustained aggregate body-byte rate",
       "anchor": "download_pacing-rate_bytes_per_second"
+    },
+    "download_pacing.subpools.*.burst_bytes": {
+      "kind": "scalar",
+      "scalar": "integer",
+      "go_type": "int64",
+      "optional": false,
+      "dynamic": true,
+      "subsystem": "download_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "retained child tuning preserves pool identity; route fences apply only when eligible route bindings change",
+      "value_kind": "integer",
+      "constraint": "65536..16777216 and no greater than the directional parent burst",
+      "zero_semantics": "required for every configured subpool",
+      "active_when": "subpool configured",
+      "description": "Maximum accumulated response-byte credit for this named download subpool, bounded by the parent burst",
+      "anchor": "download_pacing-subpools-x-burst_bytes"
+    },
+    "download_pacing.subpools.*.rate_bytes_per_second": {
+      "kind": "scalar",
+      "scalar": "integer",
+      "go_type": "int64",
+      "optional": false,
+      "dynamic": true,
+      "subsystem": "download_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "retained child tuning preserves pool identity; route fences apply only when eligible route bindings change",
+      "value_kind": "integer",
+      "constraint": "1..1073741824 and no greater than the directional parent rate",
+      "zero_semantics": "required for every configured subpool",
+      "active_when": "subpool configured",
+      "description": "Sustained response-byte rate for this named download subpool, bounded by the parent rate",
+      "anchor": "download_pacing-subpools-x-rate_bytes_per_second"
+    },
+    "download_pacing.subpools.*.reserved_rate_bytes_per_second": {
+      "kind": "scalar",
+      "scalar": "integer",
+      "go_type": "int64",
+      "optional": true,
+      "dynamic": true,
+      "subsystem": "download_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "reservations publish with the parent scheduler and are active only when lending is enabled; retained tuning preserves pool identity",
+      "value_kind": "integer",
+      "constraint": "0..1073741824, no greater than the subpool or parent rate, and the sum must not exceed the parent rate",
+      "zero_semantics": "omitted/zero reserves no scheduler entitlement",
+      "active_when": "subpool configured",
+      "description": "Minimum scheduler entitlement for this named download subpool while lending is enabled, bounded by the pool maximum and parent rate",
+      "anchor": "download_pacing-subpools-x-reserved_rate_bytes_per_second"
     },
     "egress.allow": {
       "kind": "list",
@@ -3561,6 +3625,22 @@
       "description": "Opt POST responses on this static or non-gRPC proxy route into the shared download budget without changing route methods",
       "anchor": "servers-x-locations-x-download_pacing_post"
     },
+    "servers.*.locations.*.download_pacing_subpool": {
+      "kind": "scalar",
+      "scalar": "string",
+      "go_type": "string",
+      "optional": true,
+      "dynamic": true,
+      "subsystem": "download_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the route's child selection is published with the serving generation; affected route requests are fenced while bindings change",
+      "value_kind": "string",
+      "constraint": "empty or a canonical configured download subpool name",
+      "zero_semantics": "omitted/empty uses the shared parent budget",
+      "active_when": "download pacing enabled",
+      "description": "Bind opted-in responses on this route to a configured named download pacing subpool",
+      "anchor": "servers-x-locations-x-download_pacing_subpool"
+    },
     "servers.*.locations.*.expires": {
       "kind": "scalar",
       "scalar": "duration",
@@ -4650,6 +4730,22 @@
       "lifecycle_reason": "method eligibility is published with the handler generation under the upload pacing selection fence",
       "description": "Opt request bodies of the listed methods (POST, PUT, PATCH) on this non-gRPC HTTP proxy route into the shared upload budget without changing route methods",
       "anchor": "servers-x-locations-x-upload_pacing_methods"
+    },
+    "servers.*.locations.*.upload_pacing_subpool": {
+      "kind": "scalar",
+      "scalar": "string",
+      "go_type": "string",
+      "optional": true,
+      "dynamic": true,
+      "subsystem": "upload_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the route's child selection is published with the serving generation; affected route requests are fenced while bindings change",
+      "value_kind": "string",
+      "constraint": "empty or a canonical configured upload subpool name",
+      "zero_semantics": "omitted/empty uses the shared parent budget",
+      "active_when": "upload pacing enabled",
+      "description": "Bind opted-in request bodies on this route to a configured named upload pacing subpool",
+      "anchor": "servers-x-locations-x-upload_pacing_subpool"
     },
     "servers.*.locations.*.upload_read_stall_timeout": {
       "kind": "scalar",
@@ -6012,6 +6108,22 @@
       "description": "Enabled requests node-wide upload pacing",
       "anchor": "upload_pacing-enabled"
     },
+    "upload_pacing.lend_unused_capacity": {
+      "kind": "scalar",
+      "scalar": "bool",
+      "go_type": "bool",
+      "optional": true,
+      "dynamic": false,
+      "subsystem": "upload_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "publishes the direction's scheduler mode; existing grants settle normally while new eligible work follows the selected lending policy",
+      "value_kind": "boolean",
+      "constraint": "true lends idle reserved upload capacity to competing eligible traffic",
+      "zero_semantics": "omitted/false keeps child capacity isolated",
+      "active_when": "upload pacing enabled",
+      "description": "LendUnusedCapacity configures lending of unused child capacity in this direction",
+      "anchor": "upload_pacing-lend_unused_capacity"
+    },
     "upload_pacing.max_upload_duration": {
       "kind": "scalar",
       "scalar": "duration",
@@ -6061,6 +6173,54 @@
       "default": "60s",
       "description": "ReadStallTimeout bounds each wait for client bytes while a grant is held",
       "anchor": "upload_pacing-read_stall_timeout"
+    },
+    "upload_pacing.subpools.*.burst_bytes": {
+      "kind": "scalar",
+      "scalar": "integer",
+      "go_type": "int64",
+      "optional": false,
+      "dynamic": true,
+      "subsystem": "upload_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "retained child tuning preserves pool identity; route fences apply only when eligible route bindings change",
+      "value_kind": "integer",
+      "constraint": "65536..16777216 and no greater than the directional parent burst",
+      "zero_semantics": "required for every configured subpool",
+      "active_when": "subpool configured",
+      "description": "Maximum accumulated request-byte credit for this named upload subpool, bounded by the parent burst",
+      "anchor": "upload_pacing-subpools-x-burst_bytes"
+    },
+    "upload_pacing.subpools.*.rate_bytes_per_second": {
+      "kind": "scalar",
+      "scalar": "integer",
+      "go_type": "int64",
+      "optional": false,
+      "dynamic": true,
+      "subsystem": "upload_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "retained child tuning preserves pool identity; route fences apply only when eligible route bindings change",
+      "value_kind": "integer",
+      "constraint": "1..1073741824 and no greater than the directional parent rate",
+      "zero_semantics": "required for every configured subpool",
+      "active_when": "subpool configured",
+      "description": "Sustained request-byte rate for this named upload subpool, bounded by the parent rate",
+      "anchor": "upload_pacing-subpools-x-rate_bytes_per_second"
+    },
+    "upload_pacing.subpools.*.reserved_rate_bytes_per_second": {
+      "kind": "scalar",
+      "scalar": "integer",
+      "go_type": "int64",
+      "optional": true,
+      "dynamic": true,
+      "subsystem": "upload_pacing",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "reservations publish with the parent scheduler and are active only when lending is enabled; retained tuning preserves pool identity",
+      "value_kind": "integer",
+      "constraint": "0..1073741824, no greater than the subpool or parent rate, and the sum must not exceed the parent rate",
+      "zero_semantics": "omitted/zero reserves no scheduler entitlement",
+      "active_when": "subpool configured",
+      "description": "Minimum scheduler entitlement for this named upload subpool while lending is enabled, bounded by the pool maximum and parent rate",
+      "anchor": "upload_pacing-subpools-x-reserved_rate_bytes_per_second"
     },
     "upstreams.*.backend_tls.ca_file": {
       "kind": "scalar",

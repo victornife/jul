@@ -356,14 +356,15 @@ func (s *service) prepareRequest(req Request, target buildIdentity, principal st
 	}
 	var topics []corpusTopic
 	if findingFollowUp {
-		id := findingTopic(req.FindingContext)
-		topic, found := s.corpus.topics[id]
-		if !found {
-			base.Status = statusInsufficient
-			base.Reason = "matching_sources_unavailable"
-			return preview{}, base
+		for _, id := range findingTopicIDs(req.FindingContext) {
+			topic, found := s.corpus.topics[id]
+			if !found {
+				base.Status = statusInsufficient
+				base.Reason = "matching_sources_unavailable"
+				return preview{}, base
+			}
+			topics = append(topics, topic)
 		}
-		topics = []corpusTopic{topic}
 	} else if curated != nil {
 		q := *curated
 		if lacking := missingCapabilities(q.Capabilities, s.build.Capabilities); len(lacking) > 0 {

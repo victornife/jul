@@ -81,6 +81,130 @@ func TestReadCandidateBranches(t *testing.T) {
 	}
 }
 
+func TestRemotePatchPreviewsSparseOperationFile(t *testing.T) {
+	const ops = `[{"op":"download_pacing_subpool_set","subpool_name":"exports","subpool":{"rate_bytes_per_second":1200000}}]`
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/config/patch", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("request = %s %s content-type=%q", r.Method, r.URL.Path, r.Header.Get("Content-Type"))
+		}
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode preview body: %v", err)
+		}
+		if string(body["base_version"]) != `"base-1"` || string(body["ops"]) != ops || string(body["cache_cutover"]) != `"invalidate"` {
+			t.Errorf("request body = %s", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"base_version":"base-1","valid":true,"diff":{"warnings":["Download publication can temporarily return 503","Pool exports is still retiring"]}}`)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	opsFile := filepath.Join(t.TempDir(), "ops.json")
+	if err := os.WriteFile(opsFile, []byte(ops), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		handled, code := dispatchRemoteSubcommand([]string{
+			"patch", "--endpoint", ts.URL, "--ops", opsFile, "--base-version", "base-1", "--cache-cutover=invalidate", "--json",
+		})
+		if !handled || code != 0 || !json.Valid(out.Bytes()) {
+			t.Fatalf("handled=%t code=%d output=%s stderr=%s", handled, code, out, errOut)
+		}
+	})
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		handled, code := dispatchRemoteSubcommand([]string{
+			"patch", "--endpoint", ts.URL, "--ops", opsFile, "--base-version", "base-1", "--cache-cutover=invalidate",
+		})
+		if !handled || code != 0 ||
+			!strings.Contains(out.String(), "warning: Download publication can temporarily return 503") ||
+			!strings.Contains(out.String(), "warning: Pool exports is still retiring") {
+			t.Fatalf("handled=%t code=%d output=%s stderr=%s", handled, code, out, errOut)
+		}
+	})
+}
+
+func TestRemotePatchApplySendsSparseMutation(t *testing.T) {
+	const ops = `[{"op":"download_pacing_subpool_set","subpool_name":"exports","subpool":{"rate_bytes_per_second":1200000}}]`
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/status", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, statusJSON("managed", "managed_clean"))
+	})
+	mux.HandleFunc("/api/v1/config/patch/apply", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" ||
+			r.Header.Get("Idempotency-Key") != "pool-edit-123" ||
+			r.URL.Query().Get("mode") != "hot" {
+			t.Errorf("request = %s %s content-type=%q idempotency=%q query=%v",
+				r.Method, r.URL.Path, r.Header.Get("Content-Type"), r.Header.Get("Idempotency-Key"), r.URL.Query())
+		}
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode apply body: %v", err)
+		}
+		if string(body["base_version"]) != `"base-1"` || string(body["ops"]) != ops || string(body["cache_cutover"]) != `"invalidate"` {
+			t.Errorf("apply body = %s", body)
+		}
+		_, _ = io.WriteString(w, `{"api_version":"v1","apply_id":"apply-1","state":"terminal","terminal":true,"ok":true,"outcome":"applied_live","degraded":[],"boot_id":"boot"}`)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	opsFile := filepath.Join(t.TempDir(), "ops.json")
+	if err := os.WriteFile(opsFile, []byte(ops), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+		handled, code := dispatchRemoteSubcommand([]string{
+			"patch", "--endpoint", ts.URL, "--ops", opsFile, "--base-version", "base-1",
+			"--apply", "--mode", "hot", "--cache-cutover=invalidate", "--idempotency-key", "pool-edit-123", "--json",
+		})
+		if !handled || code != 0 || !json.Valid(out.Bytes()) {
+			t.Fatalf("handled=%t code=%d output=%s stderr=%s", handled, code, out, errOut)
+		}
+	})
+}
+
+func TestRemotePatchRejectsAmbiguousOrMalformedOperationsBeforeSending(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("invalid operation reached %s", r.URL.Path)
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+	dir := t.TempDir()
+	writeOps := func(name, contents string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	valid := writeOps("valid", `[{"op":"upload_pacing_set","upload_pacing":{"lend_unused_capacity":false}}]`)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"missing revision", []string{"--ops", valid}},
+		{"missing operations", []string{"--base-version", "base"}},
+		{"missing file", []string{"--base-version", "base", "--ops", filepath.Join(dir, "absent")}},
+		{"empty batch", []string{"--base-version", "base", "--ops", writeOps("empty", `[]`)}},
+		{"not an operation", []string{"--base-version", "base", "--ops", writeOps("scalar", `[true]`)}},
+		{"too large", []string{"--base-version", "base", "--ops", writeOps("large", strings.Repeat(" ", 65537))}},
+		{"preview mutation options", []string{"--base-version", "base", "--ops", valid, "--idempotency-key", "test"}},
+		{"unknown apply mode", []string{"--base-version", "base", "--ops", valid, "--apply", "--mode", "bad"}},
+		{"invalid idempotency key", []string{"--base-version", "base", "--ops", valid, "--apply", "--idempotency-key", "not a key"}},
+		{"unbounded poll", []string{"--base-version", "base", "--ops", valid, "--poll-timeout", "0s"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"--json", "--endpoint", ts.URL}, tc.args...)
+			withRemoteOutput(t, func(out, errOut *bytes.Buffer) {
+				if code := cmdRemotePatch(args); code == 0 || !json.Valid(out.Bytes()) {
+					t.Fatalf("invalid operation: code=%d output=%s stderr=%s", code, out, errOut)
+				}
+			})
+		})
+	}
+}
+
 func TestCommandUsageBranches(t *testing.T) {
 	endpoint := "http://127.0.0.1:1"
 	cases := []func() int{

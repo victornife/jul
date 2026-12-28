@@ -497,8 +497,11 @@ func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 			for _, q := range []struct {
 				question string
 				allowed  bool
-			}{{"route", tc.routeHandoff}, {"cache", tc.cacheHandoff}} {
+			}{{"route", tc.routeHandoff}, {"cache", tc.cacheHandoff}, {"traffic", tc.routeHandoff}} {
 				body := `{"host":"127.0.0.1:18081","path":"/api/","question":"` + q.question + `"}`
+				if q.question == "traffic" {
+					body = trafficRef
+				}
 				got := request(http.MethodPost, "/api/v1/diagnose", body)
 				want := ""
 				if q.allowed {
@@ -508,7 +511,7 @@ func TestDiagnosePermissionsThroughRoutes(t *testing.T) {
 					t.Errorf("%s diagnosis attestation = %q, want %q", q.question, permission, want)
 				}
 			}
-			for _, body := range []string{`{"question":"upstream","pool":"api"}`, trafficRef, wafRef} {
+			for _, body := range []string{`{"question":"upstream","pool":"api"}`, wafRef} {
 				native := request(http.MethodPost, "/api/v1/diagnose", body)
 				if native.Header().Get(adminapi.DiagnosisAskJulHandoffHeader) != "" {
 					t.Fatalf("native diagnosis must not attest to Ask Jul handoff: %s", body)
@@ -999,6 +1002,111 @@ func TestDiagnoseHeaderAndQueryPredicatesAreIndeterminate(t *testing.T) {
 	s := newTestServer(t, config.AdminConfig{}, f.deps())
 	if _, d, _ := diagnoseRequest(t, s, s1Body, context.Background()); d.Code == adminapi.DiagnosisRouteIndeterminate || d.Evidence[0].Selected.Match != "/api/" || d.Evidence[0].Selected.MatchType != "prefix" {
 		t.Fatalf("method predicate: %+v", d)
+	}
+}
+
+func TestRouteTestAndDiagnoseExplainNamedDownloadHEADRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		explicitHEAD   bool
+		requiredHeader bool
+		wantAction     string
+	}{
+		{name: "pacing policy only", wantAction: adminapi.DiagnosisActionPacingMethodRefusal},
+		{name: "normal HEAD wins", explicitHEAD: true, wantAction: "proxy"},
+		{name: "POST lookup depends on a header", requiredHeader: true, wantAction: adminapi.DiagnosisActionPacingMethodRefusal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDiagnoseFixture()
+			f.cfg.DownloadPacing = &config.DownloadPacingConfig{
+				Enabled: true, RateBytesPerSecond: 1000, BurstBytes: 65536,
+				Subpools: map[string]config.PacingSubpoolConfig{"media": {RateBytesPerSecond: 500, BurstBytes: 65536}},
+			}
+			match := config.MatchConfig{Type: "exact", Path: "/submit", Methods: []string{http.MethodPost, http.MethodOptions}}
+			if tc.requiredHeader {
+				match.Headers = []config.HeaderMatch{{Name: "X-Tenant", Op: "present"}}
+			}
+			f.cfg.Servers[0].Locations = []config.LocationConfig{
+				{Match: match, ProxyPass: diagAPI, DownloadPacingSubpool: "media", DownloadPacingPost: true},
+			}
+			if tc.explicitHEAD {
+				f.cfg.Servers[0].Locations = append(f.cfg.Servers[0].Locations, config.LocationConfig{
+					Match: config.MatchConfig{Type: "exact", Path: "/submit", Methods: []string{http.MethodHead}}, ProxyPass: diagPortal,
+				})
+			}
+			deps := f.deps()
+			deps.LoadConfig = func() (*config.Config, error) { return f.cfg, nil }
+			s := newTestServer(t, config.AdminConfig{}, deps)
+			out := postRouteTest(t, s, `{"method":"HEAD","path":"/submit","host":"127.0.0.1","headers":{"X-Tenant":"sample"}}`)
+			if !out.Matched || out.Action != tc.wantAction {
+				t.Fatalf("unexpected Route Test resolution: %+v", out)
+			}
+			if !tc.explicitHEAD && (out.Target != "" || out.Upstream != "" || !strings.Contains(out.Explanation, "405 with Allow: POST")) {
+				t.Fatalf("Route Test portrayed refusal as application dispatch: %+v", out)
+			}
+			status, d, body := diagnoseRequest(t, s, `{"method":"HEAD","path":"/submit","host":"127.0.0.1"}`, t.Context())
+			if status != http.StatusOK || len(d.Evidence) == 0 {
+				t.Fatalf("Diagnose status %d: %s", status, body)
+			}
+			selected := d.Evidence[0].Selected
+			if tc.requiredHeader {
+				if d.Code != adminapi.DiagnosisRouteIndeterminate || selected != nil || !strings.Contains(d.Summary, "match.headers") {
+					t.Fatalf("Diagnose ignored fallback predicate: %s", body)
+				}
+				return
+			}
+			if selected == nil || selected.Action != tc.wantAction {
+				t.Fatalf("Diagnose lost policy-only route or HEAD precedence: %s", body)
+			}
+			if tc.explicitHEAD {
+				if selected.LocationIndex != 1 || selected.Target != diagPortal {
+					t.Fatalf("Diagnose did not select the explicit HEAD proxy: %s", body)
+				}
+			} else if selected.Target != "" || selected.Upstream != "" ||
+				!strings.Contains(d.Summary, "405 with Allow: POST") || d.Freshness.State == "current" {
+				t.Fatalf("Diagnose portrayed simulated refusal as dispatch or observation: %s", body)
+			}
+		})
+	}
+}
+
+func TestRouteTestAndDiagnoseExplainNamedUploadMethodRefusal(t *testing.T) {
+	f := newDiagnoseFixture()
+	f.cfg.UploadPacing = &config.UploadPacingConfig{
+		Enabled: true, RateBytesPerSecond: 1000, BurstBytes: 65536,
+		Subpools: map[string]config.PacingSubpoolConfig{"media": {RateBytesPerSecond: 500, BurstBytes: 65536}},
+	}
+	f.cfg.Servers[0].Locations = []config.LocationConfig{{
+		Match: config.MatchConfig{Type: "exact", Path: "/upload"}, ProxyPass: diagAPI,
+		UploadPacingSubpool: "media", UploadPacingMethods: []string{http.MethodPut},
+		CORS: &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"*"}, AllowedMethods: []string{http.MethodPut}},
+	}}
+	deps := f.deps()
+	deps.LoadConfig = func() (*config.Config, error) { return f.cfg, nil }
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	const get = `{"method":"GET","path":"/upload","host":"127.0.0.1"}`
+	out := postRouteTest(t, s, get)
+	if !out.Matched || out.Action != adminapi.DiagnosisActionPacingMethodRefusal || out.Target != "" ||
+		!strings.Contains(out.Explanation, "GET receives 405 with Allow: PUT") {
+		t.Fatalf("Route Test portrayed named upload refusal as proxy dispatch: %+v", out)
+	}
+	if out := postRouteTest(t, s, `{"method":"PUT","path":"/upload","host":"127.0.0.1"}`); out.Action != "proxy" {
+		t.Fatalf("the allowed method lost its proxy action: %+v", out)
+	}
+	status, d, body := diagnoseRequest(t, s, get, t.Context())
+	if status != http.StatusOK || len(d.Evidence) == 0 || d.Evidence[0].Selected == nil ||
+		d.Evidence[0].Selected.Action != adminapi.DiagnosisActionPacingMethodRefusal ||
+		!strings.Contains(d.Summary, "GET receives 405 with Allow: PUT") {
+		t.Fatalf("Diagnose lost the named upload refusal: %d %s", status, body)
+	}
+	out = postRouteTest(t, s, `{"method":"OPTIONS","path":"/upload","host":"127.0.0.1","headers":{"Origin":"https://example.test","Access-Control-Request-Method":"PUT"}}`)
+	if out.Target != "" || !strings.Contains(out.Explanation, "Approved, bodyless CORS preflight") {
+		t.Fatalf("Route Test hid the preflight exception: %+v", out)
+	}
+	status, d, body = diagnoseRequest(t, s, `{"method":"OPTIONS","path":"/upload","host":"127.0.0.1"}`, t.Context())
+	if status != http.StatusOK || d.Code != adminapi.DiagnosisRouteIndeterminate ||
+		!strings.Contains(d.Summary, "CORS preflight") {
+		t.Fatalf("Diagnose assumed an outcome without preflight headers: %d %s", status, body)
 	}
 }
 

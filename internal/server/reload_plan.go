@@ -84,14 +84,15 @@ type ReloadPlan struct {
 	// inspectionLimitsOnly is true when the candidate changes only a reviewed
 	// set of process-wide inspection limits and can publish without rebuilding
 	// generation-owned resources.
-	inspectionLimitsOnly    bool
-	inspectionLimitsVersion uint64
-	inspectionGeneration    uint64
-	inspectionLimits        *inspectionLimitsComponent
-	pacingPublications      []*downloadbudget.Publication
-	pacingPrepared          bool
-	pacingTuningOnly        bool
-	pacingBorrowed          bool
+	inspectionLimitsOnly      bool
+	inspectionLimitsVersion   uint64
+	inspectionGeneration      uint64
+	inspectionLimits          *inspectionLimitsComponent
+	pacingPublications        []*downloadbudget.Publication
+	pacingSubpoolPublications []*downloadbudget.SubpoolConfiguration
+	pacingPrepared            bool
+	pacingTuningOnly          bool
+	pacingBorrowed            bool
 
 	// Handlers is the per-listen-address handler tree built by the factory.
 	Handlers map[string]http.Handler
@@ -412,36 +413,50 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 		return nil
 	}
 	type change struct {
-		dir        pacingDirection
-		before     *downloadbudget.Policy
-		after      *downloadbudget.Policy
-		samePolicy bool
+		dir         pacingDirection
+		before      *downloadbudget.Policy
+		after       *downloadbudget.Policy
+		samePolicy  bool
+		poolChange  bool
+		scopeChange bool
 	}
 	var changes []change
 	// Leaving a direction unfenced needs the config proof and proven-unchanged
 	// loaded inputs: a changed WAF ruleset, certificate or module changes
 	// handlers under an otherwise identical configuration.
 	uploadOnly := UploadOnlyChange(p.s.cfg, p.Candidate.Effective)
+	downloadPoolOnly := DownloadPoolOnlyChange(p.s.cfg, p.Candidate.Effective)
 	overridesOnly := uploadOnly && UploadOverrideOnlyChange(p.s.cfg, p.Candidate.Effective)
-	if uploadOnly && !p.pacingInputsUnchanged() {
-		uploadOnly, overridesOnly = false, false
+	if (uploadOnly || downloadPoolOnly) && !p.pacingInputsUnchanged() {
+		uploadOnly, overridesOnly, downloadPoolOnly = false, false, false
 	}
 	for _, dir := range p.s.pacingDirections() {
 		before, after := dir.policy(p.s.cfg), dir.policy(p.Candidate.Effective)
-		if before == nil && after == nil {
+		policyChange, routeChange := dir.selectionInputsChanged(p.s.cfg, p.Candidate.Effective)
+		same := !policyChange
+		poolChange := dir.pools != nil && (!poolConfigsEqual(dir, p.s.cfg, p.Candidate.Effective) ||
+			((before == nil) != (after == nil)))
+		scopeChange := dir.pools != nil && routeChange
+		if dir.pools == nil && before == nil && after == nil {
 			continue
 		}
-		same := sameDownloadPolicy(before, after)
+		if before == nil && after == nil && !poolChange {
+			continue
+		}
 		// An upload-only edit leaves download admission open: its budget,
 		// policy and eligibility are unchanged across the generation swap.
 		// Route timer overrides apply to new uploads and fence neither direction.
-		if same && (p.ServingChange.NoChange || (uploadOnly && !dir.scoped) || overridesOnly) {
+		if same && !poolChange && !scopeChange &&
+			(p.ServingChange.NoChange || (uploadOnly && !dir.scoped) || (downloadPoolOnly && dir.scoped) || overridesOnly) {
 			continue
 		}
-		if dir.manager == nil {
+		if dir.manager == nil && !poolChange {
 			return fmt.Errorf("%s pacing: manager unavailable", dir.name)
 		}
-		changes = append(changes, change{dir: dir, before: before, after: after, samePolicy: same})
+		changes = append(changes, change{
+			dir: dir, before: before, after: after, samePolicy: same,
+			poolChange: poolChange, scopeChange: scopeChange,
+		})
 	}
 	if len(changes) == 0 {
 		p.pacingPrepared = true
@@ -501,7 +516,47 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 	}
 	defer cancel()
 	publications := make([]*downloadbudget.Publication, 0, len(changes))
+	subpoolPublications := make([]*downloadbudget.SubpoolConfiguration, 0, len(changes))
 	for _, c := range changes {
+		if c.dir.pools != nil {
+			if c.dir.manager != nil && !p.pacingTuningOnly && (c.before != nil || c.after != nil) {
+				var publication *downloadbudget.Publication
+				var err error
+				_, beforePools, _ := c.dir.poolConfig(p.s.cfg)
+				_, afterPools, _ := c.dir.poolConfig(p.Candidate.Effective)
+				flat := len(beforePools) == 0 && len(afterPools) == 0
+				if flat && !c.dir.scoped && !uploadOnly {
+					publication, err = p.prepareFlatDownloadPacing(ctx, c.dir)
+				} else if !c.samePolicy || c.scopeChange || (c.dir.scoped && uploadGlobalTimersChanged(p.s.cfg, p.Candidate.Effective)) {
+					publication, err = p.prepareScopedSubpoolPacing(ctx, c.dir)
+				} else if flat && c.after != nil {
+					publication, err = p.prepareScopedPacing(ctx, c.dir, nil, false)
+				}
+				if err != nil {
+					releasePacingPublications(publications)
+					releaseSubpoolConfigurations(subpoolPublications)
+					return fmt.Errorf("prepare %s pacing publication: %w", c.dir.name, err)
+				}
+				if publication != nil {
+					publications = append(publications, publication)
+				}
+			}
+			if c.poolChange {
+				parent, children, lending := c.dir.resolvedPoolConfig(p.Candidate.Effective)
+				configuration, err := c.dir.pools.PrepareConfigurationWithLending(parent, children, lending)
+				if err != nil {
+					releasePacingPublications(publications)
+					releaseSubpoolConfigurations(subpoolPublications)
+					return fmt.Errorf("prepare %s subpool publication: %w", c.dir.name, err)
+				}
+				configuration.SetEnabled(c.after != nil)
+				if p.pacingTuningOnly && !c.samePolicy {
+					configuration.KeepAdmissionOpen()
+				}
+				subpoolPublications = append(subpoolPublications, configuration)
+			}
+			continue
+		}
 		var publication *downloadbudget.Publication
 		var err error
 		switch {
@@ -510,27 +565,46 @@ func (p *ReloadPlan) PreparePacingPublication() error {
 		case p.pacingTuningOnly:
 			publication, err = c.dir.manager.PrepareTuning(ctx, *c.after)
 		case c.dir.scoped:
-			publication, err = p.prepareScopedPacing(ctx, c.dir, c.after)
-		case c.samePolicy && c.after != nil && c.dir.scopeEqual(p.s.cfg, p.Candidate.Effective):
+			publication, err = p.prepareScopedPacing(ctx, c.dir, c.after, true)
+		case c.samePolicy && c.after != nil && compareDownloadPacingScope(p.s.cfg, p.Candidate.Effective, true):
 			publication, err = c.dir.manager.PrepareUnchangedScopePublication(ctx, *c.after)
 		default:
 			publication, err = c.dir.manager.PreparePublication(ctx, c.after)
 		}
 		if err != nil {
 			releasePacingPublications(publications)
+			releaseSubpoolConfigurations(subpoolPublications)
 			return fmt.Errorf("prepare %s pacing publication: %w", c.dir.name, err)
 		}
 		publications = append(publications, publication)
 	}
 	p.pacingPublications = publications
+	p.pacingSubpoolPublications = subpoolPublications
 	p.pacingPrepared = true
 	return nil
+}
+
+func (p *ReloadPlan) prepareFlatDownloadPacing(ctx context.Context, dir pacingDirection) (*downloadbudget.Publication, error) {
+	if !FlatDownloadPacingDrains(p.s.cfg, p.Candidate.Effective) {
+		return dir.manager.PrepareFlatFence(ctx, false)
+	}
+	if dir.policy(p.s.cfg) == nil {
+		return dir.manager.PrepareFlatFence(ctx, true)
+	}
+	predicates, err := dir.scopePredicates(p.s.cfg, p.Candidate.Effective)
+	if err != nil {
+		return nil, err
+	}
+	return dir.manager.PrepareFlatScopedFence(ctx, func(scope any) bool {
+		_, drain := predicates(scope)
+		return drain
+	})
 }
 
 // prepareScopedPacing fences new uploads whose eligibility could change and
 // drains in-flight unpaced uploads the candidate's route selection makes
 // eligible. Uploads not yet reading their body are refused instead.
-func (p *ReloadPlan) prepareScopedPacing(ctx context.Context, dir pacingDirection, after *downloadbudget.Policy) (*downloadbudget.Publication, error) {
+func (p *ReloadPlan) prepareScopedPacing(ctx context.Context, dir pacingDirection, after *downloadbudget.Policy, drain bool) (*downloadbudget.Publication, error) {
 	current, err := uploadEligibility(p.s.cfg)
 	if err != nil {
 		return nil, err
@@ -540,7 +614,30 @@ func (p *ReloadPlan) prepareScopedPacing(ctx context.Context, dir pacingDirectio
 		return nil, err
 	}
 	fence := func(scope any) bool { return current(scope) || candidate(scope) }
-	return dir.manager.PrepareScopedPublication(ctx, after, fence, candidate)
+	return dir.manager.PrepareScopedPublication(ctx, after, fence, func(scope any) bool { return drain && candidate(scope) })
+}
+
+func (p *ReloadPlan) prepareScopedSubpoolPacing(ctx context.Context, dir pacingDirection) (*downloadbudget.Publication, error) {
+	predicates, err := dir.scopePredicates(p.s.cfg, p.Candidate.Effective)
+	if err != nil {
+		return nil, err
+	}
+	fence := func(scope any) bool {
+		affected, _ := predicates(scope)
+		return affected
+	}
+	if dir.scoped && dir.policy(p.Candidate.Effective) == nil {
+		return dir.manager.PrepareUploadDisable(ctx, fence)
+	}
+	drain := func(scope any) bool {
+		_, candidateEligible := predicates(scope)
+		return candidateEligible
+	}
+	_, afterPools, _ := dir.poolConfig(p.Candidate.Effective)
+	if dir.scoped && len(afterPools) == 0 {
+		return dir.manager.PrepareFlatUploadPublication(ctx, fence, drain)
+	}
+	return dir.manager.PrepareScopedPublication(ctx, nil, fence, drain)
 }
 
 func (p *ReloadPlan) pacingInputsUnchanged() bool {
@@ -610,8 +707,10 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 		return nil, err
 	}
 	pacingPublications := p.pacingPublications
+	subpoolPublications := p.pacingSubpoolPublications
 	defer releasePacingPublications(pacingPublications)
-	pacingPublished := len(pacingPublications) > 0
+	defer releaseSubpoolConfigurations(subpoolPublications)
+	pacingPublished := len(pacingPublications) > 0 || len(subpoolPublications) > 0
 	start := time.Now()
 	defer func() {
 		p.phaseDurations["publish"] = time.Since(start)
@@ -636,7 +735,9 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 		p.s.rawCfg = p.Candidate.Raw
 		state := p.runtimeState(current.genID)
 		commitPacingPublications(pacingPublications, func() {
-			p.s.storeRuntimeState(state)
+			commitSubpoolConfigurations(subpoolPublications, func() {
+				p.s.storeRuntimeState(state)
+			})
 		})
 		return nil, nil
 	}
@@ -745,8 +846,10 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 		p.adoptPublishedConfig()
 		state := p.runtimeState(p.GenID)
 		commitPacingPublications(pacingPublications, func() {
-			p.s.publishHandlerGeneration(newGen)
-			p.s.storeRuntimeState(state)
+			commitSubpoolConfigurations(subpoolPublications, func() {
+				p.s.publishHandlerGeneration(newGen)
+				p.s.storeRuntimeState(state)
+			})
 		})
 	} else {
 		p.s.publishHandlerGeneration(newGen)
@@ -754,6 +857,7 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 	releaseGuard()
 	guardReleased = true
 	releasePacingPublications(pacingPublications)
+	releaseSubpoolConfigurations(subpoolPublications)
 	p.waitEntryRetirements = p.s.exchanges.PublishGeneration(prevGenID, p.GenID, transitions)
 	if !pacingPublished {
 		p.adoptPublishedConfig()
@@ -924,6 +1028,8 @@ func (p *ReloadPlan) Abort() {
 	}
 	releasePacingPublications(p.pacingPublications)
 	p.pacingPublications = nil
+	releaseSubpoolConfigurations(p.pacingSubpoolPublications)
+	p.pacingSubpoolPublications = nil
 	if p.handlerAbort != nil {
 		p.handlerAbort()
 	}

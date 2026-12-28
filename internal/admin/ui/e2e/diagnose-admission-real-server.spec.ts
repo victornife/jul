@@ -7,7 +7,8 @@ import { selectDiagnostic } from "./diagnostic-picker";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer as createOrigin } from "node:http";
 import { connect as connectH2, type ClientHttp2Session } from "node:http2";
 import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -22,6 +23,7 @@ function stable(d: Diagnosis) {
     ...d,
     freshness: { ...d.freshness, observed_at: "" },
     provenance: { ...d.provenance, duration_ms: 0 },
+    evidence: d.evidence.filter((ev) => ev.source !== "pacing.runtime" || ev.fact !== "pool_sample"),
     admission: d.admission && {
       ...d.admission,
       transports: d.admission.transports.map((g) => ({
@@ -75,6 +77,205 @@ function connectH3(binary: string, listen: string, cert: string, env: NodeJS.Pro
 
 const cases = (["file_owned", "managed"] as const).flatMap((authority) =>
   (["tcp", "quic"] as const).map((transport) => ({ authority, transport })));
+
+test("Upload admission identifies child and parent refusals from completed request evidence", async ({ page }) => {
+  test.setTimeout(90_000);
+  const root = resolve(import.meta.dirname, "../../../..");
+  const dir = await mkdtemp(resolve(await realpath(tmpdir()), "jul-pacing-diagnose-"));
+  const jul = resolve(process.env.JUL_S1_CONSOLE_BIN ?? resolve(dir, "jul"));
+  const config = resolve(dir, "jul.toml"), log = resolve(dir, "access.jsonl");
+  const token = randomUUID();
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) =>
+      !k.startsWith("JUL_") && !/^(https?|all|no)_proxy$/i.test(k))),
+    JUL_EFFECTIVE_VERSION_KEY_FILE: resolve(dir, "version.key"),
+  };
+  const received: number[] = [];
+  let originRequests = 0;
+  const origin = createOrigin((req, res) => {
+    originRequests++;
+    let bytes = 0;
+    req.on("data", (chunk: Buffer) => { bytes += chunk.length; });
+    req.on("end", () => {
+      received.push(bytes);
+      res.writeHead(204).end();
+    });
+  });
+  const ports = [createServer(), createServer(), origin];
+  let api: Awaited<ReturnType<typeof request.newContext>> | undefined;
+  let child: ReturnType<typeof spawn> | undefined;
+  let output = "";
+  try {
+    const [admin, listen, upstream] = await Promise.all(ports.map(async (port) => {
+      port.listen(0, "127.0.0.1");
+      await once(port, "listening");
+      const address = port.address();
+      if (!address || typeof address === "string") throw new Error("expected loopback test listener");
+      return `127.0.0.1:${String(address.port)}`;
+    }));
+    if (!admin || !listen || !upstream) throw new Error("missing fixture listener");
+    const url = `http://${admin}`;
+    if (!process.env.JUL_S1_CONSOLE_BIN) {
+      execFileSync("go", ["build", "-tags", "console", "-o", jul, "./cmd/jul"], { cwd: root, env, timeout: 60_000 });
+    }
+    execFileSync(jul, ["version-key", "init"], { cwd: root, env, timeout: 10_000 });
+    const fixture = `
+[global]
+config_authority = "file_owned"
+[admin]
+enabled = true
+listen = "${admin}"
+token = "${token}"
+console = true
+history_dir = ${JSON.stringify(resolve(dir, "history"))}
+[observability.access_log]
+sinks = ["file"]
+file = ${JSON.stringify(log)}
+format = "json"
+[upload_pacing]
+enabled = true
+rate_bytes_per_second = 1000000
+burst_bytes = 65536
+admission_timeout = "20ms"
+[upload_pacing.subpools.media]
+rate_bytes_per_second = 1000000
+burst_bytes = 65536
+[upload_pacing.subpools.exports]
+rate_bytes_per_second = 1000000
+burst_bytes = 65536
+[[upstreams]]
+name = "origin"
+servers = ["${upstream}"]
+[[servers]]
+listen = "${listen}"
+${["media", "exports"].map((pool) => `
+[[servers.locations]]
+match = { type = "exact", path = "/${pool}" }
+proxy_pass = "http://origin"
+upload_pacing_methods = ["PUT"]
+upload_pacing_subpool = "${pool}"`).join("\n")}
+`;
+    await writeFile(config, fixture, { mode: 0o600 });
+    await Promise.all(ports.slice(0, 2).map((port) =>
+      new Promise<void>((ok, fail) => port.close((err) => err ? fail(err) : ok()))));
+    child = spawn(jul, ["serve", "-config", config], { cwd: dir, env });
+    const record = (chunk: Buffer) => { output = (output + chunk.toString()).slice(-32_768); };
+    child.stdout?.on("data", record);
+    child.stderr?.on("data", record);
+    api = await request.newContext();
+    const client = api;
+    await expect.poll(async () => {
+      if (child?.exitCode !== null || child.signalCode !== null) throw new Error(`jul exited: ${output}`);
+      try {
+        return (await client.get(`${url}/healthz`, { timeout: 500 })).status();
+      } catch {
+        return 0;
+      }
+    }, { timeout: 20_000 }).toBe(200);
+    const servingVersion = async () => {
+      const status = await client.get(`${url}/api/v1/status`, { headers: { Authorization: `Bearer ${token}` } });
+      expect(status.status()).toBe(200);
+      return ((await status.json()) as { serving_version: string }).serving_version;
+    };
+    const warmVersion = await servingVersion();
+    // New children start empty. Warm them before tuning to a rate that cannot refill during admission.
+    await new Promise<void>((ok) => setTimeout(ok, 100));
+    await writeFile(config, fixture.replaceAll("rate_bytes_per_second = 1000000", "rate_bytes_per_second = 1"));
+    expect(child.kill("SIGHUP")).toBe(true);
+    await expect.poll(servingVersion).not.toBe(warmVersion);
+    const put = async (pool: string, id: string) =>
+      (await client.put(`http://${listen}/${pool}`, {
+        data: Buffer.alloc(65536, 0x61), headers: { "X-Request-ID": id }, timeout: 3000,
+      })).status();
+    // One burst exhausts Media and the parent, but leaves Exports' child credit untouched.
+    expect(await put("media", "drain")).toBe(204);
+    expect(await Promise.all([put("media", "refused-child"), put("exports", "refused-parent")])).toEqual([429, 429]);
+    expect(originRequests).toBe(1);
+    expect(received).toEqual([65536]);
+
+    await page.goto(`${url}/operations/diagnose`);
+    await page.evaluate((value) => sessionStorage.setItem("jul_admin_token", value), token);
+    await page.goto(`${url}/operations/diagnose`);
+    await selectDiagnostic(page, "traffic");
+    await page.getByLabel("Host (with port when not 80/443)").fill(listen);
+    await page.getByLabel("Method", { exact: true }).fill("PUT");
+    for (const { tier, pool, id } of [
+      { tier: "child", pool: "media", id: "refused-child" },
+      { tier: "parent", pool: "exports", id: "refused-parent" },
+      { tier: "", pool: "exports", id: "not-observed" },
+    ]) {
+      const path = `/${pool}`, endpoint = `${url}/api/v1/diagnose`;
+      const data = { question: "traffic", method: "PUT", host: listen, path, request_id: id };
+      const response = await client.post(endpoint, { data, headers: { Authorization: `Bearer ${token}` } });
+      expect(response.status()).toBe(200);
+      const native = DiagnosisSchema.parse(await response.json());
+      if (tier) {
+        const entries = (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as unknown);
+        expect(entries).toContainEqual(expect.objectContaining({
+          request_id: id, status: 429, pacing_reason: "upload_admission_timeout",
+          pacing_direction: "upload", pacing_tier: tier, pacing_pool: pool,
+        }));
+        expect(native.code).toBe("traffic.decision_observed");
+        expect(native.evidence).toEqual(expect.arrayContaining([
+          expect.objectContaining({ status: 429, traffic_decision: expect.objectContaining({ control: "upload_pacing", tier, pool }) }),
+          expect.objectContaining({
+            source: "pacing.runtime", fact: "pool_sample", time: expect.any(String),
+            pacing_pool: expect.objectContaining({ direction: "upload", pool, lend_unused_capacity: false }),
+          }),
+        ]));
+      } else {
+        expect(native.code).toBe("traffic.no_decision_evidence");
+        expect(native.evidence.some((ev) => ev.traffic_decision !== undefined)).toBe(false);
+      }
+      const rendered = execFileSync(jul, ["diagnose", "--question", "traffic", "--method", "PUT", "--host", listen,
+        "--path", path, "--request-id", id, "--endpoint", url], {
+        cwd: dir, env: { ...env, JUL_TOKEN: token }, timeout: 10_000, encoding: "utf8",
+      });
+      await page.getByLabel("Path (no query)").fill(path);
+      await page.getByLabel("Request ID (X-Request-ID)").fill(id);
+      const [browser] = await Promise.all([
+        page.waitForResponse((res) => res.url() === endpoint && res.request().method() === "POST"),
+        page.getByRole("button", { name: "Diagnose", exact: true }).press("Enter"),
+      ]);
+      expect(stable(DiagnosisSchema.parse(await browser.json()))).toEqual(stable(native));
+      const finding = page.getByRole("article", { name: "Diagnosis finding" });
+      await expect(finding).toContainText(native.code);
+      if (tier) {
+        expect(rendered).toContain(`Budget tier: ${tier}`);
+        expect(rendered).toContain(`Pacing pool: ${pool}`);
+        await expect(finding.getByLabel("Traffic-control evidence")).toContainText(`budget tier ${tier}; pacing pool ${pool}`);
+      } else {
+        expect(rendered).not.toContain("Budget tier:");
+        await expect(finding.getByLabel("Traffic-control evidence")).not.toContainText("budget tier");
+      }
+    }
+    await page.goto(`${url}/routes`);
+    await page.getByRole("row").filter({ hasText: "/media" }).click();
+    const route = page.getByRole("dialog", { name: "exact /media" });
+    await expect(route.getByText('upload_pacing_subpool = "media"', { exact: false })).toBeVisible();
+    await route.getByRole("link", { name: "Open pacing pools in Traffic Controls" }).press("Enter");
+    const pools = page.getByRole("heading", { name: "Hard-capped pacing subpools" });
+    await expect(pools).toBeFocused();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("button", { name: "Upload pools", exact: true }).press("Enter");
+    await expect(page.getByText("Saved lending policy: off")).toBeVisible();
+    await expect(page.getByText("media: maximum 1 bytes/s", { exact: false })).toBeVisible();
+    await expect(page.getByText("File-owned configuration: set", { exact: false })).toContainText("upload_pacing_subpool");
+    await expect(page.getByRole("button", { name: "Save pool", exact: true })).toHaveCount(0);
+    const uploadCard = page.getByText("Upload pacing", { exact: true }).first().locator("..");
+    await expect(uploadCard.getByRole("button", { name: "Edit", exact: true })).toBeDisabled();
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill("SIGTERM");
+      await exited;
+    }
+    await api?.dispose();
+    await Promise.all(ports.filter((port) => port.listening).map((port) =>
+      new Promise<void>((ok, fail) => port.close((err) => err ? fail(err) : ok()))));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 for (const { authority, transport } of cases) {
   const h3 = transport === "quic";

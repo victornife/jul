@@ -42,6 +42,7 @@ type UpstreamAttempts struct {
 	Total          int
 	Responder      string
 	RouteID        string
+	Route          ServingRouteCoordinates
 	NotAttempted   string
 	GRPC           GRPCRequestOutcome
 	Plugin         PluginInvocationOutcome
@@ -251,11 +252,18 @@ func ClearUpstreamResponder(ctx context.Context) {
 	scope.attempts.mu.Unlock()
 }
 
-// RecordServingRoute retains the router's selected stable ID for the log tail.
-func RecordServingRoute(ctx context.Context, id string) {
+// ServingRouteCoordinates identify a route within its recorded serving generation.
+type ServingRouteCoordinates struct {
+	ServerIndex, LocationIndex int
+	Recorded                   bool
+}
+
+// RecordServingRoute retains the router's selected route for the log tail.
+func RecordServingRoute(ctx context.Context, id string, serverIndex, locationIndex int) {
 	if scope := requestScopeFrom(ctx); scope != nil && scope.attempts != nil {
 		scope.attempts.mu.Lock()
 		scope.attempts.v.RouteID = id
+		scope.attempts.v.Route = ServingRouteCoordinates{ServerIndex: serverIndex, LocationIndex: locationIndex, Recorded: true}
 		scope.attempts.mu.Unlock()
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -23,6 +24,29 @@ import (
 	"jul/internal/respwriter"
 	"jul/internal/websocketx"
 )
+
+// RefuseNamedPacingRequest writes a bodyless named-policy refusal without
+// dispatching the action or triggering a read of the request body.
+func RefuseNamedPacingRequest(w http.ResponseWriter, r *http.Request, log *slog.Logger, status int, direction, pool, allow string, observe func(string)) {
+	reason := "unsupported_request"
+	if status == http.StatusMethodNotAllowed {
+		w.Header().Set("Allow", allow)
+		reason = "unsupported_method"
+	}
+	SetPacingReason(r.Context(), direction+"_"+reason)
+	SetPacingRouteBinding(r.Context(), direction, pool)
+	if err := BoundPacingRefusalCleanup(w, r); err != nil {
+		if log != nil {
+			log.Error("named pacing could not bound request cleanup", "error", err)
+		}
+		panic(http.ErrAbortHandler)
+	}
+	if observe != nil {
+		observe(reason)
+	}
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(status)
+}
 
 // DownloadPacingOptions describes ownership of the response write deadline.
 // WriteTimeout and WaitTimeout must be positive. WaitTimeout bounds each
@@ -41,7 +65,17 @@ type DownloadPacingOptions struct {
 	AbsoluteDeadline time.Time
 	// PostAdmissionTimeout bounds the pre-dispatch credit probe for opted-in
 	// POST proxies. Zero leaves admission to the caller.
-	PostAdmissionTimeout   time.Duration
+	PostAdmissionTimeout time.Duration
+	// RouteGETAdmission defers GET transfer admission to the matched action.
+	// The route chain must call AdmitDownloadGET after its security checks.
+	RouteGETAdmission bool
+	// A retained selection may be refused for lack of capacity. Defer this
+	// refusal to admission so route authentication and inspection still run.
+	SelectionAdmissionError error
+	ReleaseSelectedBudget   func()
+	// ConfiguredBurstFloor means every serving policy and reload validates
+	// both tiers against MaxChunk, so no per-request burst lease is needed.
+	ConfiguredBurstFloor   bool
 	OnPostAdmissionRefusal func(reason string)
 	OnFailure              func(reason, phase string)
 	OnRefusalError         func(error)
@@ -104,6 +138,8 @@ const (
 
 // ErrDownloadPacingWaitTimeout distinguishes grant exhaustion from I/O timeouts.
 var ErrDownloadPacingWaitTimeout = errors.New("download pacing: grant wait timed out")
+
+var errDownloadPolicyWait = errors.New("download pacing: local policy response grant wait timed out")
 
 // DownloadPacingSelection describes eligibility, not bytes actually written.
 type DownloadPacingSelection uint8
@@ -183,7 +219,7 @@ const (
 // temporary deadline, as Go's HTTP/1 server does. After takeover, a connection
 // is outside the budget. As with net/http writers, the wrapped writer must not
 // be used concurrently or after ServeHTTP returns.
-func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (Middleware, error) {
+func DownloadPacing(budget downloadbudget.PacingBudget, opts DownloadPacingOptions) (Middleware, error) {
 	if budget == nil || opts.WriteTimeout <= 0 || opts.WaitTimeout <= 0 || opts.OnSelection == nil {
 		return nil, downloadbudget.ErrInvalid
 	}
@@ -245,14 +281,48 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 				refuseDownloadPacingRequest(w, r, opts)
 				return
 			}
-			if selection == DownloadPacingSelected && (r.ProtoMajor == 2 || r.ProtoMajor == 3) {
+			var slot downloadbudget.PacingTransferSlot
+			defer func() {
+				if slot != nil {
+					slot.Release()
+				}
+			}()
+			trackedSelection, hasTrackedSelection := downloadbudget.SelectionFromContext(r.Context())
+			reserve := selection == DownloadPacingSelected && hasTrackedSelection && trackedSelection.Pacer != nil
+			if _, flat := budget.(*downloadbudget.Budget); flat {
+				reserve = false
+			}
+			deferGETAdmission := reserve && opts.RouteGETAdmission && r.Method == http.MethodGet
+			if reserve {
+				if trackedSelection.Lease != nil && !opts.RouteGETAdmission {
+					if err := trackedSelection.Lease.Begin(); err != nil {
+						opts.OnSelection(DownloadPacingRejectedUnavailableBudget)
+						refuseDownloadPacingRequest(w, r, opts)
+						return
+					}
+					defer trackedSelection.Lease.Done()
+				}
+				if !deferGETAdmission && (r.Method != http.MethodPost || opts.PostAdmissionTimeout <= 0) {
+					var err error
+					slot, err = budget.PacingReserveTransfer()
+					if err != nil {
+						opts.OnSelection(DownloadPacingRejectedUnavailableBudget)
+						writeDownloadAdmissionRefusal(w, r, budget, opts, err)
+						return
+					}
+					if trackedSelection.Lease != nil && !opts.RouteGETAdmission {
+						trackedSelection.Lease.Done()
+					}
+				}
+			}
+			if !opts.ConfiguredBurstFloor && selection == DownloadPacingSelected && (r.ProtoMajor == 2 || r.ProtoMajor == 3) {
 				minimum := downloadbudget.MaxChunk
 				if r.ProtoMajor == 3 {
 					minimum = pacingHTTP3BufferSize
 				}
 				// A closed budget cannot be reconfigured; let the writer
 				// preserve its existing pre/post-commit error semantics.
-				lease, err := budget.ProtectMinimumBurst(minimum)
+				lease, err := budget.PacingProtectMinimumBurst(minimum)
 				if err != nil && !errors.Is(err, downloadbudget.ErrClosed) {
 					opts.OnSelection(DownloadPacingRejectedUnavailableBudget)
 					refuseDownloadPacingRequest(w, r, opts)
@@ -269,10 +339,20 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 			}
 			serverHeaders := w.Header().Clone()
 			pw := &downloadPacingWriter{
-				ResponseWriter: w, ctx: r.Context(), budget: budget, opts: opts,
+				ResponseWriter: w, ctx: r.Context(), budget: budget, slot: slot, opts: opts,
+				reserveTransfer: reserve && !deferGETAdmission, beforeGETAdmission: deferGETAdmission,
+				beforePostProbe: reserve && r.Method == http.MethodPost && opts.PostAdmissionTimeout > 0,
+				releaseBudget:   opts.ReleaseSelectedBudget, unbudgetedRefusal: opts.SelectionAdmissionError != nil,
 				controller: http.NewResponseController(w), h3: r.ProtoMajor == 3,
 				h1: r.ProtoMajor == 1, h2: r.ProtoMajor == 2, h1Length: -1, h3Length: -1,
 			}
+			slot = nil
+			defer func() {
+				pw.releaseTransferSlot()
+				if pw.releaseBudget != nil {
+					pw.releaseBudget()
+				}
+			}()
 			if h1BodyOwner != nil {
 				pw.h1BodyStop = &pacingHTTP1BodyStop{owner: h1BodyOwner}
 				pw.opts.WriteTimeout = min(pw.opts.WriteTimeout, pacingHTTP1DuplexWriteTimeout)
@@ -307,6 +387,10 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 			if r.Method == http.MethodPost && (opts.PostAdmissionTimeout > 0 || h1BodyOwner != nil) {
 				r = r.WithContext(context.WithValue(r.Context(), pacingPostAdmissionKey{}, pw))
 			}
+			_, trackedGETStart := r.Context().Value(pacingGETStartKey{}).(pacingGETStart)
+			if deferGETAdmission || trackedGETStart {
+				r = r.WithContext(context.WithValue(r.Context(), pacingGETAdmissionKey{}, pw))
+			}
 			r = respwriter.WithSendTimeoutWait(r, func(timeout time.Duration, absolute time.Time) {
 				pw.deadlines.capAbsolute(absolute)
 				if pw.h1 {
@@ -322,6 +406,7 @@ func DownloadPacing(budget *downloadbudget.Budget, opts DownloadPacingOptions) (
 						return false
 					}
 					pw.tunnel = true
+					pw.releaseTransferSlot()
 					return true
 				})
 			}
@@ -359,8 +444,10 @@ func refuseDownloadPacingRequest(w http.ResponseWriter, r *http.Request, opts Do
 // BoundPacingRefusalCleanup stops HTTP/1 request-body cleanup from waiting for
 // a client that continues to send after a pacing refusal.
 func BoundPacingRefusalCleanup(w http.ResponseWriter, r *http.Request) error {
+	// Middleware can wrap http.NoBody. Use the HTTP/1 framing, not the
+	// reader's identity, to avoid interrupting a bodyless request.
 	if r.ProtoMajor != 1 ||
-		(r.ContentLength == 0 && len(r.TransferEncoding) == 0 && (r.Body == nil || r.Body == http.NoBody)) {
+		(r.ContentLength == 0 && len(r.TransferEncoding) == 0) {
 		return nil
 	}
 	w.Header().Set("Connection", "close")
@@ -372,7 +459,162 @@ func BoundPacingRefusalCleanup(w http.ResponseWriter, r *http.Request) error {
 	return owner.AbortForConnectionClose()
 }
 
+// NamedPacingModeUnsupported excludes tunnels and gRPC from named budgets.
+func NamedPacingModeUnsupported(r *http.Request) bool {
+	return !pacingKnownProtocol(r) || pacingUpgradeRequest(r) || unsupportedUpload(r)
+}
+
+// NamedDownloadFramingUnsupported identifies framing refusals that a named
+// route must send after its own header-phase policies.
+func NamedDownloadFramingUnsupported(r *http.Request) bool {
+	if r.Method == http.MethodHead {
+		if r.ContentLength > 0 || len(r.TransferEncoding) != 0 || (r.ProtoMajor == 2 && r.ContentLength < 0) {
+			return true
+		}
+		// HEAD bypasses response pacing, not the request-framing checks.
+		head := *r
+		head.Method = http.MethodGet
+		r = &head
+	}
+	allowPost := r.Method == http.MethodPost && pacingHTTP1PostBodySupported(r)
+	switch downloadPacingSelectionWithWebSocket(r, func(*http.Request) bool { return true }, false, false, allowPost) {
+	case DownloadPacingBypassedExpect, DownloadPacingBypassedRequestBody, DownloadPacingBypassedUnverifiedFraming:
+		return true
+	default:
+		return false
+	}
+}
+
+func pacingGRPCRequest(r *http.Request) bool {
+	for key, values := range r.Header {
+		if !strings.EqualFold(key, "Content-Type") {
+			continue
+		}
+		for _, value := range values {
+			for _, item := range strings.Split(value, ",") {
+				mediaType, _, _ := strings.Cut(item, ";")
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(mediaType)), "application/grpc") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 type pacingPostAdmissionKey struct{}
+type pacingGETAdmissionKey struct{}
+type pacingGETCaptureKey struct{}
+type pacingGETStartKey struct{}
+
+type pacingGETStart struct {
+	lease  *downloadbudget.UnpacedLease
+	refuse func(http.ResponseWriter, *http.Request, error)
+}
+
+type pacingGETCapture struct {
+	writer  http.ResponseWriter
+	request *http.Request
+	refused bool
+}
+
+func WithDownloadGETStart(ctx context.Context, lease *downloadbudget.UnpacedLease, refuse func(http.ResponseWriter, *http.Request, error)) context.Context {
+	return context.WithValue(ctx, pacingGETStartKey{}, pacingGETStart{lease: lease, refuse: refuse})
+}
+
+// BeginDownloadGET checks a scoped lease at the point a GET can do serving
+// work, not while it is queued, matching a route, or running header policies.
+func BeginDownloadGET(w http.ResponseWriter, r *http.Request) bool {
+	if start, ok := r.Context().Value(pacingGETStartKey{}).(pacingGETStart); ok {
+		if err := start.lease.Begin(); err != nil {
+			if pw, _ := r.Context().Value(pacingGETAdmissionKey{}).(*downloadPacingWriter); pw != nil {
+				pw.unbudgetedRefusal = true
+			}
+			w, r = downloadGETRefusalTarget(w, r)
+			start.refuse(w, r, err)
+			return false
+		}
+	}
+	return true
+}
+
+// BeginDownloadDeliveryGET records local delivery when a scoped lease refuses
+// the request before the router reaches transfer admission.
+func BeginDownloadDeliveryGET(w http.ResponseWriter, r *http.Request) bool {
+	if BeginDownloadGET(w, r) {
+		return true
+	}
+	markDownloadDeliveryRefusal(r)
+	return false
+}
+
+func downloadGETRefusalTarget(w http.ResponseWriter, r *http.Request) (http.ResponseWriter, *http.Request) {
+	if capture, _ := r.Context().Value(pacingGETCaptureKey{}).(*pacingGETCapture); capture != nil {
+		capture.refused = true
+		return capture.writer, capture.request
+	}
+	return w, r
+}
+
+// AdmitDownloadGET reserves the transfer before origin dispatch or cached response delivery.
+func AdmitDownloadGET(w http.ResponseWriter, r *http.Request) bool {
+	if !BeginDownloadGET(w, r) {
+		return false
+	}
+	pw, ok := r.Context().Value(pacingGETAdmissionKey{}).(*downloadPacingWriter)
+	if !ok || pw == nil || !pw.beforeGETAdmission {
+		return true
+	}
+	pw.reserveTransfer = true
+	if err := pw.ensureTransferSlot(); err != nil {
+		pw.reserveTransfer = false
+		pw.unbudgetedRefusal = true
+		w, r = downloadGETRefusalTarget(w, r)
+		ClearUpstreamResponder(r.Context())
+		writeDownloadAdmissionRefusal(w, r, pw.budget, pw.opts, err)
+		return false
+	}
+	pw.beforeGETAdmission = false
+	if pw.releaseBudget != nil {
+		pw.releaseBudget()
+		pw.releaseBudget = nil
+	}
+	return true
+}
+
+// AdmitDownloadDeliveryGET records local or cached delivery as the refusal checkpoint.
+func AdmitDownloadDeliveryGET(w http.ResponseWriter, r *http.Request) bool {
+	if AdmitDownloadGET(w, r) {
+		return true
+	}
+	markDownloadDeliveryRefusal(r)
+	return false
+}
+
+func markDownloadDeliveryRefusal(r *http.Request) {
+	if scope := requestScopeFrom(r.Context()); scope != nil {
+		scope.downloadDeliveryRefusal.Store(true)
+	}
+}
+
+// DownloadGETCapture shares one admission between a synchronous cache fetch
+// and its delivery. A pacing refusal goes to the client, not into the cache.
+func DownloadGETCapture(w http.ResponseWriter, request, fetch *http.Request) (*http.Request, func() bool) {
+	pw, _ := request.Context().Value(pacingGETAdmissionKey{}).(*downloadPacingWriter)
+	start, tracked := request.Context().Value(pacingGETStartKey{}).(pacingGETStart)
+	if (pw == nil || !pw.beforeGETAdmission) && !tracked {
+		return fetch, func() bool { return false }
+	}
+	capture := &pacingGETCapture{writer: w, request: request}
+	ctx := context.WithValue(fetch.Context(), pacingGETCaptureKey{}, capture)
+	if pw != nil {
+		ctx = context.WithValue(ctx, pacingGETAdmissionKey{}, pw)
+	}
+	if tracked {
+		ctx = context.WithValue(ctx, pacingGETStartKey{}, start)
+	}
+	return fetch.WithContext(ctx), func() bool { return capture.refused }
+}
 
 // DownloadPacingPostSelected reports whether this request uses the POST
 // response pacing path, including its body-cleanup behavior.
@@ -388,15 +630,24 @@ func AdmitDownloadPacing(w http.ResponseWriter, r *http.Request) bool {
 	if !ok || pw.opts.PostAdmissionTimeout <= 0 {
 		return true
 	}
+	pw.beforePostProbe = false
 	ctx, cancel := context.WithTimeout(r.Context(), pw.opts.PostAdmissionTimeout)
-	grant, err := pw.budget.Acquire(ctx, 1)
+	grant, err := pw.acquire(ctx, 1)
 	if grant != nil {
 		err = errors.Join(err, grant.Settle(0))
 	}
 	if err == nil {
 		err = ctx.Err()
 	}
+	if err == nil && pw.slot != nil && pw.releaseBudget == nil {
+		var retained downloadbudget.PacingBudget
+		retained, pw.releaseBudget, err = downloadbudget.RetainDeferredResponse(pw.slot)
+		if retained != nil {
+			pw.budget = retained
+		}
+	}
 	cancel()
+	pw.releaseTransferSlot()
 	if err == nil {
 		return true
 	}
@@ -408,24 +659,34 @@ func AdmitDownloadPacing(w http.ResponseWriter, r *http.Request) bool {
 		pw.err = err
 		return false
 	}
+	writeDownloadAdmissionRefusal(w, r, pw.budget, pw.opts, err)
+	return false
+}
+
+func writeDownloadAdmissionRefusal(w http.ResponseWriter, r *http.Request, budget downloadbudget.PacingBudget, opts DownloadPacingOptions, err error) {
 	reason, status := "unavailable", http.StatusServiceUnavailable
-	switch {
-	case errors.Is(err, downloadbudget.ErrQueueFull):
-		reason, status = "queue_full", http.StatusTooManyRequests
-	case errors.Is(err, context.DeadlineExceeded):
-		reason, status = "timeout", http.StatusTooManyRequests
+	transition := errors.Is(err, downloadbudget.ErrTransition)
+	if transition {
+		SetPacingReason(r.Context(), "download_transition")
+	} else {
+		switch {
+		case errors.Is(err, downloadbudget.ErrQueueFull):
+			reason, status = "queue_full", http.StatusTooManyRequests
+		case errors.Is(err, context.DeadlineExceeded):
+			reason, status = "timeout", http.StatusTooManyRequests
+		}
+		SetPacingReason(r.Context(), "download_admission_"+reason)
+		recordPacingBudgetFailure(r.Context(), "download", budget, err)
+		if r.Method == http.MethodPost && opts.OnPostAdmissionRefusal != nil {
+			opts.OnPostAdmissionRefusal(reason)
+		}
 	}
-	SetPacingReason(r.Context(), "download_admission_"+reason)
-	if pw.opts.OnPostAdmissionRefusal != nil {
-		pw.opts.OnPostAdmissionRefusal(reason)
-	}
-	if status == http.StatusTooManyRequests {
+	if status == http.StatusTooManyRequests || transition {
 		w.Header().Set("Retry-After", "1")
 	}
 	clearPacingBodyHeaders(w.Header())
 	w.Header().Set("Content-Length", "0")
 	w.WriteHeader(status)
-	return false
 }
 
 func writePacingRefusal(w http.ResponseWriter) {
@@ -451,28 +712,65 @@ func clearPacingBodyHeaders(header http.Header) {
 
 type downloadPacingWriter struct {
 	http.ResponseWriter
-	ctx              context.Context
-	budget           *downloadbudget.Budget
-	opts             DownloadPacingOptions
-	controller       *http.ResponseController
-	deadlines        *pacingDeadlines
-	status           int
-	noBody           bool
-	committed        bool
-	hijacked         bool
-	tunnel           bool
-	err              error
-	interimUncertain bool
-	h1               bool
-	h2               bool
-	h1Length         int64
-	h1Written        int64
-	h3               bool
-	h3Length         int64
-	h3Written        int64
-	h3Serialized     bool
-	sendTimeout      time.Duration
-	h1BodyStop       *pacingHTTP1BodyStop
+	ctx                context.Context
+	budget             downloadbudget.PacingBudget
+	releaseBudget      func()
+	slot               downloadbudget.PacingTransferSlot
+	reserveTransfer    bool
+	unbudgetedRefusal  bool
+	beforeGETAdmission bool
+	beforePostProbe    bool
+	opts               DownloadPacingOptions
+	controller         *http.ResponseController
+	deadlines          *pacingDeadlines
+	status             int
+	noBody             bool
+	committed          bool
+	hijacked           bool
+	tunnel             bool
+	err                error
+	interimUncertain   bool
+	h1                 bool
+	h2                 bool
+	h1Length           int64
+	h1Written          int64
+	h3                 bool
+	h3Length           int64
+	h3Written          int64
+	h3Serialized       bool
+	sendTimeout        time.Duration
+	h1BodyStop         *pacingHTTP1BodyStop
+}
+
+func (w *downloadPacingWriter) acquire(ctx context.Context, want int64) (downloadbudget.PacingGrant, error) {
+	if err := w.ensureTransferSlot(); err != nil {
+		return nil, err
+	}
+	if w.slot != nil {
+		return w.slot.Acquire(ctx, want)
+	}
+	return w.budget.PacingAcquire(ctx, want)
+}
+
+func (w *downloadPacingWriter) ensureTransferSlot() error {
+	if w.opts.SelectionAdmissionError != nil {
+		return w.opts.SelectionAdmissionError
+	}
+	if w.slot == nil && w.reserveTransfer {
+		slot, err := w.budget.PacingReserveTransfer()
+		if err != nil {
+			return err
+		}
+		w.slot = slot
+	}
+	return nil
+}
+
+func (w *downloadPacingWriter) releaseTransferSlot() {
+	if w.slot != nil {
+		w.slot.Release()
+		w.slot = nil
+	}
 }
 
 func (w *downloadPacingWriter) recordFailure() {
@@ -595,17 +893,8 @@ func downloadPacingSelectionWithWebSocket(r *http.Request, h3Eligible func(*http
 	if pacingUpgradeRequest(r) && (!allowHTTP1WebSocket || !websocketx.IsHTTP1Upgrade(r)) && !allowExtendedWebSocket {
 		return DownloadPacingBypassedUpgrade
 	}
-	for key, values := range r.Header {
-		if strings.EqualFold(key, "Content-Type") {
-			for _, value := range values {
-				for _, item := range strings.Split(value, ",") {
-					mediaType, _, _ := strings.Cut(item, ";")
-					if strings.HasPrefix(strings.ToLower(strings.TrimSpace(mediaType)), "application/grpc") {
-						return DownloadPacingBypassedGRPC
-					}
-				}
-			}
-		}
+	if pacingGRPCRequest(r) {
+		return DownloadPacingBypassedGRPC
 	}
 	if r.Method == http.MethodHead {
 		return DownloadPacingBypassedHEAD
@@ -1097,7 +1386,8 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 			return 0, http.ErrContentLength
 		}
 	}
-	if (w.status != 0 && !bodyAllowed(w.status)) || len(p) == 0 {
+	if w.unbudgetedRefusal || (w.beforePostProbe && w.status >= http.StatusBadRequest) ||
+		(w.status != 0 && !bodyAllowed(w.status)) || len(p) == 0 {
 		return w.writeUnbudgeted(p)
 	}
 	if w.h2 && int64(len(p)) > downloadbudget.MaxChunk {
@@ -1107,20 +1397,23 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 	total := 0
 	for total < len(p) {
 		want := int64(len(p) - total)
-		var grant *downloadbudget.Grant
+		var grant downloadbudget.PacingGrant
 		var err error
 		waitTimeout, waitCause := w.opts.WaitTimeout, error(ErrDownloadPacingWaitTimeout)
 		if w.sendTimeout > 0 && w.sendTimeout < waitTimeout {
 			waitTimeout, waitCause = w.sendTimeout, context.DeadlineExceeded
 		}
+		if w.beforeGETAdmission && waitTimeout > 100*time.Millisecond {
+			waitTimeout, waitCause = 100*time.Millisecond, errDownloadPolicyWait
+		}
 		waitCtx, cancel := context.WithTimeoutCause(w.deadlines.ctx, waitTimeout, waitCause)
 		if w.h3 && !w.h3Serialized {
 			minimum := min(want, pacingHTTP3BufferSize-w.h3Written)
-			grant, err = w.budget.AcquireAtLeast(waitCtx, want, minimum)
+			grant, err = w.acquireAtLeast(waitCtx, want, minimum)
 		} else if w.h2 {
-			grant, err = w.budget.AcquireAtLeast(waitCtx, want, want)
+			grant, err = w.acquireAtLeast(waitCtx, want, want)
 		} else {
-			grant, err = w.budget.Acquire(waitCtx, want)
+			grant, err = w.acquire(waitCtx, want)
 		}
 		waitCause = context.Cause(waitCtx)
 		waitErr := waitCtx.Err()
@@ -1129,6 +1422,14 @@ func (w *downloadPacingWriter) Write(p []byte) (int, error) {
 			err = errors.Join(waitErr, grant.Settle(0))
 		}
 		if err != nil {
+			if w.beforeGETAdmission && (errors.Is(waitCause, errDownloadPolicyWait) ||
+				errors.Is(err, downloadbudget.ErrQueueFull) || errors.Is(err, downloadbudget.ErrTransition)) {
+				// A local policy refusal takes precedence over saturated
+				// admission; it must not be replaced by a pacing refusal.
+				w.unbudgetedRefusal = true
+				n, writeErr := w.writeUnbudgeted(p[total:])
+				return total + n, writeErr
+			}
 			if waitCause != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 				err = errors.Join(err, waitCause)
 			}
@@ -1179,7 +1480,17 @@ func (w *downloadPacingWriter) writeUnbudgeted(p []byte) (n int, err error) {
 	return n, writeErr
 }
 
-func (w *downloadPacingWriter) writeGrant(p []byte, grant *downloadbudget.Grant) (n int, err error) {
+func (w *downloadPacingWriter) acquireAtLeast(ctx context.Context, want, minimum int64) (downloadbudget.PacingGrant, error) {
+	if err := w.ensureTransferSlot(); err != nil {
+		return nil, err
+	}
+	if w.slot != nil {
+		return w.slot.AcquireAtLeast(ctx, want, minimum)
+	}
+	return w.budget.PacingAcquireAtLeast(ctx, want, minimum)
+}
+
+func (w *downloadPacingWriter) writeGrant(p []byte, grant downloadbudget.PacingGrant) (n int, err error) {
 	// If the underlying writer panics, conservatively charge the whole grant.
 	settle := grant.Size()
 	defer func() {
@@ -1300,6 +1611,10 @@ func (w *downloadPacingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		w.err = err
 		w.interimUncertain = attempted
 		return nil, nil, err
+	}
+	w.releaseTransferSlot()
+	if selection, ok := downloadbudget.SelectionFromContext(w.ctx); ok && selection.Lease != nil {
+		selection.Lease.Done()
 	}
 	return conn, buf, nil
 }

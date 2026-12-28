@@ -611,12 +611,43 @@
           "type": "boolean",
           "x-jul-constraint": "true requires a positive rate and a burst of at least 65536 bytes"
         },
+        "lend_unused_capacity": {
+          "description": "LendUnusedCapacity configures lending of unused child capacity in this direction",
+          "type": "boolean",
+          "x-jul-constraint": "true lends idle reserved download capacity to competing eligible traffic"
+        },
         "rate_bytes_per_second": {
           "description": "RateBytesPerSecond is the sustained aggregate body-byte rate",
           "maximum": 1073741824,
           "minimum": 0,
           "type": "integer",
           "x-jul-constraint": "0..1073741824"
+        },
+        "subpools": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "burst_bytes": {
+                "description": "Maximum accumulated response-byte credit for this named download subpool, bounded by the parent burst",
+                "type": "integer",
+                "x-jul-constraint": "65536..16777216 and no greater than the directional parent burst"
+              },
+              "rate_bytes_per_second": {
+                "description": "Sustained response-byte rate for this named download subpool, bounded by the parent rate",
+                "type": "integer",
+                "x-jul-constraint": "1..1073741824 and no greater than the directional parent rate"
+              },
+              "reserved_rate_bytes_per_second": {
+                "description": "Minimum scheduler entitlement for this named download subpool while lending is enabled, bounded by the pool maximum and parent rate",
+                "maximum": 1073741824,
+                "minimum": 0,
+                "type": "integer",
+                "x-jul-constraint": "0..1073741824, no greater than the subpool or parent rate, and the sum must not exceed the parent rate"
+              }
+            },
+            "type": "object"
+          },
+          "type": "object"
         }
       },
       "type": "object"
@@ -1781,6 +1812,11 @@
                   "type": "boolean",
                   "x-jul-constraint": "true or false; true requires a static or non-gRPC proxy route without plugins"
                 },
+                "download_pacing_subpool": {
+                  "description": "Bind opted-in responses on this route to a configured named download pacing subpool",
+                  "type": "string",
+                  "x-jul-constraint": "empty or a canonical configured download subpool name"
+                },
                 "expires": {
                   "description": "Expires applies a response-time expiration policy to NGINX-compatible successful statuses",
                   "pattern": "^-?([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
@@ -2323,6 +2359,11 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "upload_pacing_subpool": {
+                  "description": "Bind opted-in request bodies on this route to a configured named upload pacing subpool",
+                  "type": "string",
+                  "x-jul-constraint": "empty or a canonical configured upload subpool name"
                 },
                 "upload_read_stall_timeout": {
                   "description": "Replace [upload_pacing] read_stall_timeout for this route's paced uploads; requires upload_pacing_methods",
@@ -3063,6 +3104,11 @@
           "type": "boolean",
           "x-jul-constraint": "true requires a positive rate and a burst of at least 65536 bytes"
         },
+        "lend_unused_capacity": {
+          "description": "LendUnusedCapacity configures lending of unused child capacity in this direction",
+          "type": "boolean",
+          "x-jul-constraint": "true lends idle reserved upload capacity to competing eligible traffic"
+        },
         "max_upload_duration": {
           "default": "1h",
           "description": "MaxUploadDuration bounds the whole paced upload, including token waits, body reads and stalled upstream forwarding",
@@ -3083,6 +3129,32 @@
           "pattern": "^-?([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
           "type": "string",
           "x-jul-constraint": "0 < value <= 1h"
+        },
+        "subpools": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "burst_bytes": {
+                "description": "Maximum accumulated request-byte credit for this named upload subpool, bounded by the parent burst",
+                "type": "integer",
+                "x-jul-constraint": "65536..16777216 and no greater than the directional parent burst"
+              },
+              "rate_bytes_per_second": {
+                "description": "Sustained request-byte rate for this named upload subpool, bounded by the parent rate",
+                "type": "integer",
+                "x-jul-constraint": "1..1073741824 and no greater than the directional parent rate"
+              },
+              "reserved_rate_bytes_per_second": {
+                "description": "Minimum scheduler entitlement for this named upload subpool while lending is enabled, bounded by the pool maximum and parent rate",
+                "maximum": 1073741824,
+                "minimum": 0,
+                "type": "integer",
+                "x-jul-constraint": "0..1073741824, no greater than the subpool or parent rate, and the sum must not exceed the parent rate"
+              }
+            },
+            "type": "object"
+          },
+          "type": "object"
         }
       },
       "type": "object"

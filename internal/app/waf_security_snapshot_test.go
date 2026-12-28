@@ -33,6 +33,69 @@ import (
 	"jul/internal/waf"
 )
 
+type unreadUploadFenceBody struct{ t *testing.T }
+
+func (b unreadUploadFenceBody) Read([]byte) (int, error) {
+	b.t.Error("fenced request reached body inspection")
+	return 0, io.EOF
+}
+
+func TestScopedUploadFencePreservesWAFHeaders(t *testing.T) {
+	f, cleanup := minimalFactory(t)
+	t.Cleanup(cleanup)
+	f.Versions = versionid.Process()
+	pools := pacingTestSubpoolManager(t)
+	parent := pools.Snapshot().Policy
+	f.UploadSubpools = pools
+	f.UploadBudget = enabledPacingManager(t, parent.Rate, parent.Burst)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("fenced request reached the origin")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(origin.Close)
+	cfg := config.ProxyTarget(origin.URL, ":0")
+	cfg.UploadPacing = &config.UploadPacingConfig{Enabled: true, RateBytesPerSecond: parent.Rate, BurstBytes: parent.Burst,
+		Subpools: map[string]config.PacingSubpoolConfig{
+			"bulk": {RateBytesPerSecond: 100_000, BurstBytes: downloadbudget.MaxChunk},
+		},
+	}
+	cfg.Servers[0].Locations[0].UploadPacingSubpool = "bulk"
+	cfg.Servers[0].Locations[0].UploadPacingMethods = []string{http.MethodPut}
+	cfg.WAF = config.WAFConfig{
+		Enabled: true, Mode: "block", BlockStatus: http.StatusForbidden, RequestBodyLimit: 128 << 10,
+		InlineRules: `SecRequestBodyAccess On
+SecRule REQUEST_HEADERS:X-Fixture "@streq denied" "id:111423,phase:1,deny,status:403,log"`,
+	}
+	handlers, _, err := f.Build(t.Context(), cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	affected := func(scope any) bool { return scope == "/" }
+	pub, err := f.UploadBudget.PrepareScopedPublication(t.Context(), nil, affected, affected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pub.Release()
+	for _, testcase := range []struct {
+		header string
+		status int
+	}{{"denied", http.StatusForbidden}, {"allowed", http.StatusServiceUnavailable}} {
+		budget, lease, err := f.UploadBudget.SelectScopedWith(nil, "/")
+		r := httptest.NewRequest(http.MethodPut, "http://example.test/", unreadUploadFenceBody{t})
+		r.ContentLength = 12
+		r.Header.Set("X-Fixture", testcase.header)
+		r.Header.Set("Expect", "100-continue")
+		ctx := downloadbudget.WithUploadSelection(r.Context(), downloadbudget.Selection{Budget: budget, Lease: lease, Err: err})
+		w := pacingDeadlineWriter{httptest.NewRecorder()}
+		owner := reqdeadline.NewForRequest(w, r)
+		handlers[":0"].ServeHTTP(w, r.WithContext(reqdeadline.With(ctx, owner)))
+		owner.End()
+		if w.Code != testcase.status {
+			t.Fatalf("header %q: status=%d want=%d body=%q", testcase.header, w.Code, testcase.status, w.Body)
+		}
+	}
+}
+
 func TestDownloadPacingPostWAFInspectionAndReplay(t *testing.T) {
 	var calls atomic.Int64
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

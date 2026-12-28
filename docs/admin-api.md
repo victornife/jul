@@ -1127,8 +1127,9 @@ conflicting or repeated options fail before mutation. The choice affects one
 live change and does not rewrite persistent policy. `stage_restart` rejects a
 one-change override; configure persistent `reload_policy` instead.
 
-`jul apply --cache-cutover=invalidate` and the Console Config/History choice
-controls use this server-owned contract. Mandatory matcher/policy/security
+`jul apply --cache-cutover=invalidate`, `jul patch --cache-cutover=invalidate`
+(preview and hot apply), and the Console Config/History choice controls use
+this server-owned contract. Mandatory matcher/policy/security
 invalidation is preserved under retain. An unchanged configuration remains a
 no-op; content invalidation uses the versioned cache purge workflow.
 

@@ -101,8 +101,8 @@ func localRedirectTarget(target string) string {
 
 // selectLocation resolves a request to a location within a server, implementing
 // ADR 0018 §6: the tiered enumeration with fallthrough. It returns nil when no
-// candidate matched, which Router.For answers with the existing 404 — there is
-// no automatic 405 and no Allow header anywhere.
+// candidate matched. Ordinary misses produce 404; a named pacing policy can
+// supply a refusal-only route for HEAD.
 func (s *serverRoute) selectLocation(r *http.Request) *locationRoute {
 	q := requestQuery{raw: r.URL.RawQuery}
 	var selected *locationRoute
@@ -114,6 +114,29 @@ func (s *serverRoute) selectLocation(r *http.Request) *locationRoute {
 		return false
 	})
 	return selected
+}
+
+// headPacingRefusal examines the route a POST would select, but never makes
+// that route eligible for HEAD dispatch.
+func (s *serverRoute) headPacingRefusal(r *http.Request, path string, observe func(int, *locationRoute, bool, predicateFailure)) *locationRoute {
+	if r.Method != http.MethodHead || !s.hasNamedDownloadPost {
+		return nil
+	}
+	post := *r
+	post.Method = http.MethodPost
+	q := requestQuery{raw: r.URL.RawQuery}
+	var refused *locationRoute
+	s.eachCandidate(path, func(tier int, loc *locationRoute) bool {
+		ok, failure := loc.predicates.match(&post, &q)
+		if observe != nil {
+			observe(tier, loc, ok, failure)
+		}
+		if ok && loc.namedDownloadPost != "" {
+			refused = loc
+		}
+		return ok
+	})
+	return refused
 }
 
 // eachCandidate visits every location whose path matches, in the frozen order:

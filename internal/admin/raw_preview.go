@@ -177,6 +177,9 @@ func (s *Server) buildRawPreviewResponse(r *http.Request, assessment rawConfigPr
 		callerHasRaw,
 	)
 	diff := assessment.Diff
+	if r != nil {
+		s.addPacingRetirementWarnings(r.Context(), &diff, assessment.CandidateEffective)
+	}
 	diff.Sharing = &sharing
 	return rawConfigPreviewResponse{
 		OK:               true,

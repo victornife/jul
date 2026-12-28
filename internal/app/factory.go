@@ -78,6 +78,9 @@ type HandlerFactory struct {
 	AdmissionRuntime *admissionRuntime       // process-owned early-attempt and reserved-slot state
 	DownloadBudget   *downloadbudget.Manager // process-owned response-byte budget and transition fence
 	UploadBudget     *downloadbudget.Manager // independent process-owned request-body budget
+	DownloadSubpools *downloadbudget.SubpoolManager
+	UploadSubpools   *downloadbudget.SubpoolManager
+	wrapPacingBudget func(*http.Request, downloadbudget.PacingBudget) downloadbudget.PacingBudget
 
 	mu sync.Mutex // serialises every build (startup, reload, preflight)
 
@@ -1131,16 +1134,40 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		// the cache stores the origin representation.
 		respPoint := pluginSet.ResponsePoint(append(append([]string(nil), srv.Plugins...), loc.Plugins...)...)
 		var up middleware.Middleware
-		if f.UploadBudget != nil {
-			up = uploadPacingMiddleware(c, srv, loc, f.Metrics)
+		if f.UploadBudget != nil || f.UploadSubpools != nil {
+			up = uploadPacingMiddleware(c, srv, loc, f.UploadSubpools, f.Metrics, f.wrapPacingBudget)
 		}
-		if au == nil && rl == nil && qm == nil && cc == nil && wf == nil && sibling == nil && pf == nil && len(pluginMW) == 0 && ab == nil && up == nil {
+		namedPacing := namedPacingRoute(c, loc)
+		if namedPacing != nil && f.Metrics != nil {
+			namedPacing.onUploadRefusal = f.Metrics.ObserveUploadPacingRefusal
+		}
+		action, _ := router.ActionOf(loc)
+		beginDownloadAtAction := f.DownloadSubpools != nil && (action != router.ActionProxy || loc.GRPC)
+		if au == nil && rl == nil && qm == nil && cc == nil && wf == nil && sibling == nil && pf == nil && len(pluginMW) == 0 && ab == nil && up == nil && namedPacing == nil && f.DownloadSubpools == nil {
 			return nil
 		}
 		return func(next http.Handler) http.Handler {
 			h := next
+			if beginDownloadAtAction {
+				action := h
+				h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if middleware.BeginDownloadDeliveryGET(w, r) {
+						action.ServeHTTP(w, r)
+					}
+				})
+			}
 			if respPoint != nil {
 				h = respPoint(h)
+			}
+			if namedPacing != nil {
+				h = namedPacing.guard(h, f.Log)
+			} else if f.DownloadSubpools != nil || up != nil {
+				action := h
+				h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if _, ok := middleware.PacingPreBodyAdmission(w, r); ok {
+						action.ServeHTTP(w, r)
+					}
+				})
 			}
 			// The WAF runs just inside authentication and outside rate
 			// limiting: an authenticated identity is available to rules,
@@ -1155,8 +1182,23 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			// Upload pacing wraps the WAF so inspection reads the paced body
 			// and each byte is charged once across inspection and forwarding,
 			// and sits inside quota so a quota 429 never takes upload credit.
+			paced := h
 			if up != nil {
-				h = up(h)
+				paced = up(h)
+			}
+			if namedPacing != nil {
+				h = namedPacing.beforeBody(h, paced, f.Log)
+			} else if up != nil && f.DownloadSubpools != nil {
+				inspection := h
+				h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if middleware.HasPacingPreBodyRefusal(r.Context()) {
+						inspection.ServeHTTP(w, r)
+						return
+					}
+					paced.ServeHTTP(w, r)
+				})
+			} else {
+				h = paced
 			}
 			if qm != nil {
 				h = qm(h)
@@ -1173,7 +1215,20 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			// falls through still gets the ordinary chain exactly as any other
 			// request would (ADR 0018 §10).
 			if pf != nil {
-				h = pf(h)
+				if namedPacing == nil {
+					h = pf(h)
+				} else {
+					next, preflight := h, pf(h)
+					h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if !middleware.IsPreflight(r) || !bodylessNamedRequest(w, r) {
+							next.ServeHTTP(w, r)
+							return
+						}
+						empty := r.WithContext(r.Context())
+						empty.Body, empty.ContentLength = http.NoBody, 0
+						preflight.ServeHTTP(w, empty)
+					})
+				}
 			}
 			if cc != nil {
 				h = cc(h)
@@ -1230,8 +1285,8 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 		}
 		base := rtr.For(addr)
 		chainCompression := compress
-		if f.DownloadBudget != nil {
-			base, err = downloadPacingHandler(rtr, addr, c, compress, f.Log, f.Metrics)
+		if f.DownloadBudget != nil || f.DownloadSubpools != nil {
+			base, err = downloadPacingHandler(rtr, addr, c, f.DownloadSubpools, compress, f.Log, f.Metrics, f.wrapPacingBudget)
 			if err != nil {
 				return nil, err
 			}
@@ -1302,7 +1357,7 @@ func (f *HandlerFactory) globalChain(policy *clientaddr.Policy, compress middlew
 	if accessSet != nil {
 		mws = append(mws, middleware.AccessLogSet(accessSet))
 	}
-	if f.DownloadBudget != nil {
+	if f.DownloadBudget != nil || f.DownloadSubpools != nil {
 		// Observers must see transition refusals; response finalization stays inside the lease.
 		mws = append(mws, downloadPacingFence(f.DownloadBudget, f.Metrics, f.Log))
 	}

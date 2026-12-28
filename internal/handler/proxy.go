@@ -262,7 +262,7 @@ func (h *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// and for a 101 upgrade only once the spliced connection closes, so the slot
 	// spans the request's real lifetime including WebSocket and SSE streams.
 	defer h.admission.Release()
-	if !middleware.AdmitDownloadPacing(w, r) {
+	if !middleware.AdmitDownloadGET(w, r) || !middleware.AdmitDownloadPacing(w, r) {
 		return
 	}
 	// Reserve upload credit last: it is held into the first body read, and

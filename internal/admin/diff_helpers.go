@@ -825,6 +825,15 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 		}
 	}
 	d.cover("servers.*.locations.*.download_pacing_post")
+	if b.DownloadPacingSubpool != a.DownloadPacingSubpool {
+		d.mod(DiffEntry{
+			Kind: "download_pacing", Name: name,
+			Before: orNone(b.DownloadPacingSubpool), After: orNone(a.DownloadPacingSubpool),
+			Detail: fmt.Sprintf("Change download pacing subpool binding on route %s: %s -> %s", key,
+				routePacingBindingDetail(beforeConfig, b, "download"), routePacingBindingDetail(afterConfig, a, "download")),
+		}, "route "+name+" download pacing subpool")
+	}
+	d.cover("servers.*.locations.*.download_pacing_subpool")
 
 	if !slices.Equal(b.UploadPacingMethods, a.UploadPacingMethods) {
 		methods := func(m []string) string {
@@ -843,6 +852,16 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 		}
 	}
 	d.cover("servers.*.locations.*.upload_pacing_methods")
+	if b.UploadPacingSubpool != a.UploadPacingSubpool {
+		d.mod(DiffEntry{
+			Kind: "upload_pacing", Name: name,
+			Before: orNone(b.UploadPacingSubpool), After: orNone(a.UploadPacingSubpool),
+			Detail: fmt.Sprintf("Change upload pacing subpool binding on route %s: %s -> %s", key,
+				routePacingBindingDetail(beforeConfig, b, "upload"), routePacingBindingDetail(afterConfig, a, "upload")),
+		}, "route "+name+" upload pacing subpool")
+	}
+	d.cover("servers.*.locations.*.upload_pacing_subpool")
+	explainNamedPacingMethods(d, name, beforeConfig, afterConfig, b, a)
 	for _, timer := range []struct {
 		field, label  string
 		before, after config.Duration
@@ -858,6 +877,7 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 				Detail: "Change upload pacing " + timer.label + " override on route " + key + "; applies to requests selected after publication",
 			}, "route "+name+" upload pacing "+timer.label)
 		}
+
 		d.cover("servers.*.locations.*." + timer.field)
 	}
 
@@ -946,6 +966,56 @@ func diffLocationFields(server, key string, b, a *config.LocationConfig, beforeG
 		}
 	}
 	d.cover("servers.*.locations.*.withdrawn")
+}
+
+func explainNamedPacingMethods(d *ConfigDiff, name string, before, after *config.Config, oldRoute, newRoute *config.LocationConfig) {
+	if before == nil || after == nil {
+		return
+	}
+	oldNamed, newNamed := config.NamedPacingMethods(before, *oldRoute), config.NamedPacingMethods(after, *newRoute)
+	if oldNamed == nil && newNamed == nil {
+		return
+	}
+	allowed := func(named, matched []string) []string {
+		if named != nil {
+			return named
+		}
+		if slices.Contains(matched, "GET") && !slices.Contains(matched, "HEAD") {
+			return append(slices.Clone(matched), "HEAD")
+		}
+		return matched
+	}
+	oldMethods := allowed(oldNamed, oldRoute.Match.Methods)
+	newMethods := allowed(newNamed, newRoute.Match.Methods)
+	if slices.Equal(oldMethods, newMethods) {
+		return
+	}
+	format := func(methods []string) string {
+		if len(methods) == 0 {
+			return "all methods"
+		}
+		return strings.Join(methods, ", ")
+	}
+	detail := fmt.Sprintf("Allowed action methods on this route: %s -> %s.", format(oldMethods), format(newMethods))
+	action := "Review the route's allowed methods separately from its paced methods."
+	severity := "information"
+	if newNamed != nil {
+		excluded := "other methods"
+		var removed []string
+		for _, method := range oldMethods {
+			if !slices.Contains(newMethods, method) {
+				removed = append(removed, method)
+			}
+		}
+		if len(removed) != 0 {
+			excluded = format(removed)
+		}
+		if (oldNamed == nil && len(oldMethods) == 0) || len(removed) != 0 {
+			severity = "warning"
+			action = fmt.Sprintf("After Apply, %s can receive 405 instead of reaching the route action. Approved bodyless CORS preflights remain eligible.", excluded)
+		}
+	}
+	d.explain(candidateExplanation("pacing.route_methods", severity, name, detail, action, "docs/download-pacing.md"))
 }
 
 func diffSharing(server, key string, b, a *config.SharingConfig, d *ConfigDiff) {

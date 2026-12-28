@@ -77,6 +77,31 @@ const (
 const TrafficDecisionMask = TrafficRateRejected | TrafficQuotaRejected | TrafficQuotaCapacity | TrafficQuotaStale |
 	TrafficAdmissionRate | TrafficAdmissionCapacity | TrafficAdmissionStale
 
+// TrafficDecisionLabels returns the bounded owner category and reason for an
+// access record. Multiple conflicting owner decisions stay explicit.
+func TrafficDecisionLabels(d TrafficDecision) (string, string) {
+	switch d & TrafficDecisionMask {
+	case TrafficRateRejected:
+		return "rate_limit", "rate"
+	case TrafficQuotaRejected:
+		return "application_quota", "budget"
+	case TrafficQuotaCapacity:
+		return "application_quota", "operation_capacity"
+	case TrafficQuotaStale:
+		return "application_quota", "stale_authorization"
+	case TrafficAdmissionRate:
+		return "early_admission", "rate"
+	case TrafficAdmissionCapacity:
+		return "early_admission", "capacity"
+	case TrafficAdmissionStale:
+		return "early_admission", "stale_authorization"
+	case 0:
+		return "", ""
+	default:
+		return "multiple", "conflicting"
+	}
+}
+
 // RecordTrafficDecision accepts only owner-set categories, never policy keys.
 func RecordTrafficDecision(ctx context.Context, decision TrafficDecision) {
 	if scope := requestScopeFrom(ctx); scope != nil && scope.traffic != nil {

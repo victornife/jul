@@ -437,7 +437,7 @@ func (s *Server) handleConfigHistoryDiff(w http.ResponseWriter, r *http.Request)
 		afterEffective = candidate.Effective
 	}
 	writeJSON(w, http.StatusOK, historyRollbackDiff{
-		ConfigDiff:  diffConfigsWithEffectiveCutover(state.Config, after, beforeEffective, afterEffective, config.CacheCutoverMode(r.Context()), observeCutoverModules(r.Context(), afterEffective, moduleDigests)),
+		ConfigDiff:  s.runtimeConfigDiff(r.Context(), state.Config, after, beforeEffective, afterEffective, observeCutoverModules(r.Context(), afterEffective, moduleDigests)),
 		BaseVersion: state.Version,
 	})
 }

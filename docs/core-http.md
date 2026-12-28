@@ -496,6 +496,16 @@ Labels fall into three classes by what bounds them:
 | `jul_upload_pacing_selections_total` | `outcome` | fixed selection, disabled and rejection outcomes |
 | `jul_upload_pacing_waiters` | — | single series |
 | `jul_upload_pacing_waits_total` | — | single series |
+| `jul_download_pacing_subpool_waiters`, `jul_upload_pacing_subpool_waiters` | `pool` | current child-budget waiters |
+| `jul_download_pacing_subpool_grants`, `jul_upload_pacing_subpool_grants` | `pool` | outstanding child grants |
+| `jul_download_pacing_subpool_charged_bytes_total`, `jul_upload_pacing_subpool_charged_bytes_total` | `pool` | settled child body bytes |
+| `jul_download_pacing_subpool_waits_total`, `jul_upload_pacing_subpool_waits_total` | `pool` | acquisitions queued at the child |
+| `jul_download_pacing_subpool_queue_rejections_total`, `jul_upload_pacing_subpool_queue_rejections_total` | `pool` | acquisitions refused by the full child queue |
+| `jul_download_pacing_subpool_reserved_demand_ready_events_total`, `jul_upload_pacing_subpool_reserved_demand_ready_events_total` | `pool` | reserved demand becoming schedulable while another source held a parent permit |
+| `jul_download_pacing_subpool_last_reserved_demand_ready_timestamp_seconds`, `jul_upload_pacing_subpool_last_reserved_demand_ready_timestamp_seconds` | `pool` | latest reserved-demand readiness timestamp, or zero with no observation |
+
+[Named pacing pool metrics](observability.md#named-pacing-pool-metrics) use
+at most 32 live, configuration-owned pool names per metric and direction.
 | `jul_cache_events_total` | `state` | fixed (`HIT`/`MISS`/`STALE`/`REVALIDATED`/`BYPASS`) |
 | `jul_cache_revalidations_total` | `outcome` | fixed (`stored`/`not_modified`/`uncacheable`/`origin_error`/`canceled`/`panic`/`no_lease`/`deduplicated`) |
 | `jul_cache_capture_skipped_total` | `reason` | fixed (`oversize`/`budget`) |

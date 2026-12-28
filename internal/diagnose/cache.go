@@ -703,6 +703,8 @@ func actionPhrase(sel *adminapi.DiagnosisSelection) string {
 		return "redirects through a rewrite"
 	case adminapi.DiagnosisActionWithdrawn:
 		return "is withdrawn"
+	case adminapi.DiagnosisActionPacingMethodRefusal:
+		return "only runs route policy checks for a pacing method refusal"
 	}
 	return "uses the " + sel.Action + " action"
 }

@@ -1134,9 +1134,11 @@ test.describe("Diagnose discovery", () => {
       const showAll = page.getByRole("button", { name: "Show all matching tools" });
       await expect(showAll).toBeFocused();
       await showAll.press("Enter");
-      await expect(page.getByRole("option")).toHaveCount(21);
+      const expandedToolCount = 22;
+      await expect(page.getByRole("option")).toHaveCount(expandedToolCount);
+      await expect(page.getByRole("option", { name: /^Pacing pool activity/ })).toBeVisible();
       for (const key of ["ArrowDown", "ArrowUp"]) {
-        for (let i = 0; i < 21; i++) {
+        for (let i = 0; i < expandedToolCount; i++) {
           await page.keyboard.press(key);
           const option = page.getByRole("option", { selected: true });
           const bounds = await option.boundingBox();

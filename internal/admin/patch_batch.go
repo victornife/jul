@@ -218,6 +218,12 @@ func executePatchBatch(
 	// Requiring the CAS binding turns that race into a 409 (ADR 0018 §14).
 	if requestedVersion == "" {
 		for i, op := range ops {
+			if op.Op == "download_pacing_subpool_rename" || op.Op == "upload_pacing_subpool_rename" {
+				return out, &patchVersionConflictError{
+					CurrentVersion: baseVersion,
+					Message:        fmt.Sprintf("operation %d (%s) renames a pool and its route bindings, which requires base_version", i+1, op.Op),
+				}
+			}
 			if !op.usesPositionalCoordinates() {
 				continue
 			}
@@ -401,6 +407,7 @@ func (s *Server) executePatchAgainstSource(
 	if err != nil {
 		return state, patchBatchExecution{}, err
 	}
+	s.addPacingRetirementWarnings(ctx, &execution.Diff, execution.CandidateEffective)
 	if reqCtx != nil {
 		reqCtx.Candidate = execution.Candidate
 	}

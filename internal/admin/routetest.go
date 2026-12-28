@@ -5,6 +5,7 @@ package admin
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -201,7 +202,8 @@ func testRoute(c *config.Config, in routeTestRequest) routeTestResult {
 		}
 	}
 	ordinals := routeOrdinals(c)
-	explanation := rt.Explain(in.Host, syntheticRequest(in))
+	req := syntheticRequest(in)
+	explanation := rt.Explain(in.Host, req)
 	if !explanation.ServerMatched {
 		return routeTestResult{
 			Matched:     false,
@@ -224,6 +226,36 @@ func testRoute(c *config.Config, in routeTestRequest) routeTestResult {
 	}
 
 	selected, ok := explanation.SelectedCandidate()
+	if refusal := explanation.PacingRefusal; refusal != nil {
+		loc := &srv.Locations[refusal.LocationIndex]
+		lp := projectLocation(c, srv, loc)
+		action := adminapi.DiagnosisActionPacingMethodRefusal
+		note := fmt.Sprintf("Only route policy checks run. %s receives 405 with Allow: %s if those checks pass; no application action runs.", req.Method, explanation.PacingAllow)
+		if explanation.RewriteRedirect {
+			action = adminapi.DiagnosisActionRewriteRedirect
+			note = "A rewrite redirects the request before the pacing method check; no application action runs."
+		} else if cors := middleware.CompileCORS(loc.CORS); cors != nil && middleware.IsPreflight(req) {
+			if _, approved := cors.EvaluatePreflight(req); approved {
+				note = "Approved, bodyless CORS preflight can terminate before the pacing method check. Otherwise: " + note
+			}
+		}
+		return routeTestResult{
+			BaseVersion:     server.CanonicalVersion(c),
+			Matched:         true,
+			Listen:          srv.Listen,
+			ServerNames:     srv.ServerNames,
+			Match:           lp.Match,
+			MatchType:       lp.Type,
+			Action:          action,
+			Auth:            lp.Auth,
+			RateLimit:       lp.RateLimit,
+			Secure:          lp.Secure,
+			MatchOrdinal:    ordinals[explanation.ServerIndex][refusal.LocationIndex],
+			SelectorVersion: routeSelectorVersion,
+			Candidates:      candidates,
+			Explanation:     note,
+		}
+	}
 	if !ok {
 		return routeTestResult{
 			Matched:     false,

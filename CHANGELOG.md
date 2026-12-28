@@ -9,6 +9,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ## [Unreleased]
 
+- Add named hard-capped download and upload pacing pools with independently
+  opt-in reservation lending; see the [download](docs/download-pacing.md) and
+  [upload](docs/upload-pacing.md) guides for configuration and examples.
 - Add an opt-in [Jul MCP HTTPS listener](docs/mcp.md#team-setup-over-https)
   for shared IDE deployments, with per-request OAuth access tokens and
   native read-only RBAC. The stdio modes remain independent.

@@ -4,7 +4,6 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,8 +18,15 @@ import (
 	"jul/internal/websocketx"
 )
 
-type downloadPacingBudgetKey struct{}
-type downloadPacingLeaseKey struct{}
+func selectDownloadPacingBudget(manager *downloadbudget.SubpoolManager, loc config.LocationConfig) (downloadbudget.PacingBudget, error) {
+	if manager == nil {
+		return nil, downloadbudget.ErrClosed
+	}
+	if loc.DownloadPacingSubpool == "" {
+		return manager.SelectGlobal()
+	}
+	return manager.Select(loc.DownloadPacingSubpool)
+}
 
 func validateDownloadPacingRoute(cfg *config.Config, i, j int, action string) error {
 	server, loc := cfg.Servers[i], cfg.Servers[i].Locations[j]
@@ -62,70 +68,70 @@ func downloadPacingFence(manager *downloadbudget.Manager, metrics *observability
 				selection.Budget, selection.Lease, selection.Err = manager.SelectTracked()
 			}
 			budget, unpaced, err := selection.Budget, selection.Lease, selection.Err
-			if err != nil {
-				if cleanupErr := middleware.BoundPacingRefusalCleanup(w, r); cleanupErr != nil {
-					middleware.SetPacingReason(r.Context(), "download_unsupported_deadline")
-					if log != nil {
-						log.Error("download pacing could not bound transition cleanup", "error", cleanupErr)
-					}
-					panic(http.ErrAbortHandler)
-				}
-				if verifier := middleware.ClientCertVerifierFrom(r.Context()); verifier != nil {
-					if _, err := verifier(r.TLS, false); err != nil {
-						http.Error(w, "client certificate required", http.StatusForbidden)
-						return
-					}
-				}
-				message := "download pacing unavailable"
-				if metrics != nil {
-					outcome := "rejected_budget"
-					if errors.Is(err, downloadbudget.ErrTransition) {
-						outcome = "rejected_transition"
-					}
-					metrics.ObserveDownloadPacingSelection(outcome)
-				}
-				if errors.Is(err, downloadbudget.ErrTransition) {
-					message = "download pacing transition unavailable"
-					middleware.SetPacingReason(r.Context(), "download_transition")
-				} else {
-					middleware.SetPacingReason(r.Context(), "download_unavailable")
-				}
-				if !errors.Is(err, downloadbudget.ErrClosed) {
-					w.Header().Set("Retry-After", "1")
-				}
-				http.Error(w, message, http.StatusServiceUnavailable)
+			if err != nil && !errors.Is(err, downloadbudget.ErrScopedTransition) {
+				refuseDownloadPacingSelection(w, r, metrics, log, err)
 				return
 			}
 			if unpaced != nil {
 				defer unpaced.Done()
 			}
-			if budget != nil {
-				ctx := context.WithValue(r.Context(), downloadPacingBudgetKey{}, budget)
-				ctx = context.WithValue(ctx, downloadPacingLeaseKey{}, unpaced)
-				next.ServeHTTP(w, r.WithContext(ctx))
-				return
+			if !ok && budget != nil {
+				r = r.WithContext(downloadbudget.WithSelection(r.Context(), selection))
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
 }
 
-func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, compression middleware.Middleware, log *slog.Logger, metrics *observability.Metrics) (http.Handler, error) {
+func refuseDownloadPacingSelection(w http.ResponseWriter, r *http.Request, metrics *observability.Metrics, log *slog.Logger, err error) int {
+	if cleanupErr := middleware.BoundPacingRefusalCleanup(w, r); cleanupErr != nil {
+		middleware.SetPacingReason(r.Context(), "download_unsupported_deadline")
+		if log != nil {
+			log.Error("download pacing could not bound transition cleanup", "error", cleanupErr)
+		}
+		panic(http.ErrAbortHandler)
+	}
+	if verifier := middleware.ClientCertVerifierFrom(r.Context()); verifier != nil {
+		if _, err := verifier(r.TLS, false); err != nil {
+			http.Error(w, "client certificate required", http.StatusForbidden)
+			return http.StatusForbidden
+		}
+	}
+	message, reason, outcome := "download pacing unavailable", "download_unavailable", "rejected_budget"
+	if errors.Is(err, downloadbudget.ErrTransition) {
+		message, reason, outcome = "download pacing transition unavailable", "download_transition", "rejected_transition"
+	}
+	if metrics != nil {
+		metrics.ObserveDownloadPacingSelection(outcome)
+	}
+	middleware.SetPacingReason(r.Context(), reason)
+	if !errors.Is(err, downloadbudget.ErrClosed) {
+		w.Header().Set("Retry-After", "1")
+	}
+	http.Error(w, message, http.StatusServiceUnavailable)
+	return http.StatusServiceUnavailable
+}
+
+func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, subpools *downloadbudget.SubpoolManager, compression middleware.Middleware, log *slog.Logger, metrics *observability.Metrics, wrapBudget func(*http.Request, downloadbudget.PacingBudget) downloadbudget.PacingBudget) (http.Handler, error) {
 	eligibleRoutes := make(map[[2]int]bool)
 	postRoutes := make(map[[2]int]bool)
 	proxyRoutes := make(map[[2]int]bool)
+	namedRoutes := make(map[[2]int]*namedPacingPolicy)
 	for i, server := range cfg.Servers {
 		for j, loc := range server.Locations {
 			action, err := router.ActionOf(loc)
 			if err != nil {
 				return nil, fmt.Errorf("download pacing route %d/%d: %w", i, j, err)
 			}
-			eligibleRoutes[[2]int{i, j}] = !loc.GRPC && (action == router.ActionStatic || action == router.ActionProxy)
+			eligibleRoutes[[2]int{i, j}] = router.DownloadPacingEligible(loc, action)
 			postRoutes[[2]int{i, j}] = loc.DownloadPacingPost && eligibleRoutes[[2]int{i, j}]
 			if err := validateDownloadPacingRoute(cfg, i, j, action); err != nil {
 				return nil, err
 			}
 			proxyRoutes[[2]int{i, j}] = !loc.GRPC && action == router.ActionProxy
+			if policy := namedPacingRoute(cfg, loc); policy != nil {
+				namedRoutes[[2]int{i, j}] = policy
+			}
 		}
 	}
 	normal := rtr.For(addr)
@@ -151,11 +157,122 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 		hasPlugins, ok := router.PreselectedRouteHasPlugins(r)
 		return ok && !hasPlugins
 	}
+	refuseSelected := func(w http.ResponseWriter, r *http.Request, err error) int {
+		status := refuseDownloadPacingSelection(w, r, metrics, log, err)
+		if status == http.StatusServiceUnavailable && errors.Is(err, downloadbudget.ErrTransition) {
+			si, li, ok := router.PreselectedLocation(r)
+			if !ok {
+				route := middleware.UpstreamAttemptsFrom(r.Context()).Route
+				si, li, ok = route.ServerIndex, route.LocationIndex, route.Recorded
+			}
+			if ok {
+				if policy := namedRoutes[[2]int{si, li}]; policy != nil {
+					middleware.SetPacingRouteBinding(r.Context(), "download", policy.downloadPool)
+				}
+			}
+		}
+		return status
+	}
+	deferTransition := rtr.PreselectFor(addr)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := router.PreselectedLocation(r); !ok {
+			refuseDownloadPacingSelection(w, r, metrics, log, downloadbudget.ErrScopedTransition)
+			return
+		}
+		ctx := middleware.WithPacingPreBodyRefusal(r.Context(), func(w http.ResponseWriter, r *http.Request) int {
+			return refuseSelected(w, r, downloadbudget.ErrScopedTransition)
+		})
+		selected.ServeHTTP(w, r.WithContext(ctx))
+	}))
 	paced := rtr.PreselectFor(addr)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		budget, _ := r.Context().Value(downloadPacingBudgetKey{}).(*downloadbudget.Budget)
+		selection, hasSelection := downloadbudget.SelectionFromContext(r.Context())
+		var budget downloadbudget.PacingBudget
+		var releaseSelected func()
+		var admissionErr error
+		if selection.Pacer != nil {
+			budget = selection.Pacer
+		} else if selection.Budget != nil {
+			budget = selection.Budget
+		}
+		serverIndex, locationIndex, hasRoute := router.PreselectedLocation(r)
+		if cfg.DownloadPacing != nil && cfg.DownloadPacing.Enabled && (subpools != nil || budget == nil) &&
+			hasRoute && eligibleRoutes[[2]int{serverIndex, locationIndex}] {
+			route := cfg.Servers[serverIndex].Locations[locationIndex]
+			if policy := namedRoutes[[2]int{serverIndex, locationIndex}]; policy != nil && policy.refusal(r) != 0 {
+				// The selected route owns named-pool protocol refusal, after
+				// its ordinary security and admission policies have run.
+				selected.ServeHTTP(w, r)
+				return
+			}
+			if subpools != nil && route.DownloadPacingSubpool != "" && r.Method == http.MethodHead {
+				if metrics != nil {
+					metrics.ObserveDownloadPacingSelection("bypassed_head")
+				}
+				selected.ServeHTTP(w, r)
+				return
+			}
+			pacingMethod := r.Method == http.MethodGet || r.Method == http.MethodHead ||
+				(r.Method == http.MethodPost && postRoutes[[2]int{serverIndex, locationIndex}]) ||
+				websocketx.ValidExtendedRequest(r)
+			if pacingMethod {
+				var err error
+				var bindings *downloadbudget.PoolBindings
+				if route.DownloadPacingSubpool != "" {
+					bindings = downloadbudget.GenerationPoolBindingsFrom(r.Context()).Download
+				}
+				if subpools != nil && route.DownloadPacingSubpool != "" && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
+					budget, releaseSelected, err = subpools.SelectResponseFromBindings(route.DownloadPacingSubpool, bindings)
+					if releaseSelected != nil {
+						defer releaseSelected()
+					}
+					if budget != nil && errors.Is(err, downloadbudget.ErrQueueFull) {
+						admissionErr, err = err, nil
+					}
+				} else if subpools != nil && bindings != nil {
+					budget, err = subpools.SelectFromBindings(route.DownloadPacingSubpool, bindings)
+				} else {
+					budget, err = selectDownloadPacingBudget(subpools, route)
+				}
+				if err != nil {
+					if hasSelection && selection.Lease != nil {
+						selection.Lease.Done()
+					}
+					if namedRoutes[[2]int{serverIndex, locationIndex}] != nil && route.DownloadPacingSubpool != "" {
+						if errors.Is(err, downloadbudget.ErrUnknownSubpool) {
+							err = downloadbudget.ErrTransition
+						}
+						ctx := middleware.WithPacingPreBodyRefusal(r.Context(), func(w http.ResponseWriter, r *http.Request) int {
+							return refuseSelected(w, r, err)
+						})
+						selected.ServeHTTP(w, r.WithContext(ctx))
+						return
+					}
+					middleware.SetPacingReason(r.Context(), "download_unavailable")
+					w.Header().Set("Retry-After", "1")
+					http.Error(w, "download pacing unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				if wrapBudget != nil {
+					budget = wrapBudget(r, budget)
+				}
+				selection.Pacer = budget
+				r = r.WithContext(downloadbudget.WithSelection(r.Context(), selection))
+			}
+		}
+		if budget == nil {
+			if hasSelection && selection.Err == nil && selection.Lease != nil {
+				defer selection.Lease.Done()
+			}
+			if cfg.DownloadPacing != nil && cfg.DownloadPacing.Enabled && metrics != nil {
+				metrics.ObserveDownloadPacingSelection("bypassed_scope")
+			}
+			selected.ServeHTTP(w, r)
+			return
+		}
 		pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
 			WriteTimeout: 24 * time.Hour, WaitTimeout: 24 * time.Hour,
-			PostAdmissionTimeout: 100 * time.Millisecond,
+			PostAdmissionTimeout:    100 * time.Millisecond,
+			SelectionAdmissionError: admissionErr,
+			ReleaseSelectedBudget:   releaseSelected,
 			OnPostAdmissionRefusal: func(reason string) {
 				metrics.ObserveDownloadPostAdmissionRefusal(reason)
 			},
@@ -173,12 +290,16 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 				serverIndex, locationIndex, ok := router.PreselectedLocation(r)
 				return ok && proxyRoutes[[2]int{serverIndex, locationIndex}]
 			},
-			OnSelection: func(selection middleware.DownloadPacingSelection) {
+			OnSelection: func(event middleware.DownloadPacingSelection) {
 				outcome := "unknown"
-				switch selection {
+				switch event {
 				case middleware.DownloadPacingSelected:
-					if lease, ok := r.Context().Value(downloadPacingLeaseKey{}).(*downloadbudget.UnpacedLease); ok {
-						lease.Done()
+					if selection.Lease != nil {
+						if subpools != nil {
+							selection.Lease.MarkResponsePaced()
+						} else if r.Method != http.MethodPost || selection.Pacer == nil {
+							selection.Lease.Done()
+						}
 					}
 					outcome = "selected"
 				case middleware.DownloadPacingBypassedScope:
@@ -204,10 +325,12 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 				}
 				metrics.ObserveDownloadPacingSelection(outcome)
 			},
-			RouteEligible:  eligible,
-			RouteSupported: supported,
-			HTTP3Eligible:  eligible,
-			HTTP3Contract:  &middleware.DownloadPacingHTTP3Contract{ConfiguredBurst: budget.Snapshot().Policy.Burst},
+			RouteEligible:        eligible,
+			RouteSupported:       supported,
+			RouteGETAdmission:    subpools != nil,
+			ConfiguredBurstFloor: subpools != nil,
+			HTTP3Eligible:        eligible,
+			HTTP3Contract:        &middleware.DownloadPacingHTTP3Contract{ConfiguredBurst: budget.Snapshot().Policy.Burst},
 		})
 		if err != nil {
 			if log != nil {
@@ -218,8 +341,26 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 		}
 		pacing(selected).ServeHTTP(w, r)
 	}))
+	refuseGETStart := func(w http.ResponseWriter, r *http.Request, err error) {
+		refuseSelected(w, r, err)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Context().Value(downloadPacingBudgetKey{}) == nil {
+		selection, _ := downloadbudget.SelectionFromContext(r.Context())
+		if errors.Is(selection.Err, downloadbudget.ErrScopedTransition) {
+			deferTransition.ServeHTTP(w, r)
+			return
+		}
+		if selection.Lease != nil {
+			defer selection.Lease.Done()
+			if subpools != nil && r.Method == http.MethodGet {
+				r = r.WithContext(middleware.WithDownloadGETStart(r.Context(), selection.Lease, refuseGETStart))
+			} else if err := selection.Lease.Begin(); err != nil {
+				deferTransition.ServeHTTP(w, r)
+				return
+			}
+		}
+		if selection.Budget == nil && selection.Pacer == nil &&
+			(cfg.DownloadPacing == nil || !cfg.DownloadPacing.Enabled) {
 			normal.ServeHTTP(w, r)
 			return
 		}

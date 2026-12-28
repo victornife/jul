@@ -422,6 +422,12 @@ jobs:
             -coverprofile diagnose-integration.cover \
             -run '^Test(Diagnose|SynchronousValidationRecordsAttemptWithoutNamingCachedResponse$|ProxyUnixHTTP|WAFResponseInterventionDoesNotRecordOriginAsResponder$|ResponsePhaseRejectDoesNotRecordOriginResponder$)' \
             ./internal/admin ./internal/cache ./internal/handler ./internal/waf ./internal/plugins
+          # Attribute serving and reload integration tests to the pacing packages they call.
+          go test -tags "${{ env.FULL_TAGS }}" -count=1 \
+            -coverpkg=jul/internal/downloadbudget,jul/internal/middleware,jul/internal/router,jul/internal/server \
+            -coverprofile=pacing-integration.cover \
+            -run '^Test(DownloadSubpool|UploadSubpool|PacingPublication|PacingReload|PacingStartup|DisabledPacing|UploadPacingReload|UnboundFlatPacing|WithdrawnNamedDownload|OldHandlerDoesNotCharge|NamedPacingRoutes|DownloadPacing(Factory|HTTP3Post)|UploadPacing(Factory|RouteTimer|HTTP1Early|HTTP3Uses)|PacingSubpoolsHTTP123$)' \
+            ./internal/app ./internal/server
           # Instrument the native CLI and runtime owners through actual loopback requests.
           mkdir diagnose-lean-data diagnose-waf-data
           diagnose_pkgs=jul/cmd/jul,jul/internal/admin,jul/internal/adminapi,jul/internal/app,jul/internal/diagnose,jul/internal/middleware,jul/internal/observability,jul/internal/respwriter,jul/internal/server,jul/internal/upstream,jul/internal/waf
@@ -461,6 +467,7 @@ jobs:
             askjul.cover
             mcp.cover
             diagnose-integration.cover
+            pacing-integration.cover
             diagnose-live.cover
             diagnose-lean.json
             diagnose-waf.json
@@ -519,7 +526,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for profile in cover.out askjul.cover mcp.cover diagnose-integration.cover diagnose-live.cover \
+          for profile in cover.out askjul.cover mcp.cover diagnose-integration.cover pacing-integration.cover diagnose-live.cover \
             stream-load.cover http-load.cover inspect-load.cover signed-url-policy.cover pacing-fixture-coverage.xml \
             native-coverage/windows-lean.cover native-coverage/windows-full.cover native-coverage/selective-live.cover; do
             if [[ ! -s "$profile" ]]; then
@@ -528,7 +535,7 @@ jobs:
             fi
           done
           git diff --unified=0 origin/main...HEAD -- '*.go' | python3 scripts/strip_moved_lines.py > stream-load.diff
-          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile askjul.cover --profile mcp.cover --profile diagnose-integration.cover --profile diagnose-live.cover --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover --profile native-coverage/selective-live.cover > stream-load-coverage.json
+          python3 scripts/check-added-go-coverage.py --diff stream-load.diff --profile cover.out --profile askjul.cover --profile mcp.cover --profile diagnose-integration.cover --profile pacing-integration.cover --profile diagnose-live.cover --profile stream-load.cover --profile http-load.cover --profile inspect-load.cover --profile native-coverage/windows-lean.cover --profile native-coverage/windows-full.cover --profile native-coverage/selective-live.cover > stream-load-coverage.json
       - name: enforce coverage floor
         shell: bash
         run: |
@@ -612,6 +619,7 @@ jobs:
             askjul.cover
             mcp.cover
             diagnose-integration.cover
+            pacing-integration.cover
             diagnose-live.cover
             diagnose-lean.json
             diagnose-waf.json
@@ -623,7 +631,7 @@ jobs:
       - name: upload to Codecov
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32  # v7.2.0
         with:
-          files: ./cover.out,./askjul.cover,./mcp.cover,./diagnose-integration.cover,./diagnose-live.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./native-coverage/selective-live.cover,./pacing-fixture-coverage.xml
+          files: ./cover.out,./askjul.cover,./mcp.cover,./diagnose-integration.cover,./pacing-integration.cover,./diagnose-live.cover,./signed-url-policy.cover,./stream-load.cover,./http-load.cover,./native-coverage/windows-lean.cover,./native-coverage/windows-full.cover,./native-coverage/selective-live.cover,./pacing-fixture-coverage.xml
           disable_search: true
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}

@@ -30,6 +30,11 @@ const (
 // ActionOf reports the action a location derives, as the router builds it.
 func ActionOf(loc config.LocationConfig) (string, error) { return actionOf(loc) }
 
+// DownloadPacingEligible reports whether a resolved route can pace responses.
+func DownloadPacingEligible(loc config.LocationConfig, action string) bool {
+	return !loc.GRPC && !loc.Withdrawn && (action == ActionStatic || action == ActionProxy)
+}
+
 func actionOf(loc config.LocationConfig) (string, error) {
 	switch {
 	case loc.Deny:

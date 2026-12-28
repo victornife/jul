@@ -879,6 +879,16 @@ export const LocationCacheEffectiveStateSchema = z.object({
 });
 export type LocationCacheEffectiveState = z.infer<typeof LocationCacheEffectiveStateSchema>;
 
+const RoutePacingServingSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("none") }),
+  z.object({ mode: z.literal("global"), methods: z.array(z.string()).min(1) }),
+  z.object({
+    mode: z.literal("named"),
+    pool: z.string().min(1),
+    methods: z.array(z.string()).min(1),
+  }),
+]);
+
 export const LocationProjectionSchema = z.object({
   index: z.number().default(0),
   match: z.string(),
@@ -924,6 +934,10 @@ export const LocationProjectionSchema = z.object({
   upload_admission_timeout: z.string().optional(),
   upload_read_stall_timeout: z.string().optional(),
   upload_max_duration: z.string().optional(),
+  download_pacing_subpool: z.string().optional(),
+  upload_pacing_subpool: z.string().optional(),
+  download_pacing_serving: RoutePacingServingSchema.optional(),
+  upload_pacing_serving: RoutePacingServingSchema.optional(),
   rate_limit_detail: z
     .object({
       enabled: z.boolean(),
@@ -1492,6 +1506,23 @@ const AdmissionPolicyProjectionSchema = z.object({
 });
 export type AdmissionPolicyProjection = z.infer<typeof AdmissionPolicyProjectionSchema>;
 
+const PacingSubpoolRuntimeSchema = z.object({
+  name: z.string(),
+  rate_bytes_per_second: z.number(),
+  burst_bytes: z.number(),
+  reserved_rate_bytes_per_second: z.number(),
+  waiters: z.number(),
+  outstanding: z.number(),
+  charged_bytes: z.number(),
+  waits: z.number(),
+  queue_rejected: z.number(),
+  reserved_demand_ready_events: z.number(),
+  last_reserved_demand_ready_at: z.string().optional(),
+  settled_bytes_per_second: z.number().optional(),
+  throughput_window_seconds: z.number().optional(),
+});
+export type PacingSubpoolRuntime = z.output<typeof PacingSubpoolRuntimeSchema>;
+
 export const TrafficControlsSchema = z.object({
   inspection_only: z.boolean().optional(),
   config_authority: z.enum(["managed", "file_owned"]).optional().catch(undefined),
@@ -1505,11 +1536,23 @@ export const TrafficControlsSchema = z.object({
       available: z.boolean(),
       rate_bytes_per_second: z.number(),
       burst_bytes: z.number(),
+      lend_unused_capacity: z.boolean().optional(),
+      subpools: z
+        .record(
+          z.string(),
+          z.object({
+            rate_bytes_per_second: z.number(),
+            burst_bytes: z.number(),
+            reserved_rate_bytes_per_second: z.number(),
+          }),
+        )
+        .optional(),
     })
     .optional(),
   download_pacing_runtime: z
     .object({
       enabled: z.boolean(),
+      lend_unused_capacity: z.boolean().optional(),
       post_routes: z.number(),
       rate_bytes_per_second: z.number(),
       burst_bytes: z.number(),
@@ -1521,6 +1564,7 @@ export const TrafficControlsSchema = z.object({
       waits: z.number(),
       queue_rejected: z.number(),
       post_admission_refusals: z.number(),
+      subpools: z.array(PacingSubpoolRuntimeSchema).optional(),
     })
     .optional(),
   upload_pacing: z
@@ -1528,6 +1572,17 @@ export const TrafficControlsSchema = z.object({
       enabled: z.boolean(),
       rate_bytes_per_second: z.number(),
       burst_bytes: z.number(),
+      lend_unused_capacity: z.boolean().optional(),
+      subpools: z
+        .record(
+          z.string(),
+          z.object({
+            rate_bytes_per_second: z.number(),
+            burst_bytes: z.number(),
+            reserved_rate_bytes_per_second: z.number(),
+          }),
+        )
+        .optional(),
       admission_timeout: z.string(),
       read_stall_timeout: z.string(),
       max_upload_duration: z.string(),
@@ -1536,6 +1591,7 @@ export const TrafficControlsSchema = z.object({
   upload_pacing_runtime: z
     .object({
       enabled: z.boolean(),
+      lend_unused_capacity: z.boolean().optional(),
       routes: z.number(),
       rate_bytes_per_second: z.number(),
       burst_bytes: z.number(),
@@ -1548,6 +1604,7 @@ export const TrafficControlsSchema = z.object({
       queue_rejected: z.number(),
       refusals: z.number(),
       failures: z.number(),
+      subpools: z.array(PacingSubpoolRuntimeSchema).optional(),
     })
     .optional(),
   quota_policies: z.array(QuotaPolicyProjectionSchema).optional(),
@@ -2124,6 +2181,7 @@ export const AskJulFindingContextSchema = z
       "cache.reuse_observed",
       "cache.reuse_refused_observed",
       "cache.no_evidence",
+      "traffic.decision_observed",
     ]),
     conclusion: z.enum(["observed", "likely", "unknown"]),
     freshness: z.literal("current"),
@@ -2147,6 +2205,8 @@ export const AskJulFindingContextSchema = z
               "upstream_responder",
               "cache_decision",
               "unavailable",
+              "pacing_parent_refusal",
+              "pacing_child_refusal",
             ]),
           })
           .strict(),
@@ -2431,7 +2491,11 @@ export async function previewCachePurge(
   const data = await api<CachePurgePreviewResponse>("/v1/cache/purge/preview", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ selector, include_samples: includeSamples, diagnosis_token: diagnosisToken }),
+    body: JSON.stringify({
+      selector,
+      include_samples: includeSamples,
+      diagnosis_token: diagnosisToken,
+    }),
   });
   return {
     ...data,
@@ -2752,6 +2816,7 @@ export const ConfigExplanationSchema = z.object({
   message: z.string(),
   next_action: z.string().optional(),
   documentation: z.string().optional(),
+  route_groups: z.array(z.object({ label: z.string(), routes: z.array(z.string()) })).optional(),
 });
 export type ConfigExplanation = z.infer<typeof ConfigExplanationSchema>;
 
@@ -3305,7 +3370,12 @@ export type ConfigPatch =
   | { op: "rate_limit_global_set"; rate_limit: GlobalRateLimitPatch }
   | {
       op: "download_pacing_set";
-      download_pacing: { enabled?: boolean; rate_bytes_per_second?: number; burst_bytes?: number };
+      download_pacing: {
+        enabled?: boolean;
+        rate_bytes_per_second?: number;
+        burst_bytes?: number;
+        lend_unused_capacity?: boolean;
+      };
     }
   | {
       op: "upload_pacing_set";
@@ -3313,11 +3383,49 @@ export type ConfigPatch =
         enabled?: boolean;
         rate_bytes_per_second?: number;
         burst_bytes?: number;
+        lend_unused_capacity?: boolean;
         admission_timeout?: string;
         read_stall_timeout?: string;
         max_upload_duration?: string;
       };
     }
+  | {
+      op: "download_pacing_subpool_set";
+      subpool_name: string;
+      subpool: {
+        rate_bytes_per_second?: number;
+        burst_bytes?: number;
+        reserved_rate_bytes_per_second?: number;
+      };
+    }
+  | { op: "download_pacing_subpool_remove"; subpool_name: string }
+  | {
+      op: "upload_pacing_subpool_set";
+      subpool_name: string;
+      subpool: {
+        rate_bytes_per_second?: number;
+        burst_bytes?: number;
+        reserved_rate_bytes_per_second?: number;
+      };
+    }
+  | { op: "upload_pacing_subpool_remove"; subpool_name: string }
+  | {
+      op: "download_pacing_subpool_rename" | "upload_pacing_subpool_rename";
+      subpool_name: string;
+      new_subpool_name: string;
+    }
+  | ({
+      op: "location_set_download_pacing_subpool";
+      subpool_name: string;
+      route_id?: string;
+    } & RouteTarget)
+  | ({ op: "location_clear_download_pacing_subpool"; route_id?: string } & RouteTarget)
+  | ({
+      op: "location_set_upload_pacing_subpool";
+      subpool_name: string;
+      route_id?: string;
+    } & RouteTarget)
+  | ({ op: "location_clear_upload_pacing_subpool"; route_id?: string } & RouteTarget)
   | { op: "quota_policy_set"; quota_policy: QuotaPolicyPatch }
   | { op: "quota_policy_remove"; quota_policy_name: string }
   | ({ op: "location_toggle_require_client_cert"; enabled: boolean } & RouteTarget);
@@ -4948,7 +5056,7 @@ export function inspectCache(
 export type DiagnoseQuestion = NonNullable<Diagnosis["scope"]["question"]>;
 
 export function allowsDiagnosisHandoff(question?: DiagnoseQuestion): boolean {
-  return question === undefined || question === "route" || question === "cache";
+  return question === undefined || question === "route" || question === "cache" || question === "traffic";
 }
 
 export interface DiagnoseInput {
@@ -4959,6 +5067,7 @@ export interface DiagnoseInput {
   path?: string;
   pool?: string;
   pool_scheme?: "http" | "https";
+  pacing_direction?: "download" | "upload";
   route_id?: string;
   event_id?: string;
   trace_id?: string;
@@ -5019,7 +5128,12 @@ export async function routeCorrectionProposal(
 }
 
 export async function exportWAFEvaluationContext(
-  input: { target: DiagnosisTarget; event_id: string; policy_digest: string; operator_classified_benign: boolean },
+  input: {
+    target: DiagnosisTarget;
+    event_id: string;
+    policy_digest: string;
+    operator_classified_benign: boolean;
+  },
   signal: AbortSignal,
 ): Promise<import("./diagnosis.ts").WAFEvaluationContext> {
   const data = await api<unknown>("/v1/diagnose/waf-evaluation-context", {
