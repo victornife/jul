@@ -216,6 +216,7 @@ func TestDownloadPacingH2FramingHelperErrors(t *testing.T) {
 			},
 		})
 		pw.status = http.StatusOK
+		pw.sendTimeout = time.Millisecond
 		n, err := pw.writeH2FramingCall([]byte("payload"), 7)
 		if n != 0 || !errors.Is(err, sentinel) || !errors.Is(pw.err, sentinel) {
 			t.Fatalf("n=%d err=%v pacing_err=%v", n, err, pw.err)
