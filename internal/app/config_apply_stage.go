@@ -231,6 +231,16 @@ func (c *ConfigApplyCoordinator) PlannedRestartStatus() *admin.PendingRestartSta
 	return c.plannedRestartStatus()
 }
 
+// PlannedRestartStatusOverview returns the cached planned-restart projection
+// without refreshing marker files or reparsing source configuration. Runtime
+// Overview calls this cheap path; mutation and dedicated status endpoints keep
+// using PlannedRestartStatus for authoritative synchronous refresh.
+func (c *ConfigApplyCoordinator) PlannedRestartStatusOverview() *admin.PendingRestartStatus {
+	c.applyMu.Lock()
+	defer c.applyMu.Unlock()
+	return c.plannedRestartStatus()
+}
+
 // applyStageRestart runs the stage_restart path: validates via stage preflight,
 // writes the sidecar backup+marker, then writes the candidate atomically,
 // and returns an ApplyResult without submitting a live reload.

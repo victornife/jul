@@ -499,8 +499,7 @@ func TestDownloadPacingHTTP2LargeErrorPage(t *testing.T) {
 	}
 }
 
-// This characterizes an unresolved parity gap, not desired behavior.
-func TestDownloadPacingHTTP2GeneratedOverlongMismatch(t *testing.T) {
+func TestDownloadPacingHTTP2GeneratedOverlongParity(t *testing.T) {
 	dir := t.TempDir()
 	for i := range 600 {
 		name := fmt.Sprintf("%04d-%s", i, strings.Repeat("x", 100))
@@ -566,8 +565,8 @@ func TestDownloadPacingHTTP2GeneratedOverlongMismatch(t *testing.T) {
 					received[i] = len(body)
 				})
 			}
-			if received[0] != int(downloadbudget.MaxChunk)+1000 || received[1] >= received[0] {
-				t.Fatalf("expected known parity gap: unpaced %d bytes, paced %d bytes", received[0], received[1])
+			if received[0] != int(downloadbudget.MaxChunk)+1000 || received[1] != received[0] {
+				t.Fatalf("malformed Content-Length delivery differed: unpaced %d bytes, paced %d bytes", received[0], received[1])
 			}
 		})
 	}

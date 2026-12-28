@@ -45,6 +45,417 @@ type pacingTestWriter struct {
 	flushed  int
 }
 
+func TestDownloadPacingDeferredRefusalUsesBoundedFallback(t *testing.T) {
+	policy := downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk}
+	manager, err := downloadbudget.NewSubpoolManager(policy, 4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	if err := manager.Configure(policy, []downloadbudget.SubpoolPolicy{{
+		Name:   "media",
+		Policy: policy,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	budget, err := manager.SelectGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := manager.PacingAcquireAtLeast(
+		t.Context(), downloadbudget.MaxChunk, downloadbudget.MaxChunk,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Settle(0) }()
+
+	pacing, err := DownloadPacing(budget, DownloadPacingOptions{
+		WriteTimeout:      time.Second,
+		WaitTimeout:       10 * time.Millisecond,
+		RouteGETAdmission: true,
+		OnSelection:       func(DownloadPacingSelection) {},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := bytes.Repeat([]byte("x"), 8<<10)
+	handler := pacing(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write(body)
+	}))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := downloadbudget.WithSelection(
+			r.Context(), downloadbudget.Selection{Pacer: budget},
+		)
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	}))
+	defer server.Close()
+	response, err := server.Client().Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responseBody, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil || response.StatusCode != http.StatusForbidden ||
+		!bytes.Equal(responseBody, body) {
+		t.Fatalf("status=%d body=%d error=%v, want %d with full refusal body",
+			response.StatusCode, len(responseBody), readErr, http.StatusForbidden)
+	}
+}
+
+type testPacingGrant struct {
+	size    int64
+	settled int64
+}
+
+func (g *testPacingGrant) Size() int64 { return g.size }
+func (g *testPacingGrant) Settle(written int64) error {
+	g.settled += written
+	return nil
+}
+
+type testPacingBudget struct {
+	acquire func(context.Context, int64, int64) (downloadbudget.PacingGrant, error)
+}
+
+func (b testPacingBudget) PacingAcquire(context.Context, int64) (downloadbudget.PacingGrant, error) {
+	return nil, errors.New("unexpected acquire")
+}
+func (b testPacingBudget) PacingAcquireAtLeast(
+	ctx context.Context, want, minimum int64,
+) (downloadbudget.PacingGrant, error) {
+	return b.acquire(ctx, want, minimum)
+}
+func (b testPacingBudget) PacingAcquireFramed(
+	ctx context.Context, want int64,
+) (downloadbudget.PacingGrant, error) {
+	return b.acquire(ctx, want, want)
+}
+func (testPacingBudget) PacingReserveTransfer() (downloadbudget.PacingTransferSlot, error) {
+	return nil, errors.New("not implemented")
+}
+func (testPacingBudget) PacingProtectMinimumBurst(int64) (downloadbudget.PacingBurstLease, error) {
+	return nil, errors.New("not implemented")
+}
+func (testPacingBudget) Snapshot() downloadbudget.Snapshot { return downloadbudget.Snapshot{} }
+
+func newFramingTestWriter(
+	t *testing.T,
+	raw *pacingTestWriter,
+	budget downloadbudget.PacingBudget,
+) *downloadPacingWriter {
+	t.Helper()
+	pw := &downloadPacingWriter{
+		ResponseWriter: raw,
+		ctx:            context.Background(),
+		budget:         budget,
+		opts: DownloadPacingOptions{
+			WriteTimeout: time.Second,
+			WaitTimeout:  20 * time.Millisecond,
+		},
+		controller: http.NewResponseController(raw),
+		h2:         true,
+		h2Length:   -1,
+		h3Length:   -1,
+	}
+	pw.deadlines = newPacingDeadlines(pw.ctx, pw.controller, time.Time{}, false)
+	t.Cleanup(pw.deadlines.close)
+	return pw
+}
+
+func TestDownloadPacingH2FramingHelperErrors(t *testing.T) {
+	t.Run("zero declaration retains ambiguous native charge", func(t *testing.T) {
+		sentinel := errors.New("native framing error")
+		raw := pacingWriter()
+		raw.write = func([]byte) (int, error) { return 0, sentinel }
+		grant := &testPacingGrant{size: 1}
+		pw := newFramingTestWriter(t, raw, testPacingBudget{
+			acquire: func(_ context.Context, want, minimum int64) (downloadbudget.PacingGrant, error) {
+				if want != 1 || minimum != 1 {
+					t.Fatalf("grant want=%d minimum=%d", want, minimum)
+				}
+				return grant, nil
+			},
+		})
+		pw.h2Length = 0
+		n, err := pw.writeH2FramingCall([]byte("x"))
+		if n != 0 || !errors.Is(err, sentinel) || !errors.Is(pw.err, sentinel) || grant.settled != 1 {
+			t.Fatalf("n=%d err=%v pacing_err=%v settled=%d",
+				n, err, pw.err, grant.settled)
+		}
+	})
+
+	t.Run("native length rejection refunds reserved bytes", func(t *testing.T) {
+		sentinel := errors.New(errPacingHTTP2ContentLength.Error())
+		raw := pacingWriter()
+		raw.write = func([]byte) (int, error) { return 0, sentinel }
+		grant := &testPacingGrant{size: 7}
+		pw := newFramingTestWriter(t, raw, testPacingBudget{
+			acquire: func(context.Context, int64, int64) (downloadbudget.PacingGrant, error) {
+				return grant, nil
+			},
+		})
+		pw.status = http.StatusOK
+		pw.h2Length = 3
+		_, err := pw.writeH2FramingCall([]byte("payload"))
+		if !errors.Is(err, sentinel) || grant.settled != 0 || !pw.h2Rejected || pw.err != nil {
+			t.Fatalf("err=%v settled=%d", err, grant.settled)
+		}
+	})
+
+	t.Run("refusal acquisition falls back unbudgeted", func(t *testing.T) {
+		raw := pacingWriter()
+		pw := newFramingTestWriter(t, raw, testPacingBudget{
+			acquire: func(context.Context, int64, int64) (downloadbudget.PacingGrant, error) {
+				return nil, downloadbudget.ErrQueueFull
+			},
+		})
+		pw.status, pw.beforeGETAdmission = http.StatusForbidden, true
+		n, err := pw.writeH2FramingCall([]byte("denied"))
+		if err != nil || n != 6 || raw.body.String() != "denied" ||
+			!pw.unbudgetedRefusal || pw.err != nil {
+			t.Fatalf("n=%d err=%v body=%q pacing_err=%v fallback=%t",
+				n, err, raw.body.String(), pw.err, pw.unbudgetedRefusal)
+		}
+	})
+
+	t.Run("success acquisition error fails closed", func(t *testing.T) {
+		raw := pacingWriter()
+		sentinel := errors.New("queue unavailable")
+		pw := newFramingTestWriter(t, raw, testPacingBudget{
+			acquire: func(context.Context, int64, int64) (downloadbudget.PacingGrant, error) {
+				return nil, sentinel
+			},
+		})
+		pw.status = http.StatusOK
+		pw.sendTimeout = time.Millisecond
+		n, err := pw.writeH2FramingCall([]byte("payload"))
+		if n != 0 || !errors.Is(err, sentinel) || !errors.Is(pw.err, sentinel) {
+			t.Fatalf("n=%d err=%v pacing_err=%v", n, err, pw.err)
+		}
+	})
+
+	t.Run("send timeout keeps its cause", func(t *testing.T) {
+		raw := pacingWriter()
+		pw := newFramingTestWriter(t, raw, testPacingBudget{
+			acquire: func(ctx context.Context, _, _ int64) (downloadbudget.PacingGrant, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		})
+		pw.sendTimeout = time.Millisecond
+		n, err := pw.writeH2FramingCall([]byte("payload"))
+		if n != 0 || !errors.Is(err, context.DeadlineExceeded) ||
+			!errors.Is(pw.err, context.DeadlineExceeded) {
+			t.Fatalf("n=%d err=%v pacing_err=%v", n, err, pw.err)
+		}
+	})
+
+}
+
+func TestDownloadPacingHTTP2FramedWritesAcrossBudgets(t *testing.T) {
+	const burst = downloadbudget.MaxChunk
+	for _, path := range []struct {
+		name      string
+		rate      int64
+		length    int
+		first     int
+		second    int
+		wantBytes int
+		wantError bool
+	}{
+		{
+			name: "large valid write", rate: 10 << 20, length: 160 << 10,
+			first: 160 << 10, wantBytes: 160 << 10,
+		},
+		{
+			name: "implicit serialization then rejected write", rate: 1, length: 128 << 10,
+			first: int(burst), second: 160 << 10, wantBytes: int(burst), wantError: true,
+		},
+		{
+			name: "burst remains bounded", rate: 1, length: 160 << 10,
+			first: 160 << 10, wantBytes: int(burst), wantError: true,
+		},
+	} {
+		for _, scope := range []string{"flat", "global", "named"} {
+			t.Run(path.name+"/"+scope, func(t *testing.T) {
+				policy := downloadbudget.Policy{Rate: path.rate, Burst: burst}
+				var budget downloadbudget.PacingBudget
+				if scope == "flat" {
+					flat, err := downloadbudget.New(policy, 8, 8)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(flat.Close)
+					budget = flat
+				} else {
+					manager, err := downloadbudget.NewSubpoolManager(policy, 8, 8)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(manager.Close)
+					setup := downloadbudget.Policy{Rate: 10 << 20, Burst: burst}
+					if err := manager.Configure(policy, []downloadbudget.SubpoolPolicy{{
+						Name: "media", Policy: setup,
+					}}); err != nil {
+						t.Fatal(err)
+					}
+					if scope == "named" {
+						budget, err = manager.Select("media")
+					} else {
+						budget, err = manager.SelectGlobal()
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					// Fill the newly installed named pool before reducing its rate.
+					deadline := time.Now().Add(time.Second)
+					for budget.Snapshot().AvailableBytes < burst && time.Now().Before(deadline) {
+						time.Sleep(time.Millisecond)
+					}
+					if budget.Snapshot().AvailableBytes < burst {
+						t.Fatal("initial burst did not fill")
+					}
+					if err := manager.Configure(policy, []downloadbudget.SubpoolPolicy{{
+						Name: "media", Policy: policy,
+					}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				pacing, err := DownloadPacing(budget, DownloadPacingOptions{
+					WriteTimeout: time.Second, WaitTimeout: 250 * time.Millisecond,
+					RouteGETAdmission: true, ConfiguredBurstFloor: scope != "flat",
+					OnSelection: func(DownloadPacingSelection) {},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				action := pacing(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if !AdmitDownloadDeliveryGET(w, r) {
+						return
+					}
+					w.Header().Set("Content-Length", strconv.Itoa(path.length))
+					_, _ = w.Write(bytes.Repeat([]byte("x"), path.first))
+					if path.second != 0 {
+						n, err := w.Write(bytes.Repeat([]byte("y"), path.second))
+						if n != 0 || !isHTTP2ContentLengthError(err) {
+							t.Errorf("rejected write returned %d, %v", n, err)
+						}
+					}
+				}))
+				settled := make(chan struct{})
+				server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					defer close(settled)
+					ctx := downloadbudget.WithSelection(r.Context(), downloadbudget.Selection{Pacer: budget})
+					action.ServeHTTP(w, r.WithContext(ctx))
+				}))
+				server.EnableHTTP2 = true
+				server.StartTLS()
+				defer server.Close()
+				client := server.Client()
+				client.Timeout = 2 * time.Second
+
+				response, err := client.Get(server.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, readErr := io.ReadAll(response.Body)
+				_ = response.Body.Close()
+				<-settled
+				if response.ProtoMajor != 2 || response.StatusCode != http.StatusOK ||
+					!bytes.Equal(body, bytes.Repeat([]byte("x"), path.wantBytes)) ||
+					(readErr != nil) != path.wantError {
+					t.Fatalf("response: %s %d body=%d, error=%v", response.Proto, response.StatusCode, len(body), readErr)
+				}
+				if got := budget.Snapshot().ChargedBytes; got != uint64(path.wantBytes) {
+					t.Fatalf("charged=%d want=%d", got, path.wantBytes)
+				}
+			})
+		}
+	}
+}
+
+func TestDownloadPacingHTTP2FramedAdmissionAfterPartialGrant(t *testing.T) {
+	const declared = downloadbudget.MaxChunk + 1000
+	payload := bytes.Repeat([]byte("x"), int(declared))
+	policy := downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk}
+	for _, status := range []int{http.StatusOK, http.StatusForbidden} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			manager, err := downloadbudget.NewSubpoolManager(policy, 8, 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			if err := manager.Configure(policy, []downloadbudget.SubpoolPolicy{{
+				Name:   "media",
+				Policy: policy,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			budget, err := manager.SelectGlobal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			held, err := manager.PacingAcquireAtLeast(
+				t.Context(), downloadbudget.MaxChunk, downloadbudget.MaxChunk,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = held.Settle(0) }()
+			pacing, err := DownloadPacing(budget, DownloadPacingOptions{
+				WriteTimeout:         time.Second,
+				WaitTimeout:          10 * time.Millisecond,
+				RouteGETAdmission:    true,
+				ConfiguredBurstFloor: true,
+				OnSelection:          func(DownloadPacingSelection) {},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			action := pacing(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", strconv.Itoa(int(declared)))
+				w.WriteHeader(status)
+				_, _ = w.Write(payload)
+			}))
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx := downloadbudget.WithSelection(
+					r.Context(), downloadbudget.Selection{Pacer: budget},
+				)
+				action.ServeHTTP(w, r.WithContext(ctx))
+			}))
+			server.EnableHTTP2 = true
+			server.StartTLS()
+			defer server.Close()
+
+			response, requestErr := server.Client().Get(server.URL)
+			var body []byte
+			var readErr error
+			if response != nil {
+				body, readErr = io.ReadAll(response.Body)
+				_ = response.Body.Close()
+			}
+			if status == http.StatusForbidden {
+				if requestErr != nil || readErr != nil || response.StatusCode != status ||
+					!bytes.Equal(body, payload) {
+					t.Fatalf("refusal: status=%v body=%d request=%v read=%v",
+						func() any {
+							if response == nil {
+								return nil
+							}
+							return response.StatusCode
+						}(), len(body), requestErr, readErr)
+				}
+				return
+			}
+			if requestErr == nil && readErr == nil && bytes.Equal(body, payload) {
+				t.Fatal("successful response bypassed exhausted framing credit")
+			}
+		})
+	}
+}
+
 func (w *pacingTestWriter) Header() http.Header { return w.header }
 func (w *pacingTestWriter) WriteHeader(s int) {
 	w.statuses = append(w.statuses, s)

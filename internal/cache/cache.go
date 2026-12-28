@@ -2256,7 +2256,7 @@ func (c *Cache) serveWithOutcome(w http.ResponseWriter, r *http.Request, e *Entr
 		if bodyReader != nil {
 			_, _ = copyWithPooledBuffer(w, bodyReader)
 		} else {
-			_, _ = respwriter.WriteBody(w, r, e.Body)
+			_, _ = respwriter.WriteBufferedBody(w, r, e.Body)
 		}
 	}
 	return true, true

@@ -14,7 +14,7 @@
 - [Variants](#variants)
 - [How a release is produced](#how-a-release-is-produced)
 - [Release candidates](#release-candidates)
-- [Published v2.5.0 verification](#published-v250-verification)
+- [v2.5.0 release verification](#v250-release-verification)
 - [Published v2.4.0 verification](#published-v240-verification)
 - [Verifying a download](#verifying-a-download)
 - [Installing](#installing)
@@ -102,18 +102,20 @@ starting point: before publication they must be reconciled with `CHANGELOG.md`,
 the current security/status/known-limitations documents, and the actual
 artifacts produced for the tagged SHA.
 
-## Published v2.5.0 verification
+## v2.5.0 release verification
 
-The stable [v2.5.0 release record](https://github.com/victornife/jul/releases/tag/v2.5.0) lists its source commit,
-tagged release gates and native package verification. It publishes the twelve
-Linux, macOS and Windows amd64/arm64 lean and full archives, their checksum
-sidecars and `SHA256SUMS`.
+The [v2.5.0 changelog](../CHANGELOG.md#250---2026-12-29) describes the release
+scope, including opt-in [browser-agent traffic policies](agent-traffic.md),
+[named pacing pools](download-pacing.md), Wasm download-pacing compatibility
+and Console fixes. Ask Jul and Jul MCP require separate source-build tags.
+Feature maturity and qualification are tracked in [Feature status](status.md).
 
-This release adds optional [browser-agent traffic policies](agent-traffic.md)
-and [named pacing pools](download-pacing.md). Ask Jul and Jul MCP require
-separate build tags outside the packaged lean/full profiles. The package checks
-cover archive and binary provenance, SBOM, native startup, upgrade and rollback.
-Each feature retains the maturity and qualification scope in [Feature status](status.md).
+The [GitHub release record](https://github.com/victornife/jul/releases/tag/v2.5.0)
+is the source for the reviewed commit and links to the tag workflow and native
+package verification. Before publication, verify all twelve Linux, macOS and
+Windows amd64/arm64 archives across lean and full, their checksum sidecars and
+`SHA256SUMS`. The native gate checks the actual draft downloads, archive and
+binary provenance, SBOMs, package identity, startup, upgrade and rollback.
 
 ## Published v2.4.0 verification
 
@@ -121,7 +123,6 @@ Stable [v2.4.0](https://github.com/victornife/jul/releases/tag/v2.4.0) was
 published **2026-12-03T17:29:45Z** from source
 `5cae0fddf9fafdb3797ffd7987d01faf7e490352`; annotated tag object
 `210d5cbe880b0d2fafafce1150957dcfabd1af27` resolves to that commit. The
-This is the historical v2.4.0 package record. The
 [tag release run](https://github.com/victornife/jul/actions/runs/47137003719)
 passed all 16 jobs, including preflight, full build/test, the five-minute
 release smoke, twelve platform/profile builds and draft creation.
@@ -344,9 +345,9 @@ Before creating any tag:
 4. push the immutable tag;
 5. review the resulting draft release, assets, checksums, SBOMs, attestations and
    soak artifact before any publication decision;
-6. for the new stable release, update the tag in [Verifying a download](#verifying-a-download).
-   Put the exact source SHA and verification links in the GitHub release record.
-   The recipes require the operator to provide that SHA.
+6. record the exact source SHA and links to the passing tag and six-platform
+   native verification runs in the GitHub release notes before publication.
+   The [download recipes](#verifying-a-download) take the reviewed SHA as an input.
 
 ## Verifying a download
 
@@ -402,8 +403,10 @@ older binary and review its output before sharing it.
 ### Linux and macOS (Bash)
 
 Adjust `os` (`linux` or `darwin`), `arch` (`amd64` or `arm64`), `profile`
-(`full` or `lean`), and `config` for your host. Copy the exact `commit` from
-the release record. For another reviewed release, also replace `tag`.
+(`full` or `lean`), and `config` for your host. Before running the recipe,
+set `JUL_RELEASE_SOURCE` to the exact commit from the reviewed release record
+with `export JUL_RELEASE_SOURCE='<source SHA>'`. For another release, update
+`tag` as well.
 
 ```bash
 (
@@ -423,9 +426,9 @@ the release record. For another reviewed release, also replace `tag`.
 
   # 1. Select the reviewed release identity and exact host/profile archive.
   tag='v2.5.0'
-  commit='' # Copy the exact source SHA from the release record.
+  commit="${JUL_RELEASE_SOURCE:-}"
   if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
-    printf 'error: copy the 40-character source commit from the release record\n' >&2
+    printf 'error: set JUL_RELEASE_SOURCE to the 40-character source commit from the release record\n' >&2
     exit 1
   fi
   os=linux arch=amd64 profile=full # os: linux|darwin; arch: amd64|arm64; profile: full|lean
@@ -506,8 +509,9 @@ PY
 ### Windows (PowerShell)
 
 Adjust `$arch` (`amd64` or `arm64`), `$buildProfile` (`full` or `lean`), and
-`$config` for your host. Copy the exact `$commit` from the release record. For
-another reviewed release, also replace `$tag`.
+`$config` for your host. Before running the recipe, set the exact commit from
+the reviewed release record with `$env:JUL_RELEASE_SOURCE = '<source SHA>'`.
+For another release, update `$tag` as well.
 
 ```powershell
 & {
@@ -530,9 +534,9 @@ another reviewed release, also replace `$tag`.
 
   # 1. Select the reviewed release identity and exact host/profile archive.
   $tag = 'v2.5.0'
-  $commit = '' # Copy the exact source SHA from the release record.
+  $commit = $env:JUL_RELEASE_SOURCE
   if ($commit -cnotmatch '^[0-9a-f]{40}$') {
-    throw 'Copy the 40-character source commit from the release record'
+    throw 'Set JUL_RELEASE_SOURCE to the 40-character source commit from the release record'
   }
   $arch = 'amd64'                            # amd64 or arm64
   $buildProfile = 'full'                     # full or lean

@@ -96,8 +96,8 @@ the WAF section below. On v2.2.0 or an older package, apply the interim measures
   emission or a physical link rate. POST response pacing is opt-in per route
   and shares the process-wide download budget. Flat upload pacing has 15/15
   loopback scenarios, including 2 GiB HTTP/1.1, HTTP/2 and HTTP/3 transfers;
-  this evidence is limited to the lab. Named pools were added in v2.5.0. Quotas and early admission remain limited
-  to recorded local workload evidence; production/staging and live managed-edge
+  this evidence is limited to the lab. Named pools are scoped separately.
+  Quotas and early admission remain limited to recorded local workload evidence; production/staging and live managed-edge
   qualification are open. WebSocket Extended CONNECT and native HTTP/3
   upstream support do not inherit HTTP protocol GA/soak evidence; native
   HTTP/2 upstream support remains deferred under #741. Explicit-loopback
@@ -139,8 +139,8 @@ the WAF section below. On v2.2.0 or an older package, apply the interim measures
   constrained-link matrix for download pacing was run on an earlier #764
   feature head. The merged #772 upload qualification records 15/15 loopback
   scenarios, including 2 GiB HTTP/1.1, HTTP/2 and HTTP/3 transfers; these are
-  lab results with deployment-specific qualification still open. v2.5.0
-  adds optional named hard-capped pools, reserved demand and lending.
+  lab results with deployment-specific qualification still open. The optional
+  named hard-capped pools, reserved demand and lending are in the v2.5.0 scope.
   The scheduler remains process-local. See
   [download pacing](download-pacing.md) and [upload pacing](upload-pacing.md).
 

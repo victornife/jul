@@ -12,9 +12,16 @@ import { ConfirmDialog } from "@/components/ConfirmDialog.tsx";
 import { ConsoleHealthBadge } from "@/features/observability/ConsoleHealthBadge.tsx";
 import { CommandPalette, type CommandItem } from "@/app/CommandPalette.tsx";
 import { openCommandPalette } from "@/app/commandPaletteBus.ts";
-import { fetchOverview, type CertRisk, type ConfigAuthority } from "@/api/client.ts";
+import {
+  fetchOverview,
+  fetchTLS,
+  type CertProjection,
+  type CertRisk,
+  type ConfigAuthority,
+} from "@/api/client.ts";
 import { OidcSession } from "@/auth/OidcSession.tsx";
 import { usePermission } from "@/auth/usePermission.ts";
+import { certificateHasNoLiveData, certificateIdentity } from "@/lib/certificates.ts";
 
 type NavLayout = "top" | "side";
 
@@ -403,41 +410,93 @@ function NavLinks({
 }
 
 // CertAlertBanner shows a persistent alert at the top of every page when
-// certificates are expired or expiring soon. It is dismissible per session.
-function CertAlertBanner({ certRisk }: { readonly certRisk: CertRisk | undefined }) {
-	const navigate = useNavigate();
-	const [dismissed, setDismissed] = useState(false);
+// certificates need attention. It is dismissible per session.
+export function CertAlertBanner({ certRisk }: { readonly certRisk: CertRisk | undefined }) {
+  const navigate = useNavigate();
+  const [dismissed, setDismissed] = useState(false);
+  const hasRisk = Boolean(
+    certRisk && (certRisk.expired > 0 || certRisk.expiring_soon > 0 || certRisk.errors > 0),
+  );
+  const { data: certificates } = useQuery({
+    queryKey: [
+      "tls",
+      certRisk?.count,
+      certRisk?.expired,
+      certRisk?.expiring_soon,
+      certRisk?.errors,
+    ],
+    queryFn: fetchTLS,
+    enabled: hasRisk && !dismissed,
+    refetchInterval: hasRisk && !dismissed ? 5_000 : false,
+  });
 
-	if (dismissed || !certRisk) return null;
+  if (dismissed || !certRisk) return null;
 
-	let text: string;
-	let tone = "";
-	if (certRisk.expired > 0) {
-		text = `${String(certRisk.expired)} certificate${certRisk.expired > 1 ? "s" : ""} expired`;
-		if (certRisk.expiring_soon > 0) {
-			text += `, ${String(certRisk.expiring_soon)} expiring ≤ 7d`;
-		}
-		tone = "bg-jul-danger/15 text-jul-danger border-jul-danger/40";
-	} else if (certRisk.expiring_soon > 0) {
-		text = `${String(certRisk.expiring_soon)} certificate${certRisk.expiring_soon > 1 ? "s" : ""} expiring within 7d`;
-		tone = "bg-jul-warning/15 text-jul-warning border-jul-warning/40";
-	} else if (certRisk.errors > 0) {
-		text = `${String(certRisk.errors)} certificate${certRisk.errors > 1 ? "s" : ""} with no live data`;
-		tone = "bg-jul-warning/15 text-jul-warning border-jul-warning/40";
-	} else {
-		return null;
-	}
+  let text: string;
+  let tone = "";
+  let affected: CertProjection[] = [];
+  if (certRisk.expired > 0) {
+    text = `${String(certRisk.expired)} certificate${certRisk.expired > 1 ? "s" : ""} expired`;
+    if (certRisk.expiring_soon > 0) {
+      text += `, ${String(certRisk.expiring_soon)} expiring ≤ 7d`;
+    }
+    affected =
+      certificates?.filter((cert) => cert.days_left !== undefined && cert.days_left < 0) ?? [];
+    tone = "bg-jul-danger/15 text-jul-danger border-jul-danger/40";
+  } else if (certRisk.expiring_soon > 0) {
+    text = `${String(certRisk.expiring_soon)} certificate${certRisk.expiring_soon > 1 ? "s" : ""} expiring within 7d`;
+    affected =
+      certificates?.filter(
+        (cert) => cert.days_left !== undefined && cert.days_left >= 0 && cert.days_left <= 7,
+      ) ?? [];
+    tone = "bg-jul-warning/15 text-jul-warning border-jul-warning/40";
+  } else if (certRisk.errors > 0) {
+    affected =
+      certificates?.filter((cert) => certificateHasNoLiveData(cert) || Boolean(cert.error)) ?? [];
+    const allAffectedLackLiveData = affected.length > 0 && affected.every(certificateHasNoLiveData);
+    text = `${String(certRisk.errors)} certificate${certRisk.errors > 1 ? "s" : ""} ${
+      allAffectedLackLiveData ? "with no live data" : "with errors or no live data"
+    }`;
+    tone = "bg-jul-warning/15 text-jul-warning border-jul-warning/40";
+  } else {
+    return null;
+  }
 
-	return (
-		<div className={`border-b ${tone} px-6 py-2 text-xs font-medium flex items-center justify-between`} role="alert">
-			<span>
-				{text}. <button className="underline" onClick={() => { void navigate("/tls"); }}>Review →</button>
-			</span>
-			<button type="button" onClick={() => { setDismissed(true); }} className="text-xs opacity-60 hover:opacity-100" aria-label="Dismiss alert">
-				✕
-			</button>
-		</div>
-	);
+  const identities = affected.map(certificateIdentity);
+  const affectedText =
+    identities.length > 3
+      ? `${identities.slice(0, 3).join(", ")} and ${String(identities.length - 3)} more`
+      : identities.join(", ");
+
+  return (
+    <div
+      className={`border-b ${tone} px-6 py-2 text-xs font-medium flex items-center justify-between`}
+      role="alert"
+    >
+      <span>
+        {text}
+        {affectedText ? `: ${affectedText}` : ""}.{" "}
+        <button
+          className="underline"
+          onClick={() => {
+            void navigate("/tls");
+          }}
+        >
+          Review →
+        </button>
+      </span>
+      <button
+        type="button"
+        onClick={() => {
+          setDismissed(true);
+        }}
+        className="text-xs opacity-60 hover:opacity-100"
+        aria-label="Dismiss alert"
+      >
+        ✕
+      </button>
+    </div>
+  );
 }
 
 // RestartRequiredBanner shows a persistent amber notice at the top of every
@@ -498,11 +557,11 @@ function ConfigAuthorityBanner({ authority }: { readonly authority: ConfigAuthor
 	} else if (authority.config_state === "managed_drift") {
 		text = "Managed configuration has drifted from an external edit — writes are refused until you adopt or restore the file.";
 		tone = "bg-jul-warning/15 text-jul-warning border-jul-warning/40";
-		cta = { label: "Review and adopt →", to: "/config" };
+		cta = { label: "Review and adopt →", to: "/config?adopt=1" };
 	} else if (authority.config_state === "managed_unadopted") {
 		text = "Managed configuration has not been adopted yet — writes are refused until an explicit one-time adoption.";
 		tone = "bg-jul-warning/15 text-jul-warning border-jul-warning/40";
-		cta = { label: "Adopt now →", to: "/config" };
+		cta = { label: "Adopt now →", to: "/config?adopt=1" };
 	} else if (authority.config_state === "managed_inconsistent") {
 		text = `Managed baseline is inconsistent (${authority.config_inconsistent_reason ?? "unknown reason"}) — writes are refused; investigate before proceeding.`;
 		tone = "bg-jul-danger/15 text-jul-danger border-jul-danger/40";
@@ -537,7 +596,7 @@ export function Layout() {
 
   const { has } = usePermission();
   const { data: overview } = useQuery({
-    queryKey: ["console-version"],
+    queryKey: ["overview"],
     enabled: has("status:read"),
     queryFn: fetchOverview,
     refetchInterval: 30000, // version changes rarely, poll every 30s
@@ -638,8 +697,8 @@ export function Layout() {
   }
 
   return (
-    <div className="flex h-screen flex-col bg-jul-bg text-jul-text">
-      <header className="flex flex-wrap items-center gap-4 border-b border-jul-border bg-jul-surface px-4 py-3 sm:px-6">
+    <div className="flex h-screen flex-col overflow-hidden bg-jul-bg text-jul-text">
+      <header className="flex shrink-0 flex-wrap items-center gap-4 border-b border-jul-border bg-jul-surface px-4 py-3 sm:px-6">
         <span className="font-bold tracking-wide text-jul-accent">{product}</span>
         {version && <span className="text-xs text-jul-muted">v{version}</span>}
         <div className="ml-auto flex min-w-0 flex-wrap items-center gap-4">
@@ -650,7 +709,7 @@ export function Layout() {
       <CertAlertBanner certRisk={certRisk} />
       <RestartRequiredBanner subsystems={pendingRestart} />
       <ConfigAuthorityBanner authority={authority} />
-      <main className="min-w-0 flex-1 overflow-auto p-4 sm:p-6">
+      <main className="min-h-0 min-w-0 flex-1 overflow-auto p-4 sm:p-6">
         <Outlet />
       </main>
       <footer className="border-t border-jul-border px-6 py-2 text-[10px] text-jul-muted">

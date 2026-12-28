@@ -37,6 +37,9 @@
 #   go run scripts/burn-in-backend.go -port 8082  # HTTP backend :8082 (health)
 #   go run scripts/stream-echo.go -port 55432      # TCP echo backend :55432 for [[stream]]
 #   go run scripts/grpc-echo-server.go             # gRPC backend :50051 for transcoding/passthrough
+#   python examples/download-pacing/pool_origin.py 18081  # pacing exports
+#   python examples/download-pacing/pool_origin.py 18082  # pacing media
+#   python examples/download-pacing/pool_origin.py 18083  # pacing direct-global
 #
 # Known-external-dependency blocks (config is valid and "activated"; the
 # runtime call will only fully succeed with the named external service up):
@@ -58,6 +61,7 @@ worker_threads = "auto"
 log_level = "info"
 log_format = "json"
 shutdown_timeout = "30s"
+config_authority = "managed"
 
 # ---------------------------------------------------------------------------
 # Observability: tracing, metrics tuning, structured multi-sink access log.
@@ -171,6 +175,56 @@ burst = 400
 max_conns = 2048
 
 # ---------------------------------------------------------------------------
+# Download/upload pacing: independent process-wide parents with named pools.
+# The dedicated :8084 routes below bind the pools without crossing the
+# plugin-bearing :8080 feature route.
+# ---------------------------------------------------------------------------
+[download_pacing]
+enabled = true
+rate_bytes_per_second = 4000000
+burst_bytes = 1048576
+lend_unused_capacity = true
+
+  [download_pacing.subpools.media]
+  rate_bytes_per_second = 3000000
+  burst_bytes = 524288
+  reserved_rate_bytes_per_second = 2400000
+
+  [download_pacing.subpools.exports]
+  rate_bytes_per_second = 3000000
+  burst_bytes = 524288
+  reserved_rate_bytes_per_second = 1600000
+
+[upload_pacing]
+enabled = true
+rate_bytes_per_second = 4000000
+burst_bytes = 1048576
+lend_unused_capacity = true
+
+  [upload_pacing.subpools.media]
+  rate_bytes_per_second = 3000000
+  burst_bytes = 524288
+  reserved_rate_bytes_per_second = 2400000
+
+  [upload_pacing.subpools.exports]
+  rate_bytes_per_second = 3000000
+  burst_bytes = 524288
+  reserved_rate_bytes_per_second = 1600000
+
+# A local, no-fetch browser-agent policy. This makes the observation panel
+# available immediately; replace the fixture key before production use.
+[agent_traffic.browser]
+mode = "observe"
+
+  [[agent_traffic.browser.signers]]
+  directory = "https://agent.example/.well-known/http-message-signatures-directory"
+  public_keys = ["11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"]
+
+  [[agent_traffic.browser.networks]]
+  cidr = "127.0.0.0/8"
+  asn = 64512
+
+# ---------------------------------------------------------------------------
 # Response cache: memory + disk tiers, stale-while-revalidate, stale-if-error.
 # ---------------------------------------------------------------------------
 [cache]
@@ -258,6 +312,19 @@ servers = [
   max_fails                         = 3
   fail_timeout                       = "10s"
   circuit_half_open_probes            = 1
+
+# Fixed origins for the named-pool and direct-global pacing comparison on :8084.
+[[upstreams]]
+name = "pacing_exports"
+servers = ["127.0.0.1:18081"]
+
+[[upstreams]]
+name = "pacing_media"
+servers = ["127.0.0.1:18082"]
+
+[[upstreams]]
+name = "pacing_direct"
+servers = ["127.0.0.1:18083"]
 
 # Backend reached over outbound mutual TLS.
 [[upstreams]]
@@ -669,6 +736,42 @@ server_names = ["example.com"]
 listen = "0.0.0.0:8090"
 server_names = ["example.com"]
 redirect_https = 308
+
+# ---------------------------------------------------------------------------
+# Server 7 — plugin-free pacing/subpool and browser-agent traffic showcase.
+# ---------------------------------------------------------------------------
+[[servers]]
+listen = "127.0.0.1:8084"
+server_names = ["localhost"]
+client_max_body_size = "16m"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/media/" }
+  proxy_pass = "http://pacing_media"
+  download_pacing_subpool = "media"
+  agent_traffic = "browser"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/exports/" }
+  proxy_pass = "http://pacing_exports"
+  download_pacing_subpool = "exports"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/upload-media/" }
+  proxy_pass = "http://pacing_media"
+  upload_pacing_methods = ["POST", "PUT"]
+  upload_pacing_subpool = "media"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/upload-exports/" }
+  proxy_pass = "http://pacing_exports"
+  upload_pacing_methods = ["POST", "PUT"]
+  upload_pacing_subpool = "exports"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/direct/" }
+  proxy_pass = "http://pacing_direct"
+  upload_pacing_methods = ["POST", "PUT"]
 
 # ---------------------------------------------------------------------------
 # L4 stream proxy (requires the `stream` build tag): TCP LB, TLS SNI routing,

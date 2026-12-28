@@ -1133,7 +1133,7 @@ func TestReturningOwnerEntersByteQueueBeforeCallerResumes(t *testing.T) {
 	if err := a.start(req); err != nil {
 		t.Fatal(err)
 	}
-	grant, err := a.parent.acquireEnrolled(ctx, MaxChunk, MaxChunk, false, req.source, false, "", 0, false, req.waiter)
+	grant, err := a.parent.acquireEnrolled(ctx, MaxChunk, MaxChunk, false, req.source, false, "", 0, false, req.waiter, false)
 	a.parentReturned(req.permit, err == nil)
 	if err != nil {
 		t.Fatalf("Exports obtained the next refill ahead of the returning owner: %v", err)
@@ -2276,6 +2276,9 @@ func TestPacingPoolCloseRejectsNewWorkAndRetainsSettlement(t *testing.T) {
 		if got, err := budget.PacingAcquireAtLeast(ctx, 1, 1); got != nil || !errors.Is(err, ErrClosed) {
 			t.Errorf("%s atomic acquire after shutdown = %v, %v", name, got, err)
 		}
+		if got, err := budget.PacingAcquireFramed(ctx, 1); got != nil || !errors.Is(err, ErrClosed) {
+			t.Errorf("%s framed acquire after shutdown = %v, %v", name, got, err)
+		}
 		if got, err := budget.PacingReserveTransfer(); got != nil || !errors.Is(err, ErrClosed) {
 			t.Errorf("%s reserve transfer after shutdown = %v, %v", name, got, err)
 		}
@@ -2343,6 +2346,9 @@ func TestPreparedSubpoolConfigurationProtectsCandidateBurst(t *testing.T) {
 				}
 				if grant, err := m.PacingAcquireAtLeast(ctx, 1, 1); grant != nil || !errors.Is(err, ErrTransition) {
 					t.Errorf("direct atomic acquisition crossed publication: %v, %v", grant, err)
+				}
+				if grant, err := m.PacingAcquireFramed(ctx, 1); grant != nil || !errors.Is(err, ErrTransition) {
+					t.Errorf("direct framed acquisition crossed publication: %v, %v", grant, err)
 				}
 				if slot, err := m.PacingReserveTransfer(); slot != nil || !errors.Is(err, ErrTransition) {
 					t.Errorf("direct transfer crossed publication: %v, %v", slot, err)
@@ -3268,5 +3274,165 @@ func TestSubpoolNamesAreCanonicalAtManagerBoundaries(t *testing.T) {
 	defer h.Close()
 	if _, err := h.AddClass("Upper", policy); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("TieredBudget.AddClass accepted noncanonical name: %v", err)
+	}
+}
+func TestTieredFramedGrantAccumulatesPastBurst(t *testing.T) {
+	const burst = MaxChunk + 1000
+	const written = 160 << 10
+	parent := Policy{Rate: 10 << 20, Burst: burst}
+	manager, err := NewSubpoolManager(parent, 8, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	if err := manager.Configure(parent, []SubpoolPolicy{{
+		Name: "media", Policy: parent,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"global", "named"} {
+		t.Run(scope, func(t *testing.T) {
+			var budget PacingBudget
+			var err error
+			if scope == "global" {
+				budget, err = manager.SelectGlobal()
+			} else {
+				budget, err = manager.Select("media")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant, err := budget.PacingAcquireFramed(t.Context(), written)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if grant.Size() != written {
+				t.Fatalf("size=%d want=%d", grant.Size(), written)
+			}
+			if reserved := budget.Snapshot().ReservedBytes; reserved != written {
+				t.Fatalf("reserved=%d want=%d", reserved, written)
+			}
+			if reserved := manager.Snapshot().ReservedBytes; reserved != written {
+				t.Fatalf("parent reserved=%d want=%d", reserved, written)
+			}
+			if err := grant.Settle(written); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestFramedPacingReservationsAcrossPoolPublication(t *testing.T) {
+	policy := Policy{Rate: 100, Burst: 100}
+	manager, clock := makeSubpoolManager(t, policy, 8, 8)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	flat, err := manager.SelectGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(budget PacingBudget) PacingTransferSlot {
+		t.Helper()
+		slot, err := budget.PacingReserveTransfer()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(slot.Release)
+		return slot
+	}
+	settle := func(acquire func(context.Context, int64) (PacingGrant, error), want, written int64) {
+		t.Helper()
+		grant, err := acquire(ctx, want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if grant.Size() != want {
+			t.Fatalf("framed grant size = %d, want %d", grant.Size(), want)
+		}
+		if err := grant.Settle(written); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject := func(acquire func(context.Context, int64) (PacingGrant, error), want int64) {
+		t.Helper()
+		if grant, err := acquire(ctx, want); grant != nil || !errors.Is(err, ErrInvalid) {
+			t.Fatalf("invalid framed acquisition = %v, %v", grant, err)
+		}
+	}
+
+	flatSlot := reserve(flat)
+	settle(flat.PacingAcquireFramed, 10, 5)
+	settle(flatSlot.AcquireFramed, 10, 6)
+	reject(flat.PacingAcquireFramed, MaxFramedWrite+1)
+	if err := manager.Configure(policy, []SubpoolPolicy{{Name: "media", Policy: policy}}); err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(time.Second)
+	settle(flat.PacingAcquireFramed, 10, 7)
+	settle(flatSlot.AcquireFramed, 10, 8)
+	reject(flat.PacingAcquireFramed, MaxFramedWrite+1)
+
+	global, err := manager.SelectGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	globalSlot := reserve(global)
+	reject(globalSlot.AcquireFramed, MaxFramedWrite+1)
+	settle(globalSlot.AcquireFramed, 10, 9)
+
+	pool, err := manager.Select("media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	namedSlot := reserve(pool)
+	reject(namedSlot.AcquireFramed, MaxFramedWrite+1)
+	settle(namedSlot.AcquireFramed, 10, 10)
+	if got := pool.Snapshot(); got.ChargedBytes != 10 || got.ReservedBytes != 0 {
+		t.Fatalf("named settlement = %+v, want 10 charged and 0 reserved", got)
+	}
+	if got := manager.Snapshot(); got.ChargedBytes != 45 || got.ReservedBytes != 0 {
+		t.Fatalf("shared settlement = %+v, want 45 charged and 0 reserved", got)
+	}
+}
+
+func TestFramedResponsePinSurvivesPoolRetirement(t *testing.T) {
+	policy := Policy{Rate: 100, Burst: 100}
+	manager, clock := makeSubpoolManager(t, policy, 8, 8)
+	if err := manager.Configure(policy, []SubpoolPolicy{{Name: "media", Policy: policy}}); err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(time.Second)
+	pool, err := manager.Select("media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if grant, err := pool.AcquireFramed(ctx, MaxFramedWrite+1); grant != nil || !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid named acquisition = %v, %v", grant, err)
+	}
+	response, release, err := manager.SelectResponse("media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	if err := manager.Configure(policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	if grant, err := pool.AcquireFramed(ctx, 10); grant != nil || !errors.Is(err, ErrClosed) {
+		t.Fatalf("retired pool admitted an unpinned acquisition: %v, %v", grant, err)
+	}
+	grant, err := response.PacingAcquireFramed(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grant.Size() != 10 {
+		t.Fatalf("retained framed size = %d, want 10", grant.Size())
+	}
+	if err := grant.Settle(7); err != nil {
+		t.Fatal(err)
+	}
+	if got := pool.Snapshot(); got.ChargedBytes != 7 || got.ReservedBytes != 0 {
+		t.Fatalf("retained settlement = %+v, want 7 charged and 0 reserved", got)
 	}
 }

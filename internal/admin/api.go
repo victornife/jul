@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"jul/internal/config"
 	"jul/internal/middleware"
 	"jul/internal/rbac"
+	"jul/internal/server"
 	"jul/internal/waf"
 )
 
@@ -110,23 +112,112 @@ func (s *Server) withConfig(next func(*config.Config, http.ResponseWriter)) http
 	}
 }
 
+const pendingRestartProjectionTTL = 15 * time.Second
+
+func pendingRestartFileStamp(path string) (exists bool, size, modTime int64) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, 0, 0
+	}
+	return true, info.Size(), info.ModTime().UnixNano()
+}
+
+func (s *Server) runtimePendingRestart(live server.LiveSnapshot) []string {
+	exists, size, modTime := pendingRestartFileStamp(s.deps.ConfigPath)
+
+	s.pendingRestartMu.Lock()
+	value := append([]string(nil), s.pendingRestartValue...)
+	stale := s.pendingRestartCheckedAt.IsZero() ||
+		time.Since(s.pendingRestartCheckedAt) >= pendingRestartProjectionTTL ||
+		s.pendingRestartGeneration != live.Generation ||
+		s.pendingRestartFileExists != exists ||
+		s.pendingRestartFileSize != size ||
+		s.pendingRestartFileModTimeNS != modTime
+	refresh := stale && !s.pendingRestartRefreshing
+	if refresh {
+		s.pendingRestartRefreshing = true
+	}
+	s.pendingRestartMu.Unlock()
+
+	if refresh {
+		go func() {
+			subsystems := s.deps.PendingRestartCheck(live)
+			s.pendingRestartMu.Lock()
+			s.pendingRestartValue = append([]string(nil), subsystems...)
+			s.pendingRestartCheckedAt = time.Now()
+			s.pendingRestartGeneration = live.Generation
+			s.pendingRestartFileExists = exists
+			s.pendingRestartFileSize = size
+			s.pendingRestartFileModTimeNS = modTime
+			s.pendingRestartRefreshing = false
+			s.pendingRestartMu.Unlock()
+		}()
+	}
+	return value
+}
+
+func (s *Server) runtimeAuthority(live server.LiveSnapshot) *ConfigAuthorityStatus {
+	if s.deps.AuthorityOverviewInitial == nil {
+		status := s.deps.Authority()
+		return &status
+	}
+	exists, size, modTime := pendingRestartFileStamp(s.deps.ConfigPath)
+
+	s.authorityMu.Lock()
+	value, ready := s.authorityValue, s.authorityReady
+	stale := s.authorityCheckedAt.IsZero() ||
+		time.Since(s.authorityCheckedAt) >= pendingRestartProjectionTTL ||
+		s.authorityGeneration != live.Generation ||
+		s.authorityFileExists != exists ||
+		s.authorityFileSize != size ||
+		s.authorityFileModTimeNS != modTime
+	refresh := stale && !s.authorityRefreshing
+	if refresh {
+		s.authorityRefreshing = true
+	}
+	s.authorityMu.Unlock()
+
+	if refresh {
+		go func() {
+			status := s.deps.Authority()
+			s.authorityMu.Lock()
+			s.authorityValue = status
+			s.authorityReady = true
+			s.authorityCheckedAt = time.Now()
+			s.authorityGeneration = live.Generation
+			s.authorityFileExists = exists
+			s.authorityFileSize = size
+			s.authorityFileModTimeNS = modTime
+			s.authorityRefreshing = false
+			s.authorityMu.Unlock()
+		}()
+	}
+	if !ready {
+		return nil
+	}
+	return &value
+}
+
 func (s *Server) handleRuntimeOverview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
-	var status []FeatureStatus
+	status := []FeatureStatus{}
 	var certRisk *CertRiskProjection
-	if s.deps.LoadConfig != nil {
-		if cfg, err := s.deps.LoadConfig(); err == nil && cfg != nil {
-			cfg, effective := s.servingStatusConfigs(cfg)
-			status = s.runtimeStatus(cfg)
-			var certs []CertStatus
-			if s.deps.Certs != nil {
-				certs = s.deps.Certs()
-			}
-			certRisk = projectCertRisk(projectTLS(cfg, effective, certs))
+	cfg, effective := s.servingStatusConfigs(nil)
+	if cfg == nil && s.deps.LoadConfig != nil {
+		if fallback, err := s.deps.LoadConfig(); err == nil && fallback != nil {
+			cfg, effective = s.servingStatusConfigs(fallback)
 		}
+	}
+	if cfg != nil {
+		status = s.runtimeStatus(cfg)
+		var certs []CertStatus
+		if s.deps.Certs != nil {
+			certs = s.deps.Certs()
+		}
+		certRisk = projectCertRisk(projectTLS(cfg, effective, certs))
 	}
 	out := RuntimeOverview{
 		Product:  s.deps.Product,
@@ -143,13 +234,15 @@ func (s *Server) handleRuntimeOverview(w http.ResponseWriter, r *http.Request) {
 		out.Inspection = inspection
 	}
 	if s.deps.PendingRestartCheck != nil {
-		if subsystems := s.deps.PendingRestartCheck(live); len(subsystems) > 0 {
+		if subsystems := s.runtimePendingRestart(live); len(subsystems) > 0 {
 			out.PendingRestart = subsystems
 		}
 	}
 	// Structured managed planned-restart status (P2-04). Present only when a
 	// managed staged restart is pending; supplements the flat subsystem list.
-	if s.deps.PendingRestart != nil {
+	if s.deps.PendingRestartOverview != nil {
+		out.PendingRestartStatus = s.deps.PendingRestartOverview()
+	} else if s.deps.PendingRestart != nil {
 		out.PendingRestartStatus = s.deps.PendingRestart()
 	}
 	// Last correlated reload result (P2-04).
@@ -182,8 +275,7 @@ func (s *Server) handleRuntimeOverview(w http.ResponseWriter, r *http.Request) {
 	out.AdminHealth = s.adminHealthProjection()
 	out.AdminRuntime = s.adminRuntimeStatus(r)
 	if s.deps.Authority != nil {
-		status := s.deps.Authority()
-		out.Authority = &status
+		out.Authority = s.runtimeAuthority(live)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -246,16 +338,16 @@ func (s *Server) handleTLS(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
-	if s.deps.LoadConfig == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"loaded": false})
+	cfg, effective := s.servingStatusConfigs(nil)
+	if cfg == nil && s.deps.LoadConfig != nil {
+		if fallback, err := s.deps.LoadConfig(); err == nil && fallback != nil {
+			cfg, effective = s.servingStatusConfigs(fallback)
+		}
+	}
+	if cfg == nil {
+		writeJSON(w, http.StatusOK, []CertProjection{})
 		return
 	}
-	cfg, err := s.deps.LoadConfig()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	cfg, effective := s.servingStatusConfigs(cfg)
 	var certs []CertStatus
 	if s.deps.Certs != nil {
 		certs = s.deps.Certs()

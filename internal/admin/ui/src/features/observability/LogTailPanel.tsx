@@ -36,11 +36,14 @@ function LogRow({ row }: { readonly row: Row }) {
       <span className="shrink-0 text-jul-muted">{time}</span>
       <span className="w-14 shrink-0 text-jul-text">{row.method}</span>
       <span className={`w-10 shrink-0 font-semibold ${statusColor(row.status)}`}>{row.status}</span>
-      <span className="min-w-40 flex-1 truncate text-jul-text">{row.path}</span>
+      <span className="min-w-40 flex-1 truncate text-jul-text" title={row.path}>{row.path}</span>
       {row.upstream_reason && <span className="shrink-0 text-jul-warning">{row.upstream_reason}</span>}
       {row.pacing_reason && <span className="shrink-0 text-jul-warning">{row.pacing_reason}</span>}
       <span className="w-16 shrink-0 text-right text-jul-muted">{`${row.duration_ms.toFixed(1)}ms`}</span>
-      <span className="hidden w-64 shrink-0 truncate text-jul-muted sm:block">{meta || "—"}</span>
+      <span
+        className="hidden w-64 shrink-0 truncate text-jul-muted sm:block"
+        title={meta || undefined}
+      >{meta || "—"}</span>
     </li>
   );
 }

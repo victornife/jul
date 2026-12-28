@@ -19,6 +19,7 @@ type PacingGrant interface {
 type PacingTransferSlot interface {
 	Acquire(context.Context, int64) (PacingGrant, error)
 	AcquireAtLeast(context.Context, int64, int64) (PacingGrant, error)
+	AcquireFramed(context.Context, int64) (PacingGrant, error)
 	Release()
 }
 
@@ -33,6 +34,7 @@ type PacingBurstLease interface {
 type PacingBudget interface {
 	PacingAcquire(context.Context, int64) (PacingGrant, error)
 	PacingAcquireAtLeast(context.Context, int64, int64) (PacingGrant, error)
+	PacingAcquireFramed(context.Context, int64) (PacingGrant, error)
 	PacingReserveTransfer() (PacingTransferSlot, error)
 	PacingProtectMinimumBurst(int64) (PacingBurstLease, error)
 	Snapshot() Snapshot
@@ -41,6 +43,7 @@ type PacingBudget interface {
 type pacingTransferAdapter struct {
 	acquire func(context.Context, int64) (PacingGrant, error)
 	atLeast func(context.Context, int64, int64) (PacingGrant, error)
+	framed  func(context.Context, int64) (PacingGrant, error)
 	release func()
 	parent  *Budget
 }
@@ -56,6 +59,10 @@ func (s *pacingTransferAdapter) Acquire(ctx context.Context, want int64) (Pacing
 
 func (s *pacingTransferAdapter) AcquireAtLeast(ctx context.Context, want, minimum int64) (PacingGrant, error) {
 	return s.atLeast(ctx, want, minimum)
+}
+
+func (s *pacingTransferAdapter) AcquireFramed(ctx context.Context, want int64) (PacingGrant, error) {
+	return s.framed(ctx, want)
 }
 
 func (s *pacingTransferAdapter) Release() { s.release() }
@@ -125,6 +132,10 @@ func (b retainedResponseBudget) PacingAcquireAtLeast(ctx context.Context, want, 
 	return b.pacingAcquire(ctx, want, minimum, true)
 }
 
+func (b retainedResponseBudget) PacingAcquireFramed(ctx context.Context, want int64) (PacingGrant, error) {
+	return b.pacingAcquireFramed(ctx, want, true)
+}
+
 func (b retainedResponseBudget) PacingReserveTransfer() (PacingTransferSlot, error) {
 	return b.pacingReserveTransfer(true)
 }
@@ -138,6 +149,10 @@ func (b *Budget) PacingAcquireAtLeast(ctx context.Context, want, minimum int64) 
 		return nil, ErrInvalid
 	}
 	return b.pacingAcquire(ctx, nil, want, minimum)
+}
+
+func (b *Budget) PacingAcquireFramed(ctx context.Context, want int64) (PacingGrant, error) {
+	return b.pacingAcquireFramed(ctx, want)
 }
 
 func (b *Budget) pacingAcquire(ctx context.Context, slot *TransferSlot, want, minimum int64) (PacingGrant, error) {
@@ -159,6 +174,28 @@ func (b *Budget) pacingAcquire(ctx context.Context, slot *TransferSlot, want, mi
 		return nil, err
 	}
 	return grant, err
+}
+
+func (b *Budget) pacingAcquireFramed(ctx context.Context, want int64) (PacingGrant, error) {
+	if b.hasSubpools.Load() {
+		grant, err := b.subpools.budget.AcquireFramed(ctx, want)
+		if grant == nil {
+			return nil, err
+		}
+		return grant, err
+	}
+	grant, err := b.AcquireFramed(ctx, want)
+	if grant == nil {
+		return nil, err
+	}
+	return grant, err
+}
+
+func (b *Budget) pacingAcquireFramedWithSlot(ctx context.Context, slot *TransferSlot, want int64) (PacingGrant, error) {
+	if b.hasSubpools.Load() {
+		return b.subpools.budget.acquireMode(ctx, nil, nil, globalParentSource, want, want, true, true)
+	}
+	return slot.AcquireFramed(ctx, want)
 }
 
 func (b *Budget) PacingReserveTransfer() (PacingTransferSlot, error) {
@@ -186,6 +223,9 @@ func (b *Budget) pacingReserveTransfer(retained bool) (PacingTransferSlot, error
 			}
 			return b.pacingAcquire(ctx, slot, want, minimum)
 		},
+		framed: func(ctx context.Context, want int64) (PacingGrant, error) {
+			return b.pacingAcquireFramedWithSlot(ctx, slot, want)
+		},
 		release: slot.Release,
 		parent:  b,
 	}, nil
@@ -210,8 +250,20 @@ func (p *Subpool) PacingAcquireAtLeast(ctx context.Context, want, minimum int64)
 	return p.pacingAcquire(ctx, want, minimum, false)
 }
 
+func (p *Subpool) PacingAcquireFramed(ctx context.Context, want int64) (PacingGrant, error) {
+	return p.pacingAcquireFramed(ctx, want, false)
+}
+
 func (p *Subpool) pacingAcquire(ctx context.Context, want, minimum int64, retained bool) (PacingGrant, error) {
 	grant, err := p.acquire(ctx, want, minimum, retained)
+	if grant == nil {
+		return nil, err
+	}
+	return grant, err
+}
+
+func (p *Subpool) pacingAcquireFramed(ctx context.Context, want int64, retained bool) (PacingGrant, error) {
+	grant, err := p.acquireFramed(ctx, want, retained)
 	if grant == nil {
 		return nil, err
 	}
@@ -237,6 +289,13 @@ func (p *Subpool) pacingReserveTransfer(retained bool) (PacingTransferSlot, erro
 		},
 		atLeast: func(ctx context.Context, want, minimum int64) (PacingGrant, error) {
 			grant, err := slot.AcquireAtLeast(ctx, want, minimum)
+			if grant == nil {
+				return nil, err
+			}
+			return grant, err
+		},
+		framed: func(ctx context.Context, want int64) (PacingGrant, error) {
+			grant, err := slot.AcquireFramed(ctx, want)
 			if grant == nil {
 				return nil, err
 			}
@@ -270,6 +329,14 @@ func (m *SubpoolManager) PacingAcquireAtLeast(ctx context.Context, want, minimum
 	return grant, err
 }
 
+func (m *SubpoolManager) PacingAcquireFramed(ctx context.Context, want int64) (PacingGrant, error) {
+	grant, err := m.AcquireFramed(ctx, want)
+	if grant == nil {
+		return nil, err
+	}
+	return grant, err
+}
+
 func (m *SubpoolManager) PacingReserveTransfer() (PacingTransferSlot, error) {
 	return m.pacingTransferSlot(m.ReserveTransfer())
 }
@@ -288,6 +355,13 @@ func (m *SubpoolManager) pacingTransferSlot(slot *TieredTransferSlot, err error)
 		},
 		atLeast: func(ctx context.Context, want, minimum int64) (PacingGrant, error) {
 			grant, err := slot.AcquireAtLeast(ctx, want, minimum)
+			if grant == nil {
+				return nil, err
+			}
+			return grant, err
+		},
+		framed: func(ctx context.Context, want int64) (PacingGrant, error) {
+			grant, err := slot.AcquireFramed(ctx, want)
 			if grant == nil {
 				return nil, err
 			}

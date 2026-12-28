@@ -9,13 +9,21 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ## [Unreleased]
 
-## [2.5.0] - 2026-12-28
+## [2.5.0] - 2026-12-29
+
+The lean and full packages include the core traffic controls. The Console and
+Wasm middleware are included in full. Ask Jul and Jul MCP are available from
+source with the separate `askjul` and `mcp` build tags.
 
 ### Added
 
 - Add named hard-capped download and upload pacing pools with independently
   opt-in reservation lending; see the [download](docs/download-pacing.md) and
   [upload](docs/upload-pacing.md) guides for configuration and examples.
+- Preview and confirm reviewed managed-configuration adoption in the
+  [Console](docs/console.md), with the base version, activation mode and
+  outcome visible. The full demo includes named pacing and browser-agent
+  policies (#871).
 - Add an opt-in [Jul MCP HTTPS listener](docs/mcp.md#team-setup-over-https)
   for shared IDE deployments, with per-request OAuth access tokens and
   native read-only RBAC. The stdio modes remain independent.
@@ -236,9 +244,11 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Changed
 
-- Upgrade Coraza to v3.8.2. Custom `SecResponseBodyMimeType` directives now
-  append to the inspection list. To replace it, use `SecResponseBodyMimeTypesClear`
-  first. Jul's default list and compiled body limits are unchanged.
+- Update Coraza to v3.9.0, quic-go to v0.67.0, and Prometheus common to
+  v0.75.0 (#862). Review the [Coraza upgrade notes](docs/waf.md) for URI and
+  regex matching, multipart limits and audit behavior. Custom
+  `SecResponseBodyMimeType` directives append to the inspection list. Use
+  `SecResponseBodyMimeTypesClear` first to replace it.
 
 - Keep Git hooks local and incremental: pre-push checks changed Go packages,
   safely skips incompatible optional lint or Python tooling, and the legacy
@@ -248,6 +258,13 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Fixed
 
+- Support [download pacing](docs/download-pacing.md) with Wasm middleware on
+  static and HTTP proxy routes, including successful plugin responses.
+  Preserve HTTP/2 framing and `Content-Length` across pacing grants (#871).
+- Serve Console Overview from live runtime snapshots so polling can continue
+  when the source configuration is unavailable. Reflect high response latency
+  in Console health and improve certificate alerts, keyboard interaction, and
+  Diagnose layouts (#872).
 - Route Tester (`POST /api/routes/test`, `POST /api/v1/routes/test`) and
   `GET /api/v1/config/export` no longer claim to evaluate the running
   configuration. They read the configuration source, as before, and now return

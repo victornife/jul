@@ -953,7 +953,8 @@ func TestQuotaCapacityGrowthDuringPrepareRejectsReloadAndKeepsServing(t *testing
 }
 
 func TestQuotaStateSurvivesServerPublishAndRollback(t *testing.T) {
-	listen := freePort(t)
+	// Let the live listener claim an ephemeral port in a single bind.
+	const listen = "127.0.0.1:0"
 	backend := func(body string) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, body)
@@ -1034,16 +1035,17 @@ func TestQuotaStateSurvivesServerPublishAndRollback(t *testing.T) {
 		cleanupFactory()
 	})
 
-	address := listen
+	var address string
 	waitUntil := time.Now().Add(5 * time.Second)
 	for time.Now().Before(waitUntil) {
 		snapshot := liveServer.LiveSnapshot()
-		if _, ok := snapshot.Listeners[listen]; ok && snapshot.Generation != 0 {
+		if listener, ok := snapshot.Listeners[listen]; ok && snapshot.Generation != 0 && listener.BoundAddr != "" {
+			address = listener.BoundAddr
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if _, ok := liveServer.LiveSnapshot().Listeners[listen]; !ok {
+	if address == "" {
 		t.Fatal("server did not publish a bound listener")
 	}
 

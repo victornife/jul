@@ -675,6 +675,9 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	// Make the live bound-listener snapshot available to the admin overview
 	// for the pending-restart check (R9-11).
 	deps.LiveSnapshot = srv.LiveSnapshot
+	deps.Certs = func() []admin.CertStatus {
+		return AdaptCerts(srv.LiveCertSummaries())
+	}
 	deps.TryPinServingPublication = srv.TryPinServingPublication
 	deps.PoolHealth = srv.ReadPoolHealth
 	deps.DiscoveryHealth = srv.ReadDiscoveryHealth
@@ -940,6 +943,9 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		deps.PendingRestart = func() *admin.PendingRestartStatus {
 			return coordinator.PlannedRestartStatus()
 		}
+		deps.PendingRestartOverview = func() *admin.PendingRestartStatus {
+			return coordinator.PlannedRestartStatusOverview()
+		}
 		deps.AdoptExternalPreview = func() (admin.AdoptPreviewResult, error) {
 			a, err := coordinator.AssessAdoptExternal()
 			if err != nil {
@@ -1025,6 +1031,14 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	deps.Authority = func() admin.ConfigAuthorityStatus {
 		return deps.AuthorityForConfig(nil)
 	}
+	initialAuthority := admin.ConfigAuthorityStatus{
+		Mode:   authority.String(),
+		Source: string(authoritySource),
+	}
+	if startupCand != nil && startupCand.Effective != nil {
+		initialAuthority = deps.AuthorityForConfig(startupCand.Effective)
+	}
+	deps.AuthorityOverviewInitial = &initialAuthority
 	// ADR 0019 §12's fourth event-driven drift trigger: an explicit,
 	// operator- or Console-initiated refresh, distinct from the other three
 	// (watcher, SIGHUP, pre-write CAS) and never invoked by a passive status

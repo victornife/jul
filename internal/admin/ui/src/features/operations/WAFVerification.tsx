@@ -13,7 +13,7 @@ export function WAFVerificationFields({
   readonly setForm: (v: WAFVerificationForm) => void;
 }) {
   const field = (key: Exclude<keyof WAFVerificationForm, "recovery">, name: string, rows = 0) => (
-    <label key={key} className={rows ? "col-span-2" : ""}>
+    <label key={key} className={rows ? "sm:col-span-2" : ""}>
       {name}
       {rows
         ? <textarea rows={rows} maxLength={8192} value={form[key]} onChange={(e) => { setForm({ ...form, [key]: e.target.value }); }} />
@@ -22,12 +22,12 @@ export function WAFVerificationFields({
   );
   return (
     <>
-      <p className="col-span-2 text-xs text-jul-muted">
+      <p className="text-xs text-jul-muted sm:col-span-2">
         Use the signed review from jul waf evaluate. Publish separately using the managed or file-owner workflow;
         this check does not replay traffic or change configuration.
       </p>
       {field("review", "Signed WAF review JSON", 4)}
-      <label className="col-span-2">
+      <label className="sm:col-span-2">
         <input type="checkbox" checked={form.recovery} onChange={(e) => { setForm({ ...form, recovery: e.target.checked }); }} />{" "}
         Verify exact recovery
       </label>
@@ -35,7 +35,7 @@ export function WAFVerificationFields({
       {field("activation", "File-owner activation")}
       {form.recovery ? field("promotion_apply_id", "Previous managed publication receipt ID") : null}
       {form.recovery ? field("assets", "Signed native asset proof JSON", 3) : null}
-      <p className="col-span-2 text-xs text-jul-muted">
+      <p className="text-xs text-jul-muted sm:col-span-2">
         Independently send benign, protection and sibling requests with X-Jul-WAF-Observation: 1.
         The benign and protection requests must match the reviewed fixture inputs, including any inspected request body.
         Supply the returned observation IDs and check the intended origins separately.

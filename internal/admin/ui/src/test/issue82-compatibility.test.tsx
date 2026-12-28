@@ -4,7 +4,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 
@@ -707,44 +707,46 @@ describe("issue #82 optional traffic-control projections", () => {
       },
     };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const confirm = vi
-      .spyOn(window, "confirm")
-      .mockReturnValueOnce(false)
-      .mockReturnValueOnce(true);
-    try {
-      render(
-        <QueryClientProvider client={client}>
-          <MemoryRouter>
-            <TrafficControlEditor
-              kind="download_pacing"
-              current={current}
-              onClose={() => undefined}
-            />
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
-      const first = await screen.findByRole("option", { name: /\/first/ });
-      const second = screen.getByRole("option", { name: /\/second/ });
-      const firstValue = first.getAttribute("value");
-      const secondValue = second.getAttribute("value");
-      const selector = screen.getByLabelText("POST response route");
-      fireEvent.change(selector, { target: { value: firstValue } });
-      fireEvent.click(screen.getByLabelText("Pace this route's POST responses"));
+    const onClose = vi.fn();
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TrafficControlEditor
+            kind="download_pacing"
+            current={current}
+            onClose={onClose}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const first = await screen.findByRole("option", { name: /\/first/ });
+    const second = screen.getByRole("option", { name: /\/second/ });
+    const firstValue = first.getAttribute("value");
+    const secondValue = second.getAttribute("value");
+    const selector = screen.getByLabelText("POST response route");
+    fireEvent.change(selector, { target: { value: firstValue } });
+    fireEvent.click(screen.getByLabelText("Pace this route's POST responses"));
 
-      fireEvent.change(selector, { target: { value: secondValue } });
-      expect(confirm).toHaveBeenCalledTimes(1);
-      expect(selector).toHaveValue(firstValue);
-      expect(screen.getByLabelText("Pace this route's POST responses")).toBeChecked();
-      expect(screen.getByRole("button", { name: "Review changes" })).toBeEnabled();
+    fireEvent.change(selector, { target: { value: secondValue } });
+    const dialog = screen.getByRole("dialog", { name: "Discard unsaved route edit?" });
+    expect(within(dialog).getByText(/unsaved POST pacing edit/)).toBeVisible();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Discard unsaved route edit?" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Edit download pacing" })).toBeVisible();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(selector).toHaveValue(firstValue);
+    expect(screen.getByLabelText("Pace this route's POST responses")).toBeChecked();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeEnabled();
 
-      fireEvent.change(selector, { target: { value: secondValue } });
-      expect(confirm).toHaveBeenCalledTimes(2);
-      expect(selector).toHaveValue(secondValue);
-      expect(screen.getByLabelText("Pace this route's POST responses")).not.toBeChecked();
-      expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
-    } finally {
-      confirm.mockRestore();
-    }
+    fireEvent.change(selector, { target: { value: secondValue } });
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Discard unsaved route edit?" })).getByRole("button", {
+        name: "Discard and switch",
+      }),
+    );
+    expect(selector).toHaveValue(secondValue);
+    expect(screen.getByLabelText("Pace this route's POST responses")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
   });
 
   it("blocks a stale POST route edit instead of pairing it with a refreshed revision", async () => {

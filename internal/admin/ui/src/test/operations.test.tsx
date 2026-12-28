@@ -247,6 +247,7 @@ describe("OperationsPanel", () => {
     await waitFor(() => {
       expect(screen.getByText("/bad")).toBeInTheDocument();
     });
+    expect(screen.getByText("/bad")).toHaveAttribute("title", "/bad");
     expect(screen.getByText("p/b")).toBeInTheDocument();
     expect(screen.getByText("x.test")).toBeInTheDocument();
   });

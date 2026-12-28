@@ -658,5 +658,5 @@ func (c *Cache) serveRangeResponse(w http.ResponseWriter, r *http.Request, e *En
 		_, _ = copyWithPooledBuffer(w, io.NewSectionReader(bodyReader, start, length))
 		return
 	}
-	_, _ = respwriter.WriteBody(w, r, e.Body[start:start+length])
+	_, _ = respwriter.WriteBufferedBody(w, r, e.Body[start:start+length])
 }

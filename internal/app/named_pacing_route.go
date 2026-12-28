@@ -115,6 +115,21 @@ func (p *namedPacingPolicy) guard(next http.Handler, log *slog.Logger) http.Hand
 	})
 }
 
+func (p *namedPacingPolicy) pluginGuard(next http.Handler, log *slog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		status := p.refusal(r)
+		if status == 0 || middleware.HasPacingPreBodyRefusal(r.Context()) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx := middleware.WithPacingPreBodyRefusal(r.Context(), func(w http.ResponseWriter, r *http.Request) int {
+			p.refuse(w, r, status, log)
+			return status
+		})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
 func (p *namedPacingPolicy) beforeBody(inspection, paced http.Handler, log *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if middleware.HasPacingPreBodyRefusal(r.Context()) {

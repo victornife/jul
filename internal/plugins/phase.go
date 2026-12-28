@@ -299,7 +299,7 @@ func (l *responseLayer) finish() {
 		l.parent.WriteHeader(view.status)
 		l.state = layerPassthrough
 		if len(view.body) > 0 {
-			_, _ = respwriter.WriteBody(l.parent, l.req, view.body)
+			_, _ = respwriter.WriteBufferedBody(l.parent, l.req, view.body)
 		}
 		view.dropReplacement()
 		view.body = nil
