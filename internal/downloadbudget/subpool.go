@@ -728,11 +728,29 @@ func (p *Subpool) AcquireAtLeast(ctx context.Context, want, minimum int64) (*Sub
 	return p.acquire(ctx, want, minimum, false)
 }
 
+func (p *Subpool) AcquireFramed(ctx context.Context, want int64) (*SubpoolGrant, error) {
+	return p.acquireFramed(ctx, want, false)
+}
+
 func (p *Subpool) acquire(ctx context.Context, want, minimum int64, retained bool) (*SubpoolGrant, error) {
 	if err := p.manager.pin(p, retained, ordinaryReference); err != nil {
 		return nil, err
 	}
 	grant, err := p.manager.budget.acquire(ctx, p.class.budget, nil, p.name, want, minimum, false)
+	if err != nil {
+		p.manager.unpin(p, ordinaryReference)
+		return nil, err
+	}
+	return &SubpoolGrant{pool: p, grant: grant}, nil
+}
+
+func (p *Subpool) acquireFramed(ctx context.Context, want int64, retained bool) (*SubpoolGrant, error) {
+	if err := p.manager.pin(p, retained, ordinaryReference); err != nil {
+		return nil, err
+	}
+	grant, err := p.manager.budget.acquireMode(
+		ctx, p.class.budget, nil, p.name, want, want, false, true,
+	)
 	if err != nil {
 		p.manager.unpin(p, ordinaryReference)
 		return nil, err
@@ -803,6 +821,14 @@ func (s *SubpoolTransferSlot) AcquireAtLeast(ctx context.Context, want, minimum 
 		return nil, ErrInvalid
 	}
 	return s.acquire(ctx, want, minimum)
+}
+
+func (s *SubpoolTransferSlot) AcquireFramed(ctx context.Context, want int64) (*SubpoolGrant, error) {
+	grant, err := s.slot.AcquireFramed(ctx, want)
+	if err != nil {
+		return nil, err
+	}
+	return &SubpoolGrant{grant: grant}, nil
 }
 
 func (s *SubpoolTransferSlot) acquire(ctx context.Context, want, minimum int64) (*SubpoolGrant, error) {
@@ -927,6 +953,16 @@ func (m *SubpoolManager) AcquireAtLeast(ctx context.Context, want, minimum int64
 		return nil, ErrTransition
 	}
 	return m.budget.AcquireAtLeast(ctx, want, minimum)
+}
+
+func (m *SubpoolManager) AcquireFramed(ctx context.Context, want int64) (*TieredGrant, error) {
+	if m.isClosed() || m.isParentPending() {
+		if m.isClosed() {
+			return nil, ErrClosed
+		}
+		return nil, ErrTransition
+	}
+	return m.budget.AcquireFramed(ctx, want)
 }
 
 func (m *SubpoolManager) ReserveTransfer() (*TieredTransferSlot, error) {

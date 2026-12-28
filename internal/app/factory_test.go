@@ -105,16 +105,15 @@ func minimalFactory(t *testing.T) (*HandlerFactory, func()) {
 	return f, cleanup
 }
 
-func TestDownloadPacingRejectsPluginRoutesBeforeServing(t *testing.T) {
+func TestDownloadPacingAcceptsPluginRoutesBeforeServing(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		enabled     bool
-		server      bool
-		grpc        bool
-		wantFailure bool
+		name    string
+		enabled bool
+		server  bool
+		grpc    bool
 	}{
-		{name: "server plugin", enabled: true, server: true, wantFailure: true},
-		{name: "location plugin", enabled: true, wantFailure: true},
+		{name: "server plugin", enabled: true, server: true},
+		{name: "location plugin", enabled: true},
 		{name: "disabled", server: true},
 		{name: "grpc excluded", enabled: true, grpc: true},
 	} {
@@ -137,17 +136,29 @@ func TestDownloadPacingRejectsPluginRoutesBeforeServing(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = downloadPacingHandler(rtr, ":0", cfg, nil, nil, nil, nil, nil)
-			if tc.wantFailure {
-				if preflightErr == nil || !strings.Contains(preflightErr.Error(), "plugins are not supported") {
-					t.Fatalf("preflight got %v, want explicit unsupported plugin error", preflightErr)
-				}
-				if err == nil || !strings.Contains(err.Error(), "plugins are not supported") {
-					t.Fatalf("got %v, want explicit unsupported plugin error", err)
-				}
-			} else if preflightErr != nil || err != nil {
+			if preflightErr != nil || err != nil {
 				t.Fatalf("preflight %v; preparation %v", preflightErr, err)
 			}
 		})
+	}
+}
+
+func TestNamedPacingPluginGuardRejectsDisallowedMethod(t *testing.T) {
+	policy := &namedPacingPolicy{
+		methods: []string{http.MethodGet},
+		allow:   http.MethodGet,
+	}
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := middleware.PacingPreBodyAdmission(w, r); !ok {
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	request := httptest.NewRequest(http.MethodPut, "http://example.test/", nil)
+	response := httptest.NewRecorder()
+	policy.pluginGuard(inner, nil).ServeHTTP(response, request)
+	if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != http.MethodGet {
+		t.Fatalf("status=%d allow=%q", response.Code, response.Header().Get("Allow"))
 	}
 }
 
@@ -173,7 +184,7 @@ func TestDownloadPacingRuntimeRefusalsAreAttributed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simulate an incompatible compiled route reaching runtime despite preflight.
+	// Mutating the source after compilation leaves route preselection pinned.
 	cfg.Servers[0].Locations[0].Plugins = nil
 	metrics := observability.NewMetrics()
 	pacing, err := downloadPacingHandler(rtr, "test", cfg, nil, nil, nil, metrics, nil)
@@ -196,7 +207,6 @@ func TestDownloadPacingRuntimeRefusalsAreAttributed(t *testing.T) {
 		name, path, contentType, reason string
 		status                          int
 	}{
-		{name: "plugin", path: "/plugin", status: http.StatusServiceUnavailable, reason: "download_unsupported_route"},
 		{name: "grpc header", path: "/safe", contentType: "application/grpc", status: http.StatusServiceUnavailable, reason: "download_unsupported_request"},
 		{name: "unsupported deadline", path: "/safe", status: http.StatusServiceUnavailable, reason: "download_unsupported_deadline"},
 		{name: "unmatched", path: "/missing", status: http.StatusNotFound},

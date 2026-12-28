@@ -170,6 +170,10 @@ func (h *TieredBudget) AcquireAtLeast(ctx context.Context, want, minimum int64) 
 	return h.acquire(ctx, nil, nil, globalParentSource, want, minimum, false)
 }
 
+func (h *TieredBudget) AcquireFramed(ctx context.Context, want int64) (*TieredGrant, error) {
+	return h.acquireMode(ctx, nil, nil, globalParentSource, want, want, false, true)
+}
+
 func (c *ClassBudget) Acquire(ctx context.Context, want int64) (*TieredGrant, error) {
 	return c.hierarchy.acquire(ctx, c.budget, nil, c.name, want, 0, false)
 }
@@ -181,8 +185,17 @@ func (c *ClassBudget) AcquireAtLeast(ctx context.Context, want, minimum int64) (
 	return c.hierarchy.acquire(ctx, c.budget, nil, c.name, want, minimum, false)
 }
 
+func (c *ClassBudget) AcquireFramed(ctx context.Context, want int64) (*TieredGrant, error) {
+	return c.hierarchy.acquireMode(ctx, c.budget, nil, c.name, want, want, false, true)
+}
+
 func (h *TieredBudget) acquire(ctx context.Context, child *Budget, childSlot *TransferSlot, source string, want, minimum int64, reservedSlot bool) (*TieredGrant, error) {
-	if ctx == nil || want <= 0 || (minimum < 0 || minimum > want || minimum > MaxChunk) {
+	return h.acquireMode(ctx, child, childSlot, source, want, minimum, reservedSlot, false)
+}
+
+func (h *TieredBudget) acquireMode(ctx context.Context, child *Budget, childSlot *TransferSlot, source string, want, minimum int64, reservedSlot, framed bool) (*TieredGrant, error) {
+	if ctx == nil || want <= 0 || minimum < 0 || minimum > want ||
+		(!framed && minimum > MaxChunk) || (framed && (minimum != want || want > MaxFramedWrite)) {
 		return nil, ErrInvalid
 	}
 	h.mu.Lock()
@@ -208,14 +221,20 @@ func (h *TieredBudget) acquire(ctx context.Context, child *Budget, childSlot *Tr
 	var childGrant *Grant
 	var err error
 	if child != nil {
-		childGrant, err = acquireTier(ctx, child, childSlot, want, minimum, reservedSlot, "", false)
+		childGrant, err = acquireTier(ctx, child, childSlot, want, minimum, reservedSlot, "", false, framed)
 		if err != nil {
 			return nil, &tierError{"child", err}
 		}
 		want = childGrant.Size()
 	}
 
-	parentGrant, parentPermit, err := h.arbiter.acquire(ctx, source, want, minimum, reservedSlot)
+	var parentGrant *Grant
+	var parentPermit *parentPermit
+	if framed {
+		parentGrant, parentPermit, err = h.arbiter.acquireFramed(ctx, source, want, reservedSlot)
+	} else {
+		parentGrant, parentPermit, err = h.arbiter.acquire(ctx, source, want, minimum, reservedSlot)
+	}
 	if err != nil {
 		if childGrant != nil {
 			_ = childGrant.Settle(0)
@@ -249,13 +268,16 @@ func FailureTier(err error) string {
 	return ""
 }
 
-func acquireTier(ctx context.Context, budget *Budget, slot *TransferSlot, want, minimum int64, reservedSlot bool, source string, waitCounted bool) (*Grant, error) {
-	if minimum > 0 && (minimum > want || minimum > MaxChunk) {
+func acquireTier(ctx context.Context, budget *Budget, slot *TransferSlot, want, minimum int64, reservedSlot bool, source string, waitCounted, framed bool) (*Grant, error) {
+	if minimum > 0 && (minimum > want || (!framed && minimum > MaxChunk) || (framed && minimum != want)) {
 		return nil, ErrInvalid
 	}
 	if slot != nil {
 		budget = slot.budget
 		reservedSlot = true
+	}
+	if framed {
+		return budget.acquireEnrolled(ctx, want, minimum, reservedSlot, source, false, "", 0, waitCounted, nil, true)
 	}
 	return budget.acquireFrom(ctx, want, minimum, reservedSlot, source, false, "", 0, waitCounted)
 }
@@ -416,7 +438,15 @@ func (s *TieredTransferSlot) AcquireAtLeast(ctx context.Context, want, minimum i
 	return s.acquire(ctx, want, minimum)
 }
 
+func (s *TieredTransferSlot) AcquireFramed(ctx context.Context, want int64) (*TieredGrant, error) {
+	return s.acquireMode(ctx, want, want, true)
+}
+
 func (s *TieredTransferSlot) acquire(ctx context.Context, want, minimum int64) (*TieredGrant, error) {
+	return s.acquireMode(ctx, want, minimum, false)
+}
+
+func (s *TieredTransferSlot) acquireMode(ctx context.Context, want, minimum int64, framed bool) (*TieredGrant, error) {
 	s.mu.Lock()
 	if s.released {
 		s.mu.Unlock()
@@ -439,7 +469,7 @@ func (s *TieredTransferSlot) acquire(ctx context.Context, want, minimum int64) (
 	if s.child != nil {
 		child = s.child.budget
 	}
-	grant, err := s.hierarchy.acquire(ctx, child, s.child, s.source, want, minimum, true)
+	grant, err := s.hierarchy.acquireMode(ctx, child, s.child, s.source, want, minimum, true, framed)
 	if err != nil {
 		s.finish()
 	} else {

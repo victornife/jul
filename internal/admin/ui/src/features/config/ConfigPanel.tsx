@@ -4,11 +4,12 @@
  */
 
 import { Suspense, lazy, useCallback, useEffect, useState, useMemo, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   applyConfig,
   applyPatchBatch,
+  adoptExternal,
   patchConfigBatch,
   discardPendingRestart,
   fetchOverview,
@@ -16,6 +17,7 @@ import {
   fetchPatchCandidate,
   fetchRawConfig,
   previewRawConfig,
+  previewAdoptExternal,
   validateConfig,
   ApiError,
   ConfigRejectedError,
@@ -26,6 +28,8 @@ import {
   type ConfigDiff,
   type CacheCutoverMode,
   type PendingRestartStatus,
+  type AdoptExternalPreview,
+  type ApplyResult,
 } from "@/api/client.ts";
 import { deriveApplyOutcome, type ApplyOutcome } from "@/lib/applyOutcome.ts";
 import { useManagedApplyRecord } from "@/lib/useManagedApplyRecord.ts";
@@ -205,6 +209,277 @@ function PendingRestartBanner({
         <p className="mt-2 text-xs text-jul-danger">Discard failed: {discardError.message}</p>
       )}
     </div>
+  );
+}
+
+function ManagedAdoptionPanel({ onComplete }: { readonly onComplete: () => void }) {
+  const { has, ready } = usePermission();
+  const qc = useQueryClient();
+  const [confirmation, setConfirmation] = useState<{
+    readonly review: AdoptExternalPreview;
+    readonly mode: "hot" | "stage_restart";
+  } | null>(null);
+  const [completed, setCompleted] = useState<ApplyResult | null>(null);
+  const canAdopt = ready && has("config:raw") && has("config:adopt");
+  const preview = useQuery({
+    queryKey: ["adopt-external-preview"],
+    queryFn: previewAdoptExternal,
+    enabled: canAdopt,
+    retry: false,
+  });
+  const adoption = useMutation({
+    mutationFn: (input: {
+      readonly review: AdoptExternalPreview;
+      readonly mode: "hot" | "stage_restart";
+    }) => adoptExternal(input.review, input.mode),
+    onSuccess: (result) => {
+      setCompleted(result);
+      setConfirmation(null);
+      void qc.invalidateQueries({ queryKey: ["console-version"] });
+      void qc.invalidateQueries({ queryKey: ["raw-config"] });
+      void qc.invalidateQueries({ queryKey: ["pending-restart"] });
+    },
+  });
+  const review = preview.data;
+  const errors = review?.validation_errors ?? [];
+  const blockingLint = (review?.lint ?? []).filter(
+    (entry) =>
+      entry.severity !== undefined && entry.severity !== "warning" && entry.severity !== "info",
+  );
+  const canConfirm =
+    canAdopt && review?.ok === true && errors.length === 0 && blockingLint.length === 0;
+  const outcome: ApplyOutcome | null =
+    completed === null
+      ? null
+      : completed.outcome === "owned_not_serving"
+        ? deriveApplyOutcome({
+            accepted: false,
+            pendingReload: false,
+            runtimeObserved: false,
+            ...(completed.message !== undefined ? { restartMessage: completed.message } : {}),
+          })
+        : completed.mode === "stage_restart"
+          ? deriveApplyOutcome({
+              accepted: completed.ok,
+              pendingReload: false,
+              runtimeObserved: false,
+              mode: "stage_restart",
+              isStagedUpdate: completed.staged_restart_is_update ?? false,
+              http: completed.reload?.http,
+              stream: completed.reload?.stream,
+              admin: completed.reload?.admin,
+              persisted: completed.persisted ?? completed.reload?.persisted,
+              failedPhase: completed.reload?.failed_phase,
+              timedOutPhase: completed.reload?.timed_out_phase,
+            })
+          : deriveApplyOutcome({
+              accepted: completed.ok,
+              pendingReload:
+                completed.reload?.outcome === "saved_not_live" ||
+                (completed.reload === undefined && (completed.pending_reload ?? true)),
+              runtimeObserved:
+                completed.reload !== undefined
+                  ? completed.reload.outcome !== "saved_not_live"
+                  : completed.pending_reload === false,
+              reloadTimedOut: completed.reload?.timed_out === true,
+              savedNotLive: completed.reload?.outcome === "saved_not_live",
+              ...(completed.reload?.outcome !== undefined
+                ? { reloadOutcome: completed.reload.outcome }
+                : {}),
+              ...(completed.reload?.published !== undefined
+                ? { published: completed.reload.published }
+                : {}),
+              ...(completed.restored !== undefined ? { restored: completed.restored } : {}),
+              ...(completed.restore_error !== undefined
+                ? { restoreError: completed.restore_error }
+                : {}),
+              ...(completed.reload?.error !== undefined
+                ? { reloadError: completed.reload.error }
+                : {}),
+              enqueueFailed: completed.reload?.failed_phase === "enqueue",
+              correlated: completed.reload !== undefined,
+              ...(completed.persisted_version !== undefined
+                ? { persistedVersion: completed.persisted_version }
+                : completed.version !== undefined
+                  ? { persistedVersion: completed.version }
+                  : {}),
+              ...(completed.serving_version !== undefined
+                ? { servingVersion: completed.serving_version }
+                : {}),
+              cacheCutover: completed.reload?.cache_cutover ?? completed.cache_cutover_result,
+              http: completed.reload?.http,
+              stream: completed.reload?.stream,
+              admin: completed.reload?.admin,
+              persisted: completed.persisted ?? completed.reload?.persisted,
+              failedPhase: completed.reload?.failed_phase,
+              timedOutPhase: completed.reload?.timed_out_phase,
+            });
+
+  return (
+    <section
+      aria-labelledby="managed-adoption-heading"
+      className="space-y-3 rounded-md border border-jul-warning/40 bg-jul-warning/10 p-3 text-sm"
+    >
+      <div>
+        <h2 id="managed-adoption-heading" className="font-semibold text-jul-warning">
+          Adopt the current configuration
+        </h2>
+        <p className="mt-1 text-jul-text">
+          Managed mode needs an explicit one-time trust decision before Jul can persist Console
+          changes. Review the current file, then adopt exactly the digest shown by this preview.
+        </p>
+      </div>
+      {completed !== null ? (
+        <div className="space-y-3">
+          {outcome && <ApplyOutcomeBanner outcome={outcome} />}
+          {(completed.degraded ?? []).length > 0 && (
+            <div role="alert" className="space-y-1 rounded-md border border-jul-warning/40 p-2">
+              {(completed.degraded ?? []).map((item) => (
+                <p key={`${item.kind}-${item.message}`} className="text-xs text-jul-warning">
+                  <span className="font-medium">{item.kind.replaceAll("_", " ")}</span> —{" "}
+                  {item.message}
+                </p>
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onComplete}
+            className="rounded-md bg-jul-accent px-3 py-1.5 text-sm font-medium text-jul-bg"
+          >
+            Return to configuration
+          </button>
+        </div>
+      ) : !ready || !canAdopt ? (
+        <p className="text-xs text-jul-muted">
+          Adoption requires both <code>config:raw</code> and <code>config:adopt</code>.
+        </p>
+      ) : preview.isLoading ? (
+        <p className="text-xs text-jul-muted">Reviewing the current configuration…</p>
+      ) : preview.isError ? (
+        <p role="alert" className="text-xs text-jul-danger">
+          Adoption preview failed: {preview.error.message}
+        </p>
+      ) : review ? (
+        <>
+          <dl className="grid gap-2 text-xs sm:grid-cols-2">
+            <div>
+              <dt className="text-jul-muted">Reason</dt>
+              <dd className="font-mono text-jul-text">{review.origin.replaceAll("_", " ")}</dd>
+            </div>
+            <div>
+              <dt className="text-jul-muted">Activation</dt>
+              <dd className="font-mono text-jul-text">
+                {review.restart_required ? "stage for restart" : "apply live"}
+              </dd>
+            </div>
+            <div className="sm:col-span-2">
+              <dt className="text-jul-muted">Observed file digest</dt>
+              <dd className="break-all font-mono text-jul-text">{review.observed_digest}</dd>
+            </div>
+          </dl>
+          {review.inconsistent_reason && (
+            <p className="text-xs text-jul-muted">
+              Baseline issue: <span className="font-mono">{review.inconsistent_reason}</span>
+            </p>
+          )}
+          {review.diff?.summary && <p className="text-xs text-jul-text">{review.diff.summary}</p>}
+          {review.diff_unavailable_reason && (
+            <p className="text-xs text-jul-muted">{review.diff_unavailable_reason}</p>
+          )}
+          {review.diff && (
+            <details open className="rounded-md border border-jul-border bg-jul-surface p-3">
+              <summary className="cursor-pointer text-xs font-medium text-jul-text">
+                Reviewed configuration diff
+              </summary>
+              <div className="mt-3">
+                <DiffView diff={review.diff} />
+              </div>
+            </details>
+          )}
+          {[...errors, ...(review.lint ?? []).map((entry) => entry.summary)].length > 0 && (
+            <ul className="list-disc space-y-1 pl-5 text-xs">
+              {errors.map((entry) => (
+                <li key={entry} className="text-jul-danger">
+                  {entry}
+                </li>
+              ))}
+              {(review.lint ?? []).map((entry, index) => (
+                <li
+                  key={`${entry.code ?? "lint"}-${String(index)}`}
+                  className={
+                    entry.severity === "warning" || entry.severity === "info"
+                      ? "text-jul-muted"
+                      : "text-jul-danger"
+                  }
+                >
+                  {entry.path && <code className="mr-1">{entry.path}</code>}
+                  {entry.summary}
+                </li>
+              ))}
+            </ul>
+          )}
+          {adoption.isError && (
+            <p role="alert" className="text-xs text-jul-danger">
+              Adoption failed: {adoption.error.message}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={!canConfirm || adoption.isPending}
+              onClick={() => {
+                setConfirmation({
+                  review,
+                  mode: review.restart_required ? "stage_restart" : "hot",
+                });
+              }}
+              className="rounded-md bg-jul-accent px-3 py-1.5 text-sm font-medium text-jul-bg disabled:opacity-40"
+            >
+              Adopt current file
+            </button>
+            <span className="self-center text-xs text-jul-muted">
+              The file is rechecked and adoption is refused if its digest changed.
+            </span>
+          </div>
+        </>
+      ) : null}
+      {confirmation && (
+        <ConfirmDialog
+          title="Adopt this configuration?"
+          confirmLabel={
+            confirmation.mode === "stage_restart" ? "Adopt and stage" : "Adopt and apply"
+          }
+          busy={adoption.isPending}
+          confirmDisabled={!canConfirm}
+          onCancel={() => {
+            setConfirmation(null);
+          }}
+          onConfirm={() => {
+            adoption.mutate(confirmation);
+          }}
+        >
+          <p>
+            Jul will trust the pinned file digest <code>{confirmation.review.observed_digest}</code>{" "}
+            as the managed baseline.
+          </p>
+          <p className="mt-2">
+            Base version: <code>{confirmation.review.base_version ?? "none"}</code>. Activation:{" "}
+            {confirmation.mode === "stage_restart"
+              ? "Restart-required settings will be staged for the next process restart."
+              : "The reviewed configuration will be applied live."}
+          </p>
+          <p className="mt-2 font-medium">
+            {confirmation.review.diff?.summary ?? confirmation.review.diff_unavailable_reason}
+          </p>
+          {(confirmation.review.diff?.warnings ?? []).map((warning) => (
+            <p key={warning} className="mt-1 text-xs text-jul-warning">
+              {warning}
+            </p>
+          ))}
+        </ConfirmDialog>
+      )}
+    </section>
   );
 }
 
@@ -435,11 +710,7 @@ function PatchAssessment({
   );
 }
 
-function RawAssessment({
-  draft,
-}: {
-  readonly draft: PendingRawDraft;
-}) {
+function RawAssessment({ draft }: { readonly draft: PendingRawDraft }) {
   const lifecycle = draft.lifecycle;
   return (
     <section
@@ -498,7 +769,9 @@ export function ConfigPanel() {
 
 function AuthorizedConfigPanel() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
+  const showManagedAdoption = searchParams.get("adopt") === "1";
   // canApplyPerm proactively gates the primary apply action for principals that
   // lack config:apply, complementing the reactive 403 handling below. The server
   // remains authoritative; this only avoids leading the operator into a certain
@@ -765,7 +1038,9 @@ function AuthorizedConfigPanel() {
         throw new Error("No structured patch is available to preview.");
       }
       if (patchDraft.proposalReview) {
-        throw new Error("Configuration state changed. Return to Diagnose for fresh evidence and review.");
+        throw new Error(
+          "Configuration state changed. Return to Diagnose for fresh evidence and review.",
+        );
       }
       const result = await patchConfigBatch(patchDraft.ops, patchDraft.baseVersion);
       return patchResultToPendingDraft(
@@ -990,9 +1265,14 @@ function AuthorizedConfigPanel() {
       : rawPreviewReady;
 
   const boundRecipe = patchDraft?.proposalReview?.selective?.recipe;
-  const boundSharingReview = boundRecipe === "route_target" || boundRecipe === "backend_tls_server_name";
-  const assessmentReady = baseAssessmentReady && (cacheCutover === "" || cutoverReady) &&
-    (!boundSharingReview || (!!patchDraft?.proposalSharingAcknowledgement && sharingPlanRequiresAck(previewDiff?.sharing)));
+  const boundSharingReview =
+    boundRecipe === "route_target" || boundRecipe === "backend_tls_server_name";
+  const assessmentReady =
+    baseAssessmentReady &&
+    (cacheCutover === "" || cutoverReady) &&
+    (!boundSharingReview ||
+      (!!patchDraft?.proposalSharingAcknowledgement &&
+        sharingPlanRequiresAck(previewDiff?.sharing)));
 
   useEffect(() => {
     setSharingAcknowledged(false);
@@ -1004,11 +1284,19 @@ function AuthorizedConfigPanel() {
   // endpoint is config:raw-gated and pins base_version, so a concurrent change
   // surfaces as a stale preview (409) rather than being silently clobbered.
   const patchCandidateQuery = useQuery({
-    queryKey: ["config-patch-candidate", patchDraft?.baseVersion, patchDraft?.ops ?? [],
-      patchDraft?.proposalReview?.selective?.review_id],
+    queryKey: [
+      "config-patch-candidate",
+      patchDraft?.baseVersion,
+      patchDraft?.ops ?? [],
+      patchDraft?.proposalReview?.selective?.review_id,
+    ],
     queryFn: async () => {
       const expectedBaseVersion = patchDraft?.baseVersion;
-      const result = await fetchPatchCandidate(patchDraft?.ops ?? [], expectedBaseVersion, patchDraft?.proposalReview);
+      const result = await fetchPatchCandidate(
+        patchDraft?.ops ?? [],
+        expectedBaseVersion,
+        patchDraft?.proposalReview,
+      );
       if (expectedBaseVersion !== undefined && result.base_version !== expectedBaseVersion) {
         throw new Error("The candidate response did not match the reviewed base version.");
       }
@@ -1244,7 +1532,9 @@ function AuthorizedConfigPanel() {
           fresh.base_version === undefined ||
           fresh.base_version.trim() === ""
         ) {
-          throw new Error("The latest editable configuration and its base version are unavailable.");
+          throw new Error(
+            "The latest editable configuration and its base version are unavailable.",
+          );
         }
         qc.setQueryData(["raw-config"], fresh);
         setBaseline(fresh.raw);
@@ -1642,6 +1932,15 @@ function AuthorizedConfigPanel() {
 
   return (
     <div className="flex h-full flex-col gap-4">
+      {showManagedAdoption && (
+        <ManagedAdoptionPanel
+          onComplete={() => {
+            const next = new URLSearchParams(searchParams);
+            next.delete("adopt");
+            setSearchParams(next, { replace: true });
+          }}
+        />
+      )}
       {/* Persistent planned-restart banner */}
       {restartBlocked && (
         <PendingRestartBanner
@@ -2151,9 +2450,13 @@ function AuthorizedConfigPanel() {
               <h3 className="text-xs font-semibold uppercase tracking-wider text-jul-muted">
                 Pending changes
               </h3>
-              {!isPatchMode && rawHandoff === null && !rawPreviewStale &&
+              {!isPatchMode &&
+                rawHandoff === null &&
+                !rawPreviewStale &&
                 (draft !== debounced || rawDiff.isFetching) && (
-                  <p role="status" className="text-xs text-jul-muted">Computing diff…</p>
+                  <p role="status" className="text-xs text-jul-muted">
+                    Computing diff…
+                  </p>
                 )}
               {previewDiff && <DiffView diff={previewDiff} />}
               {!isPatchMode && rawHandoff === null && !rawPreviewStale && rawDiff.isError && (

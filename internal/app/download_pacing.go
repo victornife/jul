@@ -29,15 +29,10 @@ func selectDownloadPacingBudget(manager *downloadbudget.SubpoolManager, loc conf
 }
 
 func validateDownloadPacingRoute(cfg *config.Config, i, j int, action string) error {
-	server, loc := cfg.Servers[i], cfg.Servers[i].Locations[j]
+	loc := cfg.Servers[i].Locations[j]
 	eligible := !loc.GRPC && (action == router.ActionStatic || action == router.ActionProxy)
 	if loc.DownloadPacingPost && !eligible {
 		return fmt.Errorf("download pacing route %d/%d: POST pacing requires a static or non-gRPC proxy route", i, j)
-	}
-	enabled := cfg.DownloadPacing != nil && cfg.DownloadPacing.Enabled
-	if (enabled || loc.DownloadPacingPost) && eligible &&
-		(len(server.Plugins) > 0 || len(loc.Plugins) > 0 || loc.Plugin != "") {
-		return fmt.Errorf("download pacing route %d/%d: plugins are not supported on eligible static or proxy routes", i, j)
 	}
 	return nil
 }
@@ -154,8 +149,8 @@ func downloadPacingHandler(rtr *router.Router, addr string, cfg *config.Config, 
 		return eligibleRoutes[[2]int{serverIndex, locationIndex}]
 	}
 	supported := func(r *http.Request) bool {
-		hasPlugins, ok := router.PreselectedRouteHasPlugins(r)
-		return ok && !hasPlugins
+		_, _, ok := router.PreselectedLocation(r)
+		return ok
 	}
 	refuseSelected := func(w http.ResponseWriter, r *http.Request, err error) int {
 		status := refuseDownloadPacingSelection(w, r, metrics, log, err)

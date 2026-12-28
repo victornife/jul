@@ -557,11 +557,11 @@ function ConfigAuthorityBanner({ authority }: { readonly authority: ConfigAuthor
 	} else if (authority.config_state === "managed_drift") {
 		text = "Managed configuration has drifted from an external edit — writes are refused until you adopt or restore the file.";
 		tone = "bg-jul-warning/15 text-jul-warning border-jul-warning/40";
-		cta = { label: "Review and adopt →", to: "/config" };
+		cta = { label: "Review and adopt →", to: "/config?adopt=1" };
 	} else if (authority.config_state === "managed_unadopted") {
 		text = "Managed configuration has not been adopted yet — writes are refused until an explicit one-time adoption.";
 		tone = "bg-jul-warning/15 text-jul-warning border-jul-warning/40";
-		cta = { label: "Adopt now →", to: "/config" };
+		cta = { label: "Adopt now →", to: "/config?adopt=1" };
 	} else if (authority.config_state === "managed_inconsistent") {
 		text = `Managed baseline is inconsistent (${authority.config_inconsistent_reason ?? "unknown reason"}) — writes are refused; investigate before proceeding.`;
 		tone = "bg-jul-danger/15 text-jul-danger border-jul-danger/40";

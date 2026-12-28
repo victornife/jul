@@ -30,6 +30,7 @@ type parentRequest struct {
 	ready   chan error
 	want    int64
 	minimum int64
+	framed  bool
 	waiter  *waiter
 }
 
@@ -229,10 +230,24 @@ func newParentArbiter(parent *Budget) *parentArbiter {
 }
 
 func (a *parentArbiter) acquire(ctx context.Context, source string, want, minimum int64, reservedSlot bool) (*Grant, *parentPermit, error) {
+	return a.acquireMode(ctx, source, want, minimum, reservedSlot, false)
+}
+
+func (a *parentArbiter) acquireFramed(ctx context.Context, source string, want int64, reservedSlot bool) (*Grant, *parentPermit, error) {
+	return a.acquireMode(ctx, source, want, want, reservedSlot, true)
+}
+
+func (a *parentArbiter) acquireMode(ctx context.Context, source string, want, minimum int64, reservedSlot, framed bool) (*Grant, *parentPermit, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	req := &parentRequest{ctx: ctx, source: source, want: min(want, MaxChunk), minimum: minimum, ready: make(chan error, 1)}
+	req := &parentRequest{
+		ctx: ctx, source: source, want: want, minimum: minimum,
+		framed: framed, ready: make(chan error, 1),
+	}
+	if !framed {
+		req.want = min(req.want, MaxChunk)
+	}
 	a.parent.mu.Lock()
 	if a.closed {
 		a.parent.mu.Unlock()
@@ -264,7 +279,7 @@ func (a *parentArbiter) acquire(ctx context.Context, source string, want, minimu
 		if err := a.start(req); err != nil {
 			return nil, nil, err
 		}
-		grant, err := a.parent.acquireEnrolled(ctx, req.want, minimum, reservedSlot, source, false, "", 0, waitCounted, req.waiter)
+		grant, err := a.parent.acquireEnrolled(ctx, req.want, minimum, reservedSlot, source, false, "", 0, waitCounted, req.waiter, framed)
 		a.parentReturned(req.permit, err == nil)
 		if err != nil {
 			return nil, nil, err
@@ -318,7 +333,7 @@ func (a *parentArbiter) pumpLocked() {
 				dispatched = true
 				break
 			}
-			if req.minimum > a.parent.policy.Burst {
+			if !req.framed && req.minimum > a.parent.policy.Burst {
 				req.ready <- ErrInvalid
 				a.pruneLocked(req.source)
 				dispatched = true

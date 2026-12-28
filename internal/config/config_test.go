@@ -848,13 +848,16 @@ func TestDownloadPacingPostRouteValidation(t *testing.T) {
 			loc := &c.Servers[0].Locations[0]
 			loc.ProxyPass, loc.Return = "", 204
 		}, "requires a static or non-gRPC proxy"},
-		{"plugin", func(c *Config) { c.Servers[0].Locations[0].Plugins = []string{"example"} }, "plugins are not supported"},
-		{"server plugin", func(c *Config) { c.Servers[0].Plugins = []string{"example"} }, "plugins are not supported"},
+		{"plugin", func(c *Config) { c.Servers[0].Locations[0].Plugins = []string{"example"} }, ""},
+		{"server plugin", func(c *Config) { c.Servers[0].Plugins = []string{"example"} }, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := ProxyTarget("http://127.0.0.1:9001", ":8080")
 			cfg.Servers[0].Locations[0].DownloadPacingPost = true
 			tc.edit(cfg)
+			if len(cfg.Servers[0].Plugins) > 0 || len(cfg.Servers[0].Locations[0].Plugins) > 0 {
+				cfg.Plugins = map[string]PluginConfig{"example": {Type: "middleware", Inline: "AA=="}}
+			}
 			err := Validate(cfg)
 			if tc.want == "" && err != nil {
 				t.Fatal(err)

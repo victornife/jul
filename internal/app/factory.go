@@ -1293,6 +1293,9 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			for i := len(pluginMW) - 1; i >= 0; i-- {
 				h = pluginMW[i](h)
 			}
+			if namedPacing != nil && len(pluginMW) != 0 {
+				h = namedPacing.pluginGuard(h, f.Log)
+			}
 			if agent != nil {
 				h = agent.Observe(h)
 			} else if reserveAgentHeader {

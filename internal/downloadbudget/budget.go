@@ -13,9 +13,11 @@
 // envelope: in addition to the credit and refill available during an interval,
 // bytes reserved before that interval may be accepted during it. That exposure
 // is bounded by MaxChunk times the sum of the configured outstanding grant
-// and waiter limits. If the caller settles when an output writer accepts
-// bytes, transport or writer buffering can delay their actual emission; this
-// package does not bound that additional exposure.
+// and waiter limits for ordinary grants. A framed write can pre-reserve more
+// than MaxChunk, up to MaxFramedWrite, in one waiter and one grant. If the
+// caller settles when an output writer accepts bytes, transport or writer
+// buffering can delay their actual emission; this package does not bound that
+// additional exposure.
 //
 // Requests use bounded tiny-, short- and large-grant FIFO queues. At most
 // eight tiny grants overtake a waiting short grant, and at most eight tiny or
@@ -50,9 +52,11 @@ import (
 
 const (
 	// Limits bound arithmetic and per-grant and queue resource consumption.
-	MaxRate        int64 = 1 << 30
-	MaxBurst       int64 = 16 << 20
-	MaxChunk       int64 = 64 << 10
+	MaxRate  int64 = 1 << 30
+	MaxBurst int64 = 16 << 20
+	MaxChunk int64 = 64 << 10
+	// MaxFramedWrite matches the largest supported buffered Wasm response.
+	MaxFramedWrite int64 = 1 << 30
 	MaxWaiters           = 1024
 	MaxOutstanding       = 1024
 	minBatch       int64 = 64
@@ -653,6 +657,12 @@ func (s *TransferSlot) AcquireAtLeast(ctx context.Context, want, minimum int64) 
 	return s.budget.acquire(ctx, want, minimum, true)
 }
 
+func (s *TransferSlot) AcquireFramed(ctx context.Context, want int64) (*Grant, error) {
+	return s.budget.acquireEnrolled(
+		ctx, want, want, true, "", false, "", 0, false, nil, true,
+	)
+}
+
 // Release frees the slot. It remains valid after the budget is closed.
 func (s *TransferSlot) Release() {
 	s.once.Do(func() {
@@ -676,6 +686,15 @@ func (b *Budget) AcquireAtLeast(ctx context.Context, want, minimum int64) (*Gran
 	return b.acquire(ctx, want, minimum, false)
 }
 
+// AcquireFramed reserves one grant for a complete framed response write. The
+// reservation may exceed the burst. A single waiter accumulates it across
+// refills before a grant is returned to the writer.
+func (b *Budget) AcquireFramed(ctx context.Context, want int64) (*Grant, error) {
+	return b.acquireEnrolled(
+		ctx, want, want, false, "", false, "", 0, false, nil, true,
+	)
+}
+
 func (b *Budget) acquire(ctx context.Context, want, minimum int64, reservedSlot bool) (*Grant, error) {
 	return b.acquirePriority(ctx, want, minimum, reservedSlot, false)
 }
@@ -689,15 +708,19 @@ func (b *Budget) acquireScheduled(ctx context.Context, want, minimum int64, rese
 }
 
 func (b *Budget) acquireFrom(ctx context.Context, want, minimum int64, reservedSlot bool, source string, priority bool, priorityKey string, priorityRate int64, waitCounted bool) (*Grant, error) {
-	return b.acquireEnrolled(ctx, want, minimum, reservedSlot, source, priority, priorityKey, priorityRate, waitCounted, nil)
+	return b.acquireEnrolled(ctx, want, minimum, reservedSlot, source, priority, priorityKey, priorityRate, waitCounted, nil, false)
 }
 
-func (b *Budget) acquireEnrolled(ctx context.Context, want, minimum int64, reservedSlot bool, source string, priority bool, priorityKey string, priorityRate int64, waitCounted bool, w *waiter) (*Grant, error) {
+func (b *Budget) acquireEnrolled(ctx context.Context, want, minimum int64, reservedSlot bool, source string, priority bool, priorityKey string, priorityRate int64, waitCounted bool, w *waiter, framed bool) (*Grant, error) {
 	if ctx == nil || want <= 0 {
 		return nil, ErrInvalid
 	}
-	if want > MaxChunk {
-		want = MaxChunk
+	if framed {
+		if want > MaxFramedWrite || minimum != want {
+			return nil, ErrInvalid
+		}
+	} else {
+		want = min(want, MaxChunk)
 	}
 	b.mu.Lock()
 	legacy := source == "" && b.subpools != nil
@@ -712,7 +735,7 @@ func (b *Budget) acquireEnrolled(ctx context.Context, want, minimum int64, reser
 			b.mu.Unlock()
 			return nil, ErrClosed
 		}
-		if minimum > b.policy.Burst {
+		if !framed && minimum > b.policy.Burst {
 			b.remove(w)
 			b.mu.Unlock()
 			return nil, ErrInvalid
@@ -761,7 +784,7 @@ func (b *Budget) acquireEnrolled(ctx context.Context, want, minimum int64, reser
 					continue
 				}
 				extra := int64(0)
-				if !competing {
+				if !competing && w.reserved < min(want, b.policy.Burst) {
 					extra = min(want-w.reserved, b.policy.Burst-w.reserved, b.credit/scale)
 				}
 				b.credit -= extra * scale
