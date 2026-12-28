@@ -24,7 +24,8 @@ def seconds(start, end):
 
 def summarize(run, jobs, patch):
     by_name = {job["name"]: job for job in jobs}
-    plan = by_name.get("license-check", {}).get("steps") or []
+    # Older samples ran the classifier in the license job.
+    plan = (by_name.get("CI plan") or by_name.get("license-check") or {}).get("steps") or []
     passed = {step["name"] for step in plan if step.get("conclusion") == "success"}
     if "Classify this revision" not in passed:
         kind = "unclassified"

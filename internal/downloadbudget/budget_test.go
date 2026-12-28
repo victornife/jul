@@ -512,13 +512,22 @@ func TestMinimumGrantRespectsBurstReducedDuringAccumulation(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return b.Snapshot().ReservedBytes == 20 })
+	// Reduce the burst while the grant is still accumulating. Advancing
+	// first could let the waiter finish under the old burst.
+	reduced := Policy{Rate: 100, Burst: 64}
+	if err := b.Reconfigure(reduced); err != nil {
+		t.Fatal(err)
+	}
 	c.advance(2 * time.Second)
-	if err := b.Reconfigure(Policy{Rate: 100, Burst: 64}); err != nil {
+	if err := b.Reconfigure(reduced); err != nil {
 		t.Fatal(err)
 	}
 	r := <-waiting
-	if r.err != nil || r.grant == nil || r.grant.Size() != 64 {
+	if r.err != nil || r.grant == nil {
 		t.Fatalf("grant after burst reduction: %+v", r)
+	}
+	if got := r.grant.Size(); got != 64 {
+		t.Fatalf("grant size after burst reduction = %d, want 64", got)
 	}
 	settle(t, r.grant, 64)
 }

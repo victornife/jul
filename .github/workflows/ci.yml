@@ -25,9 +25,9 @@ env:
   FULL_TAGS: "brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf"
 
 jobs:
-  license-check:
-    name: license-check
-    runs-on: ubuntu-latest
+  ci-plan:
+    name: CI plan
+    runs-on: ubuntu-slim
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
     steps:
@@ -48,6 +48,12 @@ jobs:
       - name: Editorial fast path selected
         if: steps.plan.outputs.mode == 'editorial'
         run: echo "Editorial checks selected."
+
+  license-check:
+    name: license-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
@@ -59,8 +65,8 @@ jobs:
 
   build:
     name: build (${{ matrix.profile }})
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -83,8 +89,8 @@ jobs:
 
   test:
     name: test (${{ matrix.profile }})
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -109,54 +115,28 @@ jobs:
 
   askjul:
     name: Ask Jul opt-in tests and packaged qualification (${{ matrix.os }})
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
       - name: go mod download
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (attempt $i)"; sleep $((i * 15)); done; exit 1
-      - name: Test Ask Jul integration
-        shell: bash
-        run: go test -buildvcs=true -tags askjul ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
-      - name: Test Ask Jul with the Full profile
-        shell: bash
-        run: go test -buildvcs=true -tags "${{ env.FULL_TAGS }} askjul" ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
-      - name: Test Jul MCP over stdio and HTTPS
-        shell: bash
-        run: go test -tags mcp ./internal/docscorpus ./internal/mcpserver ./cmd/jul
-      # Builds release-shaped Lean/Full archives with and without askjul,
-      # extracts them and qualifies the packaged binaries offline: identity,
-      # capability matrix, 2 MiB size budget, unchanged help, explicit ask:use,
-      # consent, invalidation, refused (loopback) provider destination, and
-      # first-proxy independence. No provider is contacted.
-      - name: Packaged Ask Jul qualification (offline)
-        shell: bash
-        run: python scripts/qualify-askjul-package.py --out "$RUNNER_TEMP/askjul-qualification" --evidence "askjul-qualification-${{ runner.os }}.json"
-      - name: Retain packaged qualification evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        with:
-          name: askjul-qualification-${{ runner.os }}
-          path: askjul-qualification-${{ runner.os }}.json
-          if-no-files-found: warn
+      - uses: ./.github/actions/qualify-askjul
 
   plugin-examples:
     name: plugin examples (build + run)
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -188,8 +168,8 @@ jobs:
 
   test-windows:
     name: test-windows (${{ matrix.profile }})
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -230,19 +210,16 @@ jobs:
           path: windows-${{ matrix.profile }}.cover
           if-no-files-found: error
 
+  # Use one native runner for Full, Lean and Ask Jul. Each check gates CI
+  # independently even when another suite fails.
   test-macos:
-    name: test-macos (${{ matrix.profile }})
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    name: test-macos (full)
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - profile: lean
-            tags: ""
-          - profile: full
-            tags: "brotli zstd acme console otel grpc http3 importer wasmplugins stream consul kubernetes waf"
+    outputs:
+      lean: ${{ steps.lean.outcome }}
+      askjul: ${{ steps.askjul.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
@@ -251,49 +228,54 @@ jobs:
           cache: true
       # Retry transient module-proxy failures (seen: TLS handshake timeout on macOS).
       - name: go mod download
+        id: modules
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (attempt $i)"; sleep $((i * 15)); done; exit 1
-      # A macOS lane catches Darwin-specific socket and process lifecycle bugs:
-      # kqueue vs epoll differences, file-descriptor limits, and any path logic
-      # that diverges on macOS. Race is not run here; it is covered on the Linux
-      # `race` job. The release workflow already builds Darwin binaries; this job
-      # ensures they are test-validated before publication.
-      - name: go build
-        run: go build -tags "${{ matrix.tags }}" ./...
-      - name: go test
-        run: go test -tags "${{ matrix.tags }}" ./...
-
-      # Exercise an archive from a clean extraction on the native macOS runner.
-      # The release job cross-compiles Darwin binaries on Linux; source tests
-      # alone do not prove the packaged binary starts and serves on Darwin.
-      - name: packaged macOS first run
+      # Run the builds, tests and extracted release archives directly on Darwin.
+      - name: Qualify Full on macOS
         shell: bash
+        run: bash scripts/ci-macos-profile.sh full "$FULL_TAGS"
+      - name: Qualify Lean on macOS
+        id: lean
+        if: ${{ !cancelled() && steps.modules.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: bash scripts/ci-macos-profile.sh lean ""
+
+      - name: Qualify Ask Jul on macOS
+        id: askjul
+        if: ${{ !cancelled() && steps.modules.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.github/actions/qualify-askjul
+
+  test-macos-results:
+    name: ${{ matrix.check }}
+    needs: [ci-plan, test-macos]
+    if: ${{ !cancelled() && needs.ci-plan.outputs.mode == 'full' }}
+    runs-on: ubuntu-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: lean
+            check: test-macos (lean)
+          - suite: askjul
+            check: Ask Jul opt-in tests and packaged qualification (macos-latest)
+    steps:
+      - name: Require the native macOS qualification
+        env:
+          NATIVE_RESULT: ${{ needs.test-macos.outputs[matrix.suite] }}
+          SUITE: ${{ matrix.suite }}
         run: |
-          set -euo pipefail
-          arch="$(go env GOARCH)"
-          source_ref="$(git rev-parse --verify HEAD)"
-          name="jul_ci-smoke_darwin_${arch}_${{ matrix.profile }}"
-          mkdir -p "stage/$name" dist
-          CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath \
-            -ldflags "-s -w -X jul/internal/buildmeta.Version=ci-smoke" \
-            -tags "${{ matrix.tags }}" -o "stage/$name/jul" ./cmd/jul
-          cp README.md GOVERNANCE.md SECURITY.md LICENSE server.toml "stage/$name/"
-          mkdir -p "stage/$name/docs/assets"
-          cp docs/effective-versions.md docs/getting-started.md "stage/$name/docs/"
-          python scripts/package-readme.py "stage/$name/README.md" "$source_ref" "stage/$name/docs/getting-started.md"
-          cp docs/assets/logo.png docs/assets/jul-demo-preview.png docs/assets/jul-demo.webm "stage/$name/docs/assets/"
-          archive="dist/$name.tar.gz"
-          tar -C stage -czf "$archive" "$name"
-          python scripts/verify-release-packages.py --staged-archive "$archive" --source-ref "$source_ref"
-          shasum -a 256 "$archive" | awk '{print $1}' > "$archive.sha256"
-          unpack="$(mktemp -d)"
-          tar -xzf "$archive" -C "$unpack"
-          python3 scripts/macos-package-first-run.py "$unpack/$name" "$archive" "$archive.sha256"
+          if [ "$NATIVE_RESULT" != success ]; then
+            echo "::error::The native macOS job did not report success for $SUITE."
+            exit 1
+          fi
 
   docs-first-run-windows:
     name: docs first run (Windows PowerShell)
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -364,8 +346,8 @@ jobs:
 
   race-shards:
     name: test -race (${{ matrix.shard }}/3)
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -392,8 +374,8 @@ jobs:
 
   coverage-full:
     name: Go coverage (full profile)
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -414,8 +396,8 @@ jobs:
 
   coverage-extra:
     name: Go and fixture coverage (additional profiles)
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -490,8 +472,8 @@ jobs:
           if-no-files-found: error
 
   coverage:
-    needs: [license-check, coverage-full, coverage-extra, test-windows, console-e2e-suites]
-    if: ${{ !cancelled() && needs.license-check.outputs.mode == 'full' }}
+    needs: [ci-plan, coverage-full, coverage-extra, test-windows, console-e2e-suites]
+    if: ${{ !cancelled() && needs.ci-plan.outputs.mode == 'full' }}
     name: coverage verification
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -648,8 +630,8 @@ jobs:
 
   benchmarks:
     name: benchmarks (smoke)
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -677,8 +659,8 @@ jobs:
 
   fuzz-shards:
     name: fuzz (smoke, ${{ matrix.shard }}/2)
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -717,8 +699,8 @@ jobs:
 
   soak:
     name: soak (smoke)
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -747,8 +729,8 @@ jobs:
 
   soak-repro-smoke:
     name: soak repro smoke (JUL-AUD-003)
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -787,8 +769,8 @@ jobs:
 
   lint:
     name: golangci-lint
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -963,8 +945,8 @@ jobs:
 
   config-check:
     name: config-check
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -1008,8 +990,8 @@ jobs:
 
   vulncheck:
     name: govulncheck
-    needs: license-check
-    if: needs.license-check.outputs.mode == 'full'
+    needs: ci-plan
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -1167,8 +1149,8 @@ jobs:
 
   console-e2e-suites:
     name: Console real-server (${{ matrix.suite }})
-    needs: [license-check, console-frontend]
-    if: needs.license-check.outputs.mode == 'full'
+    needs: [ci-plan, console-frontend]
+    if: needs.ci-plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Each runner owns its own Jul process, working tree, and history store.
@@ -1307,6 +1289,7 @@ jobs:
   ci-result:
     name: coverage gate
     needs:
+      - ci-plan
       - license-check
       - build
       - test
@@ -1314,6 +1297,7 @@ jobs:
       - plugin-examples
       - test-windows
       - test-macos
+      - test-macos-results
       - docs-first-run-windows
       - race-shards
       - coverage-full

@@ -102,21 +102,65 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(gate["name"], "coverage gate")
         self.assertEqual(gate["if"], "${{ always() }}")
         for job in all_jobs - policy.ALWAYS_RUN:
-            self.assertIn("needs.license-check.outputs.mode == 'full'", jobs[job]["if"])
+            self.assertIn("needs.ci-plan.outputs.mode == 'full'", jobs[job]["if"])
         for job in policy.ALWAYS_RUN:
             self.assertNotIn("if", jobs[job])
 
         for mode in ("full", "editorial"):
             results = {job: {"result": "success" if job in policy.ALWAYS_RUN or mode == "full" else "skipped"}
                        for job in all_jobs}
-            results["license-check"]["outputs"] = {"mode": mode}
+            results["ci-plan"]["outputs"] = {"mode": mode}
             self.assertEqual(policy.check_results(results), [])
             for invalid in ("failure", "cancelled", "skipped"):
                 self.assertTrue(policy.check_results(results | {"console": {"result": invalid}}))
-            self.assertTrue(policy.check_results(results | {"license-check": {"result": "success"}}))
+            self.assertTrue(policy.check_results(results | {"ci-plan": {"result": "success"}}))
+            if mode == "full":
+                for macos_job in ("test-macos", "test-macos-results", "askjul"):
+                    self.assertTrue(policy.check_results(results | {macos_job: {"result": "failure"}}))
         for missing in policy.ALWAYS_RUN:
             reduced = {job: data for job, data in results.items() if job != missing}
             self.assertTrue(policy.check_results(reduced))
+
+
+    def test_native_macos_accounts_for_both_profiles_independently(self):
+        workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        jobs = workflow["jobs"]
+        plan = jobs["ci-plan"]
+        native, reports = jobs["test-macos"], jobs["test-macos-results"]
+        askjul = jobs["askjul"]
+        self.assertEqual(plan["runs-on"], "ubuntu-slim")
+        self.assertEqual(native["needs"], "ci-plan")
+        self.assertNotIn("needs", jobs["license-check"])
+        self.assertEqual(native["runs-on"], "macos-latest")
+        self.assertEqual(native["name"], "test-macos (full)")
+        self.assertEqual(reports["needs"], ["ci-plan", "test-macos"])
+        self.assertEqual(reports["strategy"]["fail-fast"], "false")
+        self.assertEqual(reports["strategy"]["matrix"]["include"], [
+            {"suite": "lean", "check": "test-macos (lean)"},
+            {"suite": "askjul", "check": "Ask Jul opt-in tests and packaged qualification (macos-latest)"},
+        ])
+
+        for suite in ("lean", "askjul"):
+            self.assertEqual(native["outputs"][suite], f"${{{{ steps.{suite}.outcome }}}}")
+            step = next(step for step in native["steps"] if step.get("id") == suite)
+            self.assertEqual(step["if"], "${{ !cancelled() && steps.modules.outcome == 'success' }}")
+            self.assertEqual(step["continue-on-error"], "true")
+            if suite == "askjul":
+                self.assertEqual(step["uses"], "./.github/actions/qualify-askjul")
+
+        self.assertEqual(askjul["strategy"]["matrix"]["os"], ["ubuntu-latest", "windows-latest"])
+        self.assertEqual(askjul["steps"][-1]["uses"], "./.github/actions/qualify-askjul")
+        self.assertIn("!cancelled()", reports["if"])
+        verdict = reports["steps"][0]
+        self.assertEqual(verdict["env"]["NATIVE_RESULT"], "${{ needs.test-macos.outputs[matrix.suite] }}")
+        for outcome in ("success", "failure", "skipped", "cancelled", ""):
+            with self.subTest(outcome=outcome):
+                check = subprocess.run(
+                    ["bash", "-c", verdict["run"]],
+                    env={"NATIVE_RESULT": outcome, "SUITE": "fixture"},
+                    capture_output=True, check=False,
+                )
+                self.assertEqual(check.returncode, 0 if outcome == "success" else 1)
 
 
 class TimingTest(unittest.TestCase):
@@ -145,6 +189,7 @@ class TimingTest(unittest.TestCase):
         patch_status = {"conclusion": "success", "completed_at": "2026-07-12T10:13:00Z"}
         row = timing.summarize(run, jobs, patch_status)
         self.assertEqual(row["profile"], "editorial fast path")
+        self.assertEqual(timing.summarize(run, [jobs[0] | {"name": "CI plan"}, *jobs[1:]], patch_status), row)
         self.assertEqual(row["time_to_ci_and_patch_green_seconds"], 780)
         self.assertEqual(row["time_to_coverage_gate_seconds"], 680)
         self.assertEqual(row["longest_runner_wait_seconds"], 179)
