@@ -45,6 +45,94 @@ type pacingTestWriter struct {
 	flushed  int
 }
 
+type pacingGrantProbe struct {
+	size        int64
+	settlements []int64
+}
+
+func (g *pacingGrantProbe) Size() int64 { return g.size }
+func (g *pacingGrantProbe) Settle(written int64) error {
+	g.settlements = append(g.settlements, written)
+	return nil
+}
+
+type pacingBudgetTimeoutProbe struct {
+	first  *pacingGrantProbe
+	second *pacingGrantProbe
+	calls  int
+}
+
+func (b *pacingBudgetTimeoutProbe) PacingAcquire(context.Context, int64) (downloadbudget.PacingGrant, error) {
+	return b.first, nil
+}
+
+func (b *pacingBudgetTimeoutProbe) PacingAcquireAtLeast(
+	ctx context.Context,
+	_ int64,
+	_ int64,
+) (downloadbudget.PacingGrant, error) {
+	b.calls++
+	if b.calls == 1 {
+		return b.first, nil
+	}
+	<-ctx.Done()
+	return b.second, nil
+}
+
+func (*pacingBudgetTimeoutProbe) PacingReserveTransfer() (downloadbudget.PacingTransferSlot, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (*pacingBudgetTimeoutProbe) PacingProtectMinimumBurst(int64) (downloadbudget.PacingBurstLease, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (*pacingBudgetTimeoutProbe) Snapshot() downloadbudget.Snapshot {
+	return downloadbudget.Snapshot{}
+}
+
+func TestCompoundPacingGrantSettlementError(t *testing.T) {
+	first := &pacingGrantProbe{size: downloadbudget.MaxChunk}
+	second := &pacingGrantProbe{size: 1}
+	grant := compoundPacingGrant{
+		grants: []downloadbudget.PacingGrant{first, second},
+		size:   downloadbudget.MaxChunk + 1,
+	}
+	err := grant.Settle(downloadbudget.MaxChunk + 2)
+	if !errors.Is(err, http.ErrContentLength) {
+		t.Fatalf("settlement error = %v, want %v", err, http.ErrContentLength)
+	}
+	if !reflect.DeepEqual(first.settlements, []int64{downloadbudget.MaxChunk}) ||
+		!reflect.DeepEqual(second.settlements, []int64{1}) {
+		t.Fatalf("settlements = %v, %v", first.settlements, second.settlements)
+	}
+}
+
+func TestDownloadPacingOversizedHTTP2WriteAcquisitionTimeout(t *testing.T) {
+	first := &pacingGrantProbe{size: downloadbudget.MaxChunk}
+	second := &pacingGrantProbe{size: 1}
+	budget := &pacingBudgetTimeoutProbe{first: first, second: second}
+	w := &downloadPacingWriter{
+		ResponseWriter: httptest.NewRecorder(),
+		ctx:            context.Background(),
+		budget:         budget,
+		opts:           DownloadPacingOptions{WaitTimeout: time.Second},
+		deadlines:      &pacingDeadlines{ctx: context.Background()},
+		status:         http.StatusOK,
+		committed:      true,
+		h2:             true,
+		sendTimeout:    time.Millisecond,
+	}
+	n, err := w.Write(make([]byte, downloadbudget.MaxChunk+1))
+	if n != 0 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Write = %d, %v; want 0 and deadline exceeded", n, err)
+	}
+	if !reflect.DeepEqual(first.settlements, []int64{0}) ||
+		!reflect.DeepEqual(second.settlements, []int64{0}) {
+		t.Fatalf("timeout settlements = %v, %v", first.settlements, second.settlements)
+	}
+}
+
 func (w *pacingTestWriter) Header() http.Header { return w.header }
 func (w *pacingTestWriter) WriteHeader(s int) {
 	w.statuses = append(w.statuses, s)

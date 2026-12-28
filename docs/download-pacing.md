@@ -213,8 +213,8 @@ route method predicates still decide whether the location matches. Static
 handlers keep their normal method restrictions, including 405 for POST, and
 POST opt-in does not make POST responses cacheable. HEAD has no body; PUT,
 PATCH and other methods are unshaped on routes without a named binding.
-Unbound WebSocket frames remain unpaced. Middleware plugins may inspect, replace,
-or reject eligible responses; final body bytes still pass through pacing.
+Unbound WebSocket frames remain unpaced. Middleware plugin response bytes are
+also paced.
 
 With named pools, GET policy refusals precede transfer admission. Jul limits
 their grant wait to 100 ms, then preserves the refusal without pacing.

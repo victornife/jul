@@ -120,6 +120,7 @@ describe("reviewed Console write inventory", () => {
     expect(writes).toEqual({
       logoutOIDC: ["POST"],
       testRoute: ["POST"],
+      adoptExternal: ["POST"], // digest-pinned managed configuration adoption
       previewCachePurge: ["POST"],
       inspectCache: ["POST"], // read-only JSON operation; preserves normal POST/CSRF policy
       diagnoseRequest: ["POST"], // read-only diagnosis (#792); sends no traffic, changes nothing
