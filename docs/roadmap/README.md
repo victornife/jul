@@ -1,6 +1,6 @@
 # Jul.IA — Roadmap
 
-> Version 2.29 · Updated 2026-12-10
+> Version 2.30 · Updated 2026-12-28
 >
 > This roadmap owns the **durable portfolio sequence**. It deliberately does
 > not duplicate volatile READY/NEXT/blocked issue state. The current issue-level

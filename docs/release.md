@@ -14,6 +14,7 @@
 - [Variants](#variants)
 - [How a release is produced](#how-a-release-is-produced)
 - [Release candidates](#release-candidates)
+- [Published v2.5.0 verification](#published-v250-verification)
 - [Published v2.4.0 verification](#published-v240-verification)
 - [Verifying a download](#verifying-a-download)
 - [Installing](#installing)
@@ -101,13 +102,26 @@ starting point: before publication they must be reconciled with `CHANGELOG.md`,
 the current security/status/known-limitations documents, and the actual
 artifacts produced for the tagged SHA.
 
+## Published v2.5.0 verification
+
+The stable [v2.5.0 release record](https://github.com/victornife/jul/releases/tag/v2.5.0) lists its source commit,
+tagged release gates and native package verification. It publishes the twelve
+Linux, macOS and Windows amd64/arm64 lean and full archives, their checksum
+sidecars and `SHA256SUMS`.
+
+This release adds optional [browser-agent traffic policies](agent-traffic.md)
+and [named pacing pools](download-pacing.md). Ask Jul and Jul MCP require
+separate build tags outside the packaged lean/full profiles. The package checks
+cover archive and binary provenance, SBOM, native startup, upgrade and rollback.
+Each feature retains the maturity and qualification scope in [Feature status](status.md).
+
 ## Published v2.4.0 verification
 
 Stable [v2.4.0](https://github.com/victornife/jul/releases/tag/v2.4.0) was
 published **2026-12-03T17:29:45Z** from source
 `5cae0fddf9fafdb3797ffd7987d01faf7e490352`; annotated tag object
 `210d5cbe880b0d2fafafce1150957dcfabd1af27` resolves to that commit. The
-GitHub latest-stable release pointer resolves to v2.4.0. The
+This is the historical v2.4.0 package record. The
 [tag release run](https://github.com/victornife/jul/actions/runs/47137003719)
 passed all 16 jobs, including preflight, full build/test, the five-minute
 release smoke, twelve platform/profile builds and draft creation.
@@ -330,9 +344,9 @@ Before creating any tag:
 4. push the immutable tag;
 5. review the resulting draft release, assets, checksums, SBOMs, attestations and
    soak artifact before any publication decision;
-6. after publishing a new stable release, update the prefilled `tag` and `commit`
-   in [Verifying a download](#verifying-a-download) to match the newly reviewed
-   release record.
+6. for the new stable release, update the tag in [Verifying a download](#verifying-a-download).
+   Put the exact source SHA and verification links in the GitHub release record.
+   The recipes require the operator to provide that SHA.
 
 ## Verifying a download
 
@@ -385,11 +399,11 @@ sensitive values. This warning is specific to v2.3.1 and earlier; v2.4.0
 includes the preflight fixes. Review the configured paths before checking an
 older binary and review its output before sharing it.
 
-### Linux and macOS (Bash — prefilled for `v2.4.0`)
+### Linux and macOS (Bash)
 
 Adjust `os` (`linux` or `darwin`), `arch` (`amd64` or `arm64`), `profile`
-(`full` or `lean`), and `config` for your host. For an RC or another reviewed
-archive-attested release, replace `tag` and `commit` from its release record:
+(`full` or `lean`), and `config` for your host. Copy the exact `commit` from
+the release record. For another reviewed release, also replace `tag`.
 
 ```bash
 (
@@ -408,8 +422,12 @@ archive-attested release, replace `tag` and `commit` from its release record:
   done
 
   # 1. Select the reviewed release identity and exact host/profile archive.
-  tag='v2.4.0'
-  commit='5cae0fddf9fafdb3797ffd7987d01faf7e490352'
+  tag='v2.5.0'
+  commit='' # Copy the exact source SHA from the release record.
+  if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+    printf 'error: copy the 40-character source commit from the release record\n' >&2
+    exit 1
+  fi
   os=linux arch=amd64 profile=full # os: linux|darwin; arch: amd64|arm64; profile: full|lean
   config='/etc/jul/server.toml'    # path to your deployment config (leave '' on a zero-config first install)
   pkg_dir="jul_${tag}_${os}_${arch}_${profile}"
@@ -485,11 +503,11 @@ PY
 )
 ```
 
-### Windows (PowerShell — prefilled for `v2.4.0`)
+### Windows (PowerShell)
 
 Adjust `$arch` (`amd64` or `arm64`), `$buildProfile` (`full` or `lean`), and
-`$config` for your host. For another reviewed archive-attested release, replace
-`$tag` and `$commit` from its release record:
+`$config` for your host. Copy the exact `$commit` from the release record. For
+another reviewed release, also replace `$tag`.
 
 ```powershell
 & {
@@ -511,8 +529,11 @@ Adjust `$arch` (`amd64` or `arm64`), `$buildProfile` (`full` or `lean`), and
   }
 
   # 1. Select the reviewed release identity and exact host/profile archive.
-  $tag = 'v2.4.0'
-  $commit = '5cae0fddf9fafdb3797ffd7987d01faf7e490352'
+  $tag = 'v2.5.0'
+  $commit = '' # Copy the exact source SHA from the release record.
+  if ($commit -cnotmatch '^[0-9a-f]{40}$') {
+    throw 'Copy the 40-character source commit from the release record'
+  }
   $arch = 'amd64'                            # amd64 or arm64
   $buildProfile = 'full'                     # full or lean
   $config = 'C:\ProgramData\Jul\server.toml' # set '' on a zero-config first install

@@ -96,8 +96,7 @@ the WAF section below. On v2.2.0 or an older package, apply the interim measures
   emission or a physical link rate. POST response pacing is opt-in per route
   and shares the process-wide download budget. Flat upload pacing has 15/15
   loopback scenarios, including 2 GiB HTTP/1.1, HTTP/2 and HTTP/3 transfers;
-  this is lab, not production ISP/NIC qualification. Hierarchical sub-pools
-  remain outside scope under #769. Quotas and early admission remain limited
+  this evidence is limited to the lab. Named pools were added in v2.5.0. Quotas and early admission remain limited
   to recorded local workload evidence; production/staging and live managed-edge
   qualification are open. WebSocket Extended CONNECT and native HTTP/3
   upstream support do not inherit HTTP protocol GA/soak evidence; native
@@ -140,9 +139,16 @@ the WAF section below. On v2.2.0 or an older package, apply the interim measures
   constrained-link matrix for download pacing was run on an earlier #764
   feature head. The merged #772 upload qualification records 15/15 loopback
   scenarios, including 2 GiB HTTP/1.1, HTTP/2 and HTTP/3 transfers; these are
-  lab results, not production ISP/NIC qualification. Hierarchical sub-pools
-  and borrowing remain deferred under #769. See
+  lab results with deployment-specific qualification still open. v2.5.0
+  adds optional named hard-capped pools, reserved demand and lending.
+  The scheduler remains process-local. See
   [download pacing](download-pacing.md) and [upload pacing](upload-pacing.md).
+
+- **Browser-agent policies are opt-in Beta.** Web Bot Auth verifies configured
+  signers. Unsigned traffic remains unknown absent separate heuristic
+  evidence. The tested Muse and Instinct journeys were unsigned. Live
+  rollout still requires validation against the intended deployment.
+  See [browser-agent traffic](agent-traffic.md).
 
 - **Application quotas and early admission remain Beta and process-local.**
   The recorded local workload evidence for #745/#746 is limited to its tested

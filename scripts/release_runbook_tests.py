@@ -380,8 +380,8 @@ print(json.dumps([{"verificationResult": {"statement": {
         bash_recipe = section.split("```bash\n", 1)[1].split("\n```", 1)[0]
         ps_recipe = section.split("```powershell\n", 1)[1].split("\n```", 1)[0]
         for recipe in (bash_recipe, ps_recipe):
-            self.assertIn("v2.4.0", recipe)
-            self.assertIn("5cae0fddf9fafdb3797ffd7987d01faf7e490352", recipe)
+            self.assertIn("v2.5.0", recipe)
+            self.assertIn("40-character source commit", recipe)
             self.assertIn("attestation verify --help", recipe)
             self.assertIn("check -config", recipe)
         # Neither recipe changes the caller's working directory or clobbers PowerShell's $PROFILE.
@@ -389,6 +389,13 @@ print(json.dumps([{"verificationResult": {"statement": {
         self.assertNotIn("Set-Location", ps_recipe)
         self.assertNotIn("$profile", ps_recipe.lower().replace("$buildprofile", ""))
 
+        # Exercise the documented recipes against fixed, source-bound fixtures.
+        bash_recipe = bash_recipe.replace("tag='v2.5.0'", "tag='v2.4.0'", 1).replace(
+            "commit=''", "commit='5cae0fddf9fafdb3797ffd7987d01faf7e490352'", 1
+        )
+        ps_recipe = ps_recipe.replace("$tag = 'v2.5.0'", "$tag = 'v2.4.0'", 1).replace(
+            "$commit = ''", "$commit = '5cae0fddf9fafdb3797ffd7987d01faf7e490352'", 1
+        )
         if os.name != "nt":
             for mode in RECIPE_MODES:
                 with self.subTest(runner="bash", mode=mode):

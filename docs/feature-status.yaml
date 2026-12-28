@@ -21,7 +21,7 @@
 # parser" (parsing is done by the standard library or a vetted dependency);
 # any other null carries its rationale in the row's notes.
 #
-# Updated 2026-12-03 after v2.4.0 publication. Features included in the stable
+# Updated 2026-12-28 for v2.5.0. Features included in the stable
 # release now have delivery: released; their maturity and GA criteria are
 # unchanged. Publication and package verification do not extend older
 # feature-specific GA/soak evidence.
@@ -29,7 +29,7 @@
 # docs/soak-evidence.md and #480 record the post-fix impact review and limits.
 
 version: 2
-updated: '2026-12-03'
+updated: '2026-12-28'
 features:
 - id: Y1-01
   name: TLS + automatic HTTPS (ACME)
@@ -750,7 +750,45 @@ features:
     7: false
     8: null
     9: true
-  notes: 'Published in stable v2.4.0 through #772 for #768. Its loopback qualification recorded 15/15 scenarios including 2 GiB HTTP/1.1, HTTP/2 and HTTP/3 transfers with matching hashes, exact accounting and zero refusals; hosted move-aware changed-Go coverage passed while Codecov patch remained failed. This is lab evidence, not production ISP/NIC qualification. Hierarchical sub-pools and borrowing remain outside scope under open #769.'
+  notes: 'Published in stable v2.4.0 through #772 for #768. Its loopback qualification recorded 15/15 scenarios including 2 GiB HTTP/1.1, HTTP/2 and HTTP/3 transfers with matching hashes, exact accounting and zero refusals; hosted move-aware changed-Go coverage passed while Codecov patch remained failed. This is lab evidence, not production ISP/NIC qualification. Named pools and lending were added separately in v2.5.0 under #769.'
+- id: TRAFFIC-AGENTS
+  name: Native browser-agent traffic policies
+  tags:
+  - core
+  - console
+  maturity: Beta
+  delivery: released
+  doc: agent-traffic.md
+  criteria:
+    1: true
+    2: false
+    3: true
+    4: false
+    5: false
+    6: true
+    7: false
+    8: false
+    9: true
+  notes: 'Published in stable v2.5.0. Verification and enforcement are opt-in. The hosted reference and rollback runs cover their recorded configuration. The Muse and Instinct journeys were unsigned. Live deployment validation and named-vendor signed interoperability remain open.'
+- id: HTTP-NAMED-PACING
+  name: Named HTTP pacing pools
+  tags:
+  - core
+  - console
+  maturity: Beta
+  delivery: released
+  doc: download-pacing.md
+  criteria:
+    1: true
+    2: false
+    3: true
+    4: false
+    5: false
+    6: true
+    7: false
+    8: null
+    9: true
+  notes: 'Published in stable v2.5.0 under #769. Named download and upload budgets are process-local. Scoped lab and rollback evidence do not establish a production wire-rate limit. Criterion 8 is not applicable because this capability adds no custom parser.'
 - id: AUTO-AUTH
   name: Configuration authority and managed drift
   tags:

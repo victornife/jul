@@ -1,18 +1,16 @@
 # Jul.IA — Feature status & GA matrix
 
-> Version 2.29 · Updated 2026-12-10
+> Version 2.30 · Updated 2026-12-28
 >
-> Stable v2.4.0 was published from `5cae0fddf9fafdb3797ffd7987d01faf7e490352`.
-> The Beta additions included in that release are marked `released` below;
-> maturity and GA criteria remain independent and unchanged. Package
-> verification does not extend feature-specific soak evidence or qualify
-> production use.
+> Stable [v2.5.0](https://github.com/victornife/jul/releases/tag/v2.5.0) includes the new opt-in Beta capabilities below.
+> Maturity and GA criteria remain independent. Package verification covers
+> the shipped archives and their execution checks.
 
 The [#787 first-proxy baseline and Ask Jul design](reviews/2026-12-10-787-first-proxy-baseline.md)
 add evaluation evidence and a candidate handoff only. They do not add a shipped
 capability or change this matrix's maturity, delivery or GA criteria.
 
-The v2.4.0 published source is `5cae0fddf9fafdb3797ffd7987d01faf7e490352`,
+The previous v2.4.0 stable release used source commit `5cae0fddf9fafdb3797ffd7987d01faf7e490352`,
 with [exact-source release and native package verification](release.md#published-v240-verification).
 The prior v2.3.1 published source is `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`,
 with [historical release and native package verification](release.md#published-v231-verification).
@@ -67,10 +65,9 @@ not inherit an older GA row merely because it lives in the same package or guide
 
 ### Current product snapshot
 
-- **Published release:** stable [`v2.4.0`](https://github.com/victornife/jul/releases/tag/v2.4.0)
-  is published from `5cae0fddf9fafdb3797ffd7987d01faf7e490352`.
-  [Release and native package verification](release.md#published-v240-verification)
-  record its exact-source artifacts and execution limits. Historical
+- **Published release:** stable [`v2.5.0`](https://github.com/victornife/jul/releases/tag/v2.5.0).
+  [Release and native package verification](release.md#published-v250-verification)
+  describe its exact-source artifacts and execution limits. Historical
   [`v2.3.1`](https://github.com/victornife/jul/releases/tag/v2.3.1) remains at
   `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`; historical
   [`v2.2.0`](https://github.com/victornife/jul/releases/tag/v2.2.0) remains at
@@ -129,8 +126,13 @@ not inherit an older GA row merely because it lives in the same package or guide
   admission, and #435/#742 WebSocket support shipped without maturity
   promotion. Public DNS staging, production/staging traffic-control
   qualification, and production network-rate qualification remain open.
-  Hierarchical pacing sub-pools remain outside scope under #769; native HTTP/2
-  WebSocket upstream support remains deferred under #741.
+  Named pacing pools were added in v2.5.0. Native HTTP/2 WebSocket
+  upstream support remains deferred under #741.
+- **Published in stable v2.5.0, still Beta:** optional named pacing pools
+  and [browser-agent traffic policies](agent-traffic.md). The hosted peak
+  rehearsal covers the tested configuration. Live deployment validation
+  and signed vendor interoperability have their own acceptance scope.
+  Ask Jul and Jul MCP still require separate source-build tags.
 - **Routing, resilience and auxiliary egress:** the bounded CGC-ROUTE,
   CGC-RES and SEC-EGRESS contracts are independently GA/soaked under
   #527/#590, with eight-hour evidence on unchanged full v2.2.0 source.
@@ -255,6 +257,8 @@ stable release. Publication does not complete the unchecked GA criteria.
 | --- | --- | --- | --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | --- |
 | ACME DNS-01 with RFC 2136 | ACME-DNS01 | `acme` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [tls-acme.md](tls-acme.md) |
 | Explicit-loopback keyless zero-config startup | KEYLESS-LOOPBACK | core | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [effective-versions.md](effective-versions.md) |
+| Native browser-agent traffic policies | TRAFFIC-AGENTS | core · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | ☐ | ✅ | [agent-traffic.md](agent-traffic.md) |
+| Named HTTP pacing pools | HTTP-NAMED-PACING | core · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [download-pacing.md](download-pacing.md) |
 | Downstream write-inactivity timeout | SEND-TIMEOUT | core | `released` | ✅ | ☐ | ☐ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [core-http.md](core-http.md) |
 | Per-route HTTP metrics and bounded hosts | ROUTE-METRICS | core | `released` | ✅ | ☐ | ☐ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [observability.md](observability.md) |
 | Configuration authority and managed drift | AUTO-AUTH | core · `console` | `released` | ✅ | n/a | ✅ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [reload-semantics.md](reload-semantics.md) |
