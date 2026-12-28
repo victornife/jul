@@ -121,43 +121,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
       - name: go mod download
         shell: bash
         run: for i in 1 2 3; do go mod download && exit 0; echo "go mod download failed (attempt $i)"; sleep $((i * 15)); done; exit 1
-      - name: Test Ask Jul integration
-        shell: bash
-        run: go test -buildvcs=true -tags askjul ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
-      - name: Test Ask Jul with the Full profile
-        shell: bash
-        run: go test -buildvcs=true -tags "${{ env.FULL_TAGS }} askjul" ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
-      - name: Test Jul MCP over stdio and HTTPS
-        shell: bash
-        run: go test -tags mcp ./internal/docscorpus ./internal/mcpserver ./cmd/jul
-      # Builds release-shaped Lean/Full archives with and without askjul,
-      # extracts them and qualifies the packaged binaries offline: identity,
-      # capability matrix, 2 MiB size budget, unchanged help, explicit ask:use,
-      # consent, invalidation, refused (loopback) provider destination, and
-      # first-proxy independence. No provider is contacted.
-      - name: Packaged Ask Jul qualification (offline)
-        shell: bash
-        run: python scripts/qualify-askjul-package.py --out "$RUNNER_TEMP/askjul-qualification" --evidence "askjul-qualification-${{ runner.os }}.json"
-      - name: Retain packaged qualification evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        with:
-          name: askjul-qualification-${{ runner.os }}
-          path: askjul-qualification-${{ runner.os }}.json
-          if-no-files-found: warn
+      - uses: ./.github/actions/qualify-askjul
 
   plugin-examples:
     name: plugin examples (build + run)
@@ -236,8 +210,8 @@ jobs:
           path: windows-${{ matrix.profile }}.cover
           if-no-files-found: error
 
-  # Share a native runner across the two profiles. Each result still gates CI
-  # independently, and the Lean suite can run even if the Full suite fails.
+  # Use one native runner for Full, Lean and Ask Jul. Each check gates CI
+  # independently even when another suite fails.
   test-macos:
     name: test-macos (full)
     needs: ci-plan
@@ -245,6 +219,7 @@ jobs:
     runs-on: macos-latest
     outputs:
       lean: ${{ steps.lean.outcome }}
+      askjul: ${{ steps.askjul.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
@@ -267,18 +242,33 @@ jobs:
         shell: bash
         run: bash scripts/ci-macos-profile.sh lean ""
 
-  test-macos-lean:
-    name: test-macos (lean)
+      - name: Qualify Ask Jul on macOS
+        id: askjul
+        if: ${{ !cancelled() && steps.modules.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.github/actions/qualify-askjul
+
+  test-macos-results:
+    name: ${{ matrix.check }}
     needs: [ci-plan, test-macos]
     if: ${{ !cancelled() && needs.ci-plan.outputs.mode == 'full' }}
     runs-on: ubuntu-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: lean
+            check: test-macos (lean)
+          - suite: askjul
+            check: Ask Jul opt-in tests and packaged qualification (macos-latest)
     steps:
-      - name: Require the native Lean qualification
+      - name: Require the native macOS qualification
         env:
-          NATIVE_LEAN_RESULT: ${{ needs.test-macos.outputs.lean }}
+          NATIVE_RESULT: ${{ needs.test-macos.outputs[matrix.suite] }}
+          SUITE: ${{ matrix.suite }}
         run: |
-          if [ "$NATIVE_LEAN_RESULT" != success ]; then
-            echo "::error::Check the native macOS job's Qualify Lean step for the build, test and package results."
+          if [ "$NATIVE_RESULT" != success ]; then
+            echo "::error::The native macOS job did not report success for $SUITE."
             exit 1
           fi
 
@@ -1307,7 +1297,7 @@ jobs:
       - plugin-examples
       - test-windows
       - test-macos
-      - test-macos-lean
+      - test-macos-results
       - docs-first-run-windows
       - race-shards
       - coverage-full

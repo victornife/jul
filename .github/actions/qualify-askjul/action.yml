@@ -1,0 +1,32 @@
+name: Qualify Ask Jul
+description: Test the opt-in profiles, MCP and the offline release archives
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      with:
+        python-version: "3.12"
+    - name: Test Ask Jul integration
+      shell: bash
+      run: go test -buildvcs=true -tags askjul ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
+    - name: Test Ask Jul with the Full profile
+      shell: bash
+      run: go test -buildvcs=true -tags "${{ env.FULL_TAGS }} askjul" ./internal/docscorpus ./internal/askjul ./internal/askjul/evalcases ./internal/admin ./internal/config ./internal/rbac ./internal/buildcaps ./cmd/jul
+    - name: Test Jul MCP over stdio and HTTPS
+      shell: bash
+      run: go test -tags mcp ./internal/docscorpus ./internal/mcpserver ./cmd/jul
+    # Builds release-shaped Lean/Full archives with and without askjul,
+    # extracts them and qualifies the packaged binaries offline: identity,
+    # capability matrix, 2 MiB size budget, unchanged help, explicit ask:use,
+    # consent, invalidation, refused (loopback) provider destination, and
+    # first-proxy independence. No provider is contacted.
+    - name: Packaged Ask Jul qualification (offline)
+      shell: bash
+      run: python scripts/qualify-askjul-package.py --out "$RUNNER_TEMP/askjul-qualification" --evidence "$RUNNER_TEMP/askjul-qualification-${{ runner.os }}.json"
+    - name: Retain packaged qualification evidence
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+      with:
+        name: askjul-qualification-${{ runner.os }}
+        path: ${{ runner.temp }}/askjul-qualification-${{ runner.os }}.json
+        if-no-files-found: warn

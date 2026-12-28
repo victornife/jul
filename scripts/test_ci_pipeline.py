@@ -115,7 +115,7 @@ class PlanTest(unittest.TestCase):
                 self.assertTrue(policy.check_results(results | {"console": {"result": invalid}}))
             self.assertTrue(policy.check_results(results | {"ci-plan": {"result": "success"}}))
             if mode == "full":
-                for macos_job in ("test-macos", "test-macos-lean", "askjul"):
+                for macos_job in ("test-macos", "test-macos-results", "askjul"):
                     self.assertTrue(policy.check_results(results | {macos_job: {"result": "failure"}}))
         for missing in policy.ALWAYS_RUN:
             reduced = {job: data for job, data in results.items() if job != missing}
@@ -126,27 +126,38 @@ class PlanTest(unittest.TestCase):
         workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         jobs = workflow["jobs"]
         plan = jobs["ci-plan"]
-        native, lean = jobs["test-macos"], jobs["test-macos-lean"]
+        native, reports = jobs["test-macos"], jobs["test-macos-results"]
+        askjul = jobs["askjul"]
         self.assertEqual(plan["runs-on"], "ubuntu-slim")
         self.assertEqual(native["needs"], "ci-plan")
         self.assertNotIn("needs", jobs["license-check"])
         self.assertEqual(native["runs-on"], "macos-latest")
         self.assertEqual(native["name"], "test-macos (full)")
-        self.assertEqual(lean["name"], "test-macos (lean)")
-        self.assertEqual(lean["needs"], ["ci-plan", "test-macos"])
-        self.assertEqual(native["outputs"]["lean"], "${{ steps.lean.outcome }}")
+        self.assertEqual(reports["needs"], ["ci-plan", "test-macos"])
+        self.assertEqual(reports["strategy"]["fail-fast"], "false")
+        self.assertEqual(reports["strategy"]["matrix"]["include"], [
+            {"suite": "lean", "check": "test-macos (lean)"},
+            {"suite": "askjul", "check": "Ask Jul opt-in tests and packaged qualification (macos-latest)"},
+        ])
 
-        lean_step = next(step for step in native["steps"] if step.get("id") == "lean")
-        self.assertIn("!cancelled()", lean_step["if"])
-        self.assertEqual(lean_step["continue-on-error"], "true")
-        self.assertIn("!cancelled()", lean["if"])
+        for suite in ("lean", "askjul"):
+            self.assertEqual(native["outputs"][suite], f"${{{{ steps.{suite}.outcome }}}}")
+            step = next(step for step in native["steps"] if step.get("id") == suite)
+            self.assertEqual(step["if"], "${{ !cancelled() && steps.modules.outcome == 'success' }}")
+            self.assertEqual(step["continue-on-error"], "true")
+            if suite == "askjul":
+                self.assertEqual(step["uses"], "./.github/actions/qualify-askjul")
 
-        verdict = lean["steps"][0]
-        self.assertEqual(verdict["env"]["NATIVE_LEAN_RESULT"], "${{ needs.test-macos.outputs.lean }}")
+        self.assertEqual(askjul["strategy"]["matrix"]["os"], ["ubuntu-latest", "windows-latest"])
+        self.assertEqual(askjul["steps"][-1]["uses"], "./.github/actions/qualify-askjul")
+        self.assertIn("!cancelled()", reports["if"])
+        verdict = reports["steps"][0]
+        self.assertEqual(verdict["env"]["NATIVE_RESULT"], "${{ needs.test-macos.outputs[matrix.suite] }}")
         for outcome in ("success", "failure", "skipped", "cancelled", ""):
             with self.subTest(outcome=outcome):
                 check = subprocess.run(
-                    ["bash", "-c", verdict["run"]], env={"NATIVE_LEAN_RESULT": outcome},
+                    ["bash", "-c", verdict["run"]],
+                    env={"NATIVE_RESULT": outcome, "SUITE": "fixture"},
                     capture_output=True, check=False,
                 )
                 self.assertEqual(check.returncode, 0 if outcome == "success" else 1)
