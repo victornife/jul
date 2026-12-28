@@ -27,6 +27,24 @@ function json(body: unknown): Response {
   });
 }
 
+function mockAdoption(preview: unknown, apply: (init?: RequestInit) => Response) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const path = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    switch (path) {
+      case "/api/config":
+        return Promise.resolve(json({ raw: "[global]\n", path: "jul.toml", base_version: "v1" }));
+      case "/api/config/pending-restart":
+        return Promise.resolve(json({ pending: false }));
+      case "/api/config/adopt-external/preview":
+        return Promise.resolve(json(preview));
+      case "/api/config/adopt-external":
+        return Promise.resolve(apply(init));
+      default:
+        return Promise.resolve(json({ valid: true, errors: [] }));
+    }
+  });
+}
+
 function wrapper({ children }: { readonly children: ReactNode }) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchInterval: false } },
@@ -60,6 +78,182 @@ afterEach(() => {
 });
 
 describe("managed configuration adoption", () => {
+  it("blocks adoption on validation errors and blocking lint and lists the reasons", async () => {
+    const apply = vi.fn(() => json({ ok: true }));
+    mockAdoption(
+      {
+        ok: true,
+        origin: "inconsistent",
+        inconsistent_reason: "baseline_missing",
+        observed_digest: "sha256-invalid",
+        restart_required: false,
+        diff_unavailable_reason: "A baseline diff is unavailable",
+        validation_errors: ["The listener is invalid"],
+        lint: [
+          { severity: "warning", summary: "Review the default timeout" },
+          {
+            severity: "error",
+            path: "global",
+            summary: "Required setting is missing",
+            code: "missing",
+          },
+        ],
+      },
+      apply,
+    );
+
+    render(<ConfigPanel />, { wrapper });
+
+    expect(await screen.findByText("The listener is invalid")).toBeInTheDocument();
+    expect(screen.getByText("baseline_missing")).toBeInTheDocument();
+    expect(screen.getByText("A baseline diff is unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Review the default timeout")).toBeInTheDocument();
+    expect(screen.getByText(/Required setting is missing/)).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Adopt current file" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it("lets the operator cancel and then explicitly stage a restart-required adoption", async () => {
+    const apply = vi.fn(() =>
+      json({
+        ok: true,
+        mode: "stage_restart",
+        reload: { persisted: true },
+      }),
+    );
+    mockAdoption(
+      {
+        ok: true,
+        origin: "no_baseline",
+        observed_digest: "sha256-stage",
+        restart_required: true,
+        diff_unavailable_reason: "No previous baseline",
+        lint: [{ summary: "First managed configuration" }],
+      },
+      apply,
+    );
+
+    render(<ConfigPanel />, { wrapper });
+    fireEvent.click(await screen.findByRole("button", { name: "Adopt current file" }));
+    const dialog = screen.getByRole("dialog", { name: "Adopt this configuration?" });
+    expect(dialog).toHaveTextContent("No previous baseline");
+    expect(dialog).toHaveTextContent("Base version: none");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(dialog).not.toBeInTheDocument();
+    expect(apply).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Adopt current file" }));
+    fireEvent.click(screen.getByRole("button", { name: "Adopt and stage" }));
+    expect(await screen.findByText("Saved for next restart")).toBeInTheDocument();
+    expect(apply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: JSON.stringify({
+          observed_digest: "sha256-stage",
+          mode: "stage_restart",
+          confirm: true,
+        }),
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Return to configuration" }));
+    expect(screen.queryByText("Adopt the current configuration")).not.toBeInTheDocument();
+  });
+
+  it("keeps the review open when the file changes and the server rejects the digest", async () => {
+    const apply = vi.fn(
+      () =>
+        new Response(JSON.stringify({ message: "Observed digest changed" }), {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    mockAdoption(
+      {
+        ok: true,
+        origin: "drift",
+        observed_digest: "sha256-stale",
+        base_version: "v1",
+        restart_required: false,
+        diff: { summary: "Review the external edit" },
+      },
+      apply,
+    );
+
+    render(<ConfigPanel />, { wrapper });
+    fireEvent.click(await screen.findByRole("button", { name: "Adopt current file" }));
+    fireEvent.click(screen.getByRole("button", { name: "Adopt and apply" }));
+
+    expect(await screen.findByText(/Adoption failed/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Adopt this configuration?" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Return to configuration" }),
+    ).not.toBeInTheDocument();
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a failed restoration from the correlated reload result", async () => {
+    mockAdoption(
+      {
+        ok: true,
+        origin: "drift",
+        observed_digest: "sha256-restore",
+        base_version: "v1",
+        restart_required: false,
+        diff: { summary: "Review the failed reload candidate", warnings: ["Review the listener"] },
+      },
+      () =>
+        json({
+          ok: false,
+          mode: "hot",
+          persisted_version: "v2",
+          serving_version: "v1",
+          restored: false,
+          restore_error: "The previous file could not be restored",
+          reload: {
+            outcome: "not_applied",
+            published: false,
+            persisted: true,
+            error: "Reload rejected",
+          },
+        }),
+    );
+
+    render(<ConfigPanel />, { wrapper });
+    fireEvent.click(await screen.findByRole("button", { name: "Adopt current file" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Review the listener");
+    fireEvent.click(screen.getByRole("button", { name: "Adopt and apply" }));
+
+    expect(await screen.findByText(/Apply rejected.*restoration failed/)).toBeInTheDocument();
+    expect(screen.getByText(/The previous file could not be restored/)).toBeInTheDocument();
+  });
+
+  it("distinguishes a saved adoption awaiting a live reload from a serving adoption", async () => {
+    mockAdoption(
+      {
+        ok: true,
+        origin: "drift",
+        observed_digest: "sha256-pending",
+        base_version: "v1",
+        restart_required: false,
+        diff: { summary: "Review the saved configuration" },
+      },
+      () =>
+        json({
+          ok: true,
+          mode: "hot",
+          reload: { outcome: "saved_not_live", persisted: true, published: false, timed_out: true },
+        }),
+    );
+
+    render(<ConfigPanel />, { wrapper });
+    fireEvent.click(await screen.findByRole("button", { name: "Adopt current file" }));
+    fireEvent.click(screen.getByRole("button", { name: "Adopt and apply" }));
+
+    expect(await screen.findByText(/Saved.*final outcome pending/)).toBeInTheDocument();
+    expect(screen.getByText(/live reload did not confirm/)).toBeInTheDocument();
+  });
+
   it("previews and confirms the reviewed file digest", async () => {
     let adoptionBody: Record<string, unknown> | undefined;
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
