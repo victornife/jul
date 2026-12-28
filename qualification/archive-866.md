@@ -1,6 +1,6 @@
 # PR #866 qualification archive
 
-This branch retains the three original fixture histories as parents of the archive commit. The reviewed implementation remains in [PR #866](https://github.com/victornife/jul/pull/866).
+This branch retains all three original fixture histories. It also retains the [pre-consolidation integration commit](/victornife/jul/commit/8bc62448733de4f1894bfa2500c4cb3c2b2e7946) and its original contributor history for [PR #866](/victornife/jul/pull/866). The final signed-off integration uses the same product tree.
 
 | Fixture | Source | Evidence |
 | --- | --- | --- |
