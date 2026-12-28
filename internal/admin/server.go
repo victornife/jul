@@ -804,6 +804,15 @@ type Server struct {
 	pendingRestartFileExists    bool
 	pendingRestartFileSize      int64
 	pendingRestartFileModTimeNS int64
+	authorityMu                 sync.Mutex
+	authorityValue              ConfigAuthorityStatus
+	authorityReady              bool
+	authorityCheckedAt          time.Time
+	authorityRefreshing         bool
+	authorityGeneration         uint64
+	authorityFileExists         bool
+	authorityFileSize           int64
+	authorityFileModTimeNS      int64
 
 	applyMu sync.Mutex
 	// postureMu serializes API and scrape-driven evaluations of the same

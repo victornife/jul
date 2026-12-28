@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,6 +96,87 @@ func TestRuntimeOverviewDoesNotBlockOnPendingRestartRefresh(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("refreshed pending restart not published: %s", rr.Body.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRuntimeOverviewCachesAuthorityOffPollingPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jul.toml")
+	if err := os.WriteFile(path, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	live := server.LiveSnapshot{Generation: 1, RawConfig: &config.Config{}}
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		ConfigPath: path,
+		LiveSnapshot: func() server.LiveSnapshot {
+			return live
+		},
+		Authority: func() ConfigAuthorityStatus {
+			if calls.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
+			return ConfigAuthorityStatus{
+				Mode:        "file_owned",
+				Source:      "config_source",
+				ConfigState: "file_owned_clean",
+			}
+		},
+	})
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rr := httptest.NewRecorder()
+		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+		done <- rr
+	}()
+	select {
+	case rr := <-done:
+		if rr.Code != http.StatusOK {
+			t.Fatalf("runtime overview: %d %s", rr.Code, rr.Body.String())
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Overview blocked on authority refresh")
+	}
+	<-entered
+	close(release)
+
+	deadline := time.Now().Add(time.Second)
+	for {
+		rr := httptest.NewRecorder()
+		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+		if strings.Contains(rr.Body.String(), `"config_authority":"file_owned"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("authority projection not published: %s", rr.Body.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for range 4 {
+		rr := httptest.NewRecorder()
+		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+		if rr.Code != http.StatusOK {
+			t.Fatal(rr.Code)
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("authority assessments for unchanged source = %d, want 1", got)
+	}
+
+	if err := os.WriteFile(path, []byte("changed-source\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(time.Second)
+	for calls.Load() != 2 {
+		rr := httptest.NewRecorder()
+		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+		if time.Now().After(deadline) {
+			t.Fatal("source change did not schedule authority refresh")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

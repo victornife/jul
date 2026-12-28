@@ -156,6 +156,44 @@ func (s *Server) runtimePendingRestart(live server.LiveSnapshot) []string {
 	return value
 }
 
+func (s *Server) runtimeAuthority(live server.LiveSnapshot) *ConfigAuthorityStatus {
+	exists, size, modTime := pendingRestartFileStamp(s.deps.ConfigPath)
+
+	s.authorityMu.Lock()
+	value, ready := s.authorityValue, s.authorityReady
+	stale := s.authorityCheckedAt.IsZero() ||
+		time.Since(s.authorityCheckedAt) >= pendingRestartProjectionTTL ||
+		s.authorityGeneration != live.Generation ||
+		s.authorityFileExists != exists ||
+		s.authorityFileSize != size ||
+		s.authorityFileModTimeNS != modTime
+	refresh := stale && !s.authorityRefreshing
+	if refresh {
+		s.authorityRefreshing = true
+	}
+	s.authorityMu.Unlock()
+
+	if refresh {
+		go func() {
+			status := s.deps.Authority()
+			s.authorityMu.Lock()
+			s.authorityValue = status
+			s.authorityReady = true
+			s.authorityCheckedAt = time.Now()
+			s.authorityGeneration = live.Generation
+			s.authorityFileExists = exists
+			s.authorityFileSize = size
+			s.authorityFileModTimeNS = modTime
+			s.authorityRefreshing = false
+			s.authorityMu.Unlock()
+		}()
+	}
+	if !ready {
+		return nil
+	}
+	return &value
+}
+
 func (s *Server) handleRuntimeOverview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
@@ -231,8 +269,7 @@ func (s *Server) handleRuntimeOverview(w http.ResponseWriter, r *http.Request) {
 	out.AdminHealth = s.adminHealthProjection()
 	out.AdminRuntime = s.adminRuntimeStatus(r)
 	if s.deps.Authority != nil {
-		status := s.deps.Authority()
-		out.Authority = &status
+		out.Authority = s.runtimeAuthority(live)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
