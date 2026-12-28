@@ -1028,6 +1028,16 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 	deps.Authority = func() admin.ConfigAuthorityStatus {
 		return deps.AuthorityForConfig(nil)
 	}
+	if startupCand != nil && startupCand.Effective != nil {
+		initialAuthority := deps.AuthorityForConfig(startupCand.Effective)
+		deps.AuthorityOverviewInitial = &initialAuthority
+	} else {
+		initialAuthority := admin.ConfigAuthorityStatus{
+			Mode:   authority.String(),
+			Source: string(authoritySource),
+		}
+		deps.AuthorityOverviewInitial = &initialAuthority
+	}
 	// ADR 0019 §12's fourth event-driven drift trigger: an explicit,
 	// operator- or Console-initiated refresh, distinct from the other three
 	// (watcher, SIGHUP, pre-write CAS) and never invoked by a passive status

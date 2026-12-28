@@ -611,6 +611,13 @@ type Deps struct {
 	// banner and the runtime overview surface it read-only.
 	Authority func() ConfigAuthorityStatus
 
+	// AuthorityOverviewInitial seeds the Overview's asynchronous authority
+	// projection with a startup-validated value. Production wiring supplies it
+	// so passive polls never need to reread and validate the source before the
+	// first response. Nil preserves synchronous Authority behavior for
+	// embedding callers and tests without a lifecycle composition root.
+	AuthorityOverviewInitial *ConfigAuthorityStatus
+
 	// AuthorityForConfig uses an already-read source for file-owned validation,
 	// so a proposal's final source and authority checks share one snapshot.
 	// Nil falls back to Authority; callers must finish this check before
@@ -968,6 +975,16 @@ func New(cfg config.AdminConfig, log *slog.Logger, deps Deps) *Server {
 	}
 	s.hist.configPath = deps.ConfigPath
 	s.audit.publicTokenID = s.publicTokenID
+	if deps.AuthorityOverviewInitial != nil {
+		s.authorityValue = *deps.AuthorityOverviewInitial
+		s.authorityReady = true
+		s.authorityCheckedAt = time.Now()
+		s.authorityFileExists, s.authorityFileSize, s.authorityFileModTimeNS =
+			pendingRestartFileStamp(deps.ConfigPath)
+		if deps.LiveSnapshot != nil {
+			s.authorityGeneration = deps.LiveSnapshot().Generation
+		}
+	}
 	if cfg.TLS != nil && cfg.TLS.Enabled {
 		provider, err := server.NewSingleCertProvider(cfg.TLS.Cert, cfg.TLS.Key)
 		if err != nil {

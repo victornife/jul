@@ -110,8 +110,14 @@ func TestRuntimeOverviewCachesAuthorityOffPollingPath(t *testing.T) {
 	release := make(chan struct{})
 	var calls atomic.Int32
 	live := server.LiveSnapshot{Generation: 1, RawConfig: &config.Config{}}
+	initial := ConfigAuthorityStatus{
+		Mode:        "file_owned",
+		Source:      "config_source",
+		ConfigState: "file_owned_clean",
+	}
 	s := newTestServer(t, config.AdminConfig{}, Deps{
-		ConfigPath: path,
+		ConfigPath:               path,
+		AuthorityOverviewInitial: &initial,
 		LiveSnapshot: func() server.LiveSnapshot {
 			return live
 		},
@@ -128,6 +134,21 @@ func TestRuntimeOverviewCachesAuthorityOffPollingPath(t *testing.T) {
 		},
 	})
 
+	for range 4 {
+		rr := httptest.NewRecorder()
+		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
+		if rr.Code != http.StatusOK ||
+			!strings.Contains(rr.Body.String(), `"config_authority":"file_owned"`) {
+			t.Fatalf("initial authority: %d %s", rr.Code, rr.Body.String())
+		}
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("authority assessments for unchanged source = %d, want 0", got)
+	}
+
+	if err := os.WriteFile(path, []byte("changed-source\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		rr := httptest.NewRecorder()
@@ -146,33 +167,7 @@ func TestRuntimeOverviewCachesAuthorityOffPollingPath(t *testing.T) {
 	close(release)
 
 	deadline := time.Now().Add(time.Second)
-	for {
-		rr := httptest.NewRecorder()
-		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
-		if strings.Contains(rr.Body.String(), `"config_authority":"file_owned"`) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("authority projection not published: %s", rr.Body.String())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	for range 4 {
-		rr := httptest.NewRecorder()
-		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
-		if rr.Code != http.StatusOK {
-			t.Fatal(rr.Code)
-		}
-	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("authority assessments for unchanged source = %d, want 1", got)
-	}
-
-	if err := os.WriteFile(path, []byte("changed-source\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	deadline = time.Now().Add(time.Second)
-	for calls.Load() != 2 {
+	for calls.Load() != 1 {
 		rr := httptest.NewRecorder()
 		s.handleRuntimeOverview(rr, httptest.NewRequest(http.MethodGet, "/api/runtime/overview", nil))
 		if time.Now().After(deadline) {

@@ -157,6 +157,10 @@ func (s *Server) runtimePendingRestart(live server.LiveSnapshot) []string {
 }
 
 func (s *Server) runtimeAuthority(live server.LiveSnapshot) *ConfigAuthorityStatus {
+	if s.deps.AuthorityOverviewInitial == nil {
+		status := s.deps.Authority()
+		return &status
+	}
 	exists, size, modTime := pendingRestartFileStamp(s.deps.ConfigPath)
 
 	s.authorityMu.Lock()
