@@ -7,6 +7,7 @@ package plugins
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -210,5 +211,286 @@ func TestDownloadPacingAllowsPluginRouteGeneratedResponse(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDownloadPacingPluginShortCircuitRespectsAdmission(t *testing.T) {
+	const bodySize = 160 << 10
+	payload := bytes.Repeat([]byte("x"), bodySize)
+	parent := downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk}
+	child := downloadbudget.SubpoolPolicy{
+		Name:   "media",
+		Policy: downloadbudget.Policy{Rate: 1, Burst: downloadbudget.MaxChunk},
+	}
+
+	for _, abi := range bothABIs {
+		for _, scope := range []string{"global", "named"} {
+			for _, status := range []int{http.StatusOK, http.StatusForbidden} {
+				t.Run(fmt.Sprintf("%s/%s/%d", abi, scope, status), func(t *testing.T) {
+					guest := hostGuest{
+						abi: abi, pages: 4,
+						fns:  []hostFn{hfWriteBody, hfStatus},
+						data: map[int32][]byte{64: payload},
+						body: seq(call(0, 64, bodySize), call(1, int32(status)), i32c(0)),
+					}
+					pluginManager, _ := v2Manager(t, nil)
+					set := buildSet(t, pluginManager, map[string]config.PluginConfig{"stop": guest.config()})
+
+					manager, err := downloadbudget.NewSubpoolManager(parent, 8, 8)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer manager.Close()
+					if err := manager.Configure(parent, []downloadbudget.SubpoolPolicy{child}); err != nil {
+						t.Fatal(err)
+					}
+					var budget downloadbudget.PacingBudget
+					if scope == "named" {
+						budget, err = manager.Select("media")
+					} else {
+						budget, err = manager.SelectGlobal()
+						if err == nil {
+							var held downloadbudget.PacingGrant
+							held, err = manager.PacingAcquireAtLeast(
+								t.Context(), downloadbudget.MaxChunk, downloadbudget.MaxChunk,
+							)
+							if err == nil {
+								defer func() {
+									if held != nil {
+										_ = held.Settle(0)
+									}
+								}()
+							}
+						}
+
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+						WaitTimeout:          10 * time.Millisecond,
+						WriteTimeout:         time.Second,
+						RouteGETAdmission:    true,
+						ConfiguredBurstFloor: true,
+						OnSelection:          func(middleware.DownloadPacingSelection) {},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					actionCalls := new(atomic.Int32)
+					plugin := set.Middleware("stop")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+						actionCalls.Add(1)
+					}))
+					served := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						ctx := downloadbudget.WithSelection(
+							r.Context(), downloadbudget.Selection{Pacer: budget},
+						)
+						pacing(plugin).ServeHTTP(w, r.WithContext(ctx))
+					})
+					server := httptest.NewUnstartedServer(served)
+					server.EnableHTTP2 = true
+					server.StartTLS()
+					defer server.Close()
+					client := server.Client()
+					client.Timeout = 5 * time.Second
+
+					response, requestErr := client.Get(server.URL)
+					var responseBody []byte
+					var readErr error
+					if response != nil {
+						responseBody, readErr = io.ReadAll(response.Body)
+						_ = response.Body.Close()
+					}
+					if actionCalls.Load() != 0 {
+						t.Fatal("short-circuited plugin reached the route action")
+					}
+					if status == http.StatusForbidden {
+						if requestErr != nil || readErr != nil || response == nil ||
+							response.StatusCode != http.StatusForbidden ||
+							!bytes.Equal(responseBody, payload) {
+							t.Fatalf("refusal response: status=%v body=%d request=%v read=%v",
+								func() any {
+									if response == nil {
+										return nil
+									}
+									return response.StatusCode
+								}(), len(responseBody), requestErr, readErr)
+						}
+						return
+					}
+					if requestErr == nil && readErr == nil && len(responseBody) == len(payload) {
+						t.Fatalf("successful plugin bypassed exhausted %s pacing", scope)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestDownloadPacingPooledPluginShortCircuitWithCredit(t *testing.T) {
+	const bodySize = 160 << 10
+	payload := bytes.Repeat([]byte("x"), bodySize)
+	parent := downloadbudget.Policy{Rate: 10 << 20, Burst: 4 * downloadbudget.MaxChunk}
+	child := downloadbudget.SubpoolPolicy{
+		Name:   "media",
+		Policy: downloadbudget.Policy{Rate: 10 << 20, Burst: 4 * downloadbudget.MaxChunk},
+	}
+
+	for _, abi := range bothABIs {
+		for _, scope := range []string{"global", "named"} {
+			t.Run(abi+"/"+scope, func(t *testing.T) {
+				guest := hostGuest{
+					abi: abi, pages: 4,
+					fns:  []hostFn{hfWriteBody, hfStatus},
+					data: map[int32][]byte{64: payload},
+					body: seq(call(0, 64, bodySize), call(1, http.StatusOK), i32c(0)),
+				}
+				pluginManager, _ := v2Manager(t, nil)
+				set := buildSet(t, pluginManager, map[string]config.PluginConfig{"stop": guest.config()})
+
+				manager, err := downloadbudget.NewSubpoolManager(parent, 8, 8)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer manager.Close()
+				if err := manager.Configure(parent, []downloadbudget.SubpoolPolicy{child}); err != nil {
+					t.Fatal(err)
+				}
+				var budget downloadbudget.PacingBudget
+				if scope == "named" {
+					budget, err = manager.Select("media")
+				} else {
+					budget, err = manager.SelectGlobal()
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				pacing, err := middleware.DownloadPacing(budget, middleware.DownloadPacingOptions{
+					WaitTimeout:          200 * time.Millisecond,
+					WriteTimeout:         time.Second,
+					RouteGETAdmission:    true,
+					ConfiguredBurstFloor: true,
+					OnSelection:          func(middleware.DownloadPacingSelection) {},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				plugin := set.Middleware("stop")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					t.Error("short-circuited plugin reached the action")
+				}))
+				served := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					ctx := downloadbudget.WithSelection(
+						r.Context(), downloadbudget.Selection{Pacer: budget},
+					)
+					pacing(plugin).ServeHTTP(w, r.WithContext(ctx))
+				})
+				server := httptest.NewUnstartedServer(served)
+				server.EnableHTTP2 = true
+				server.StartTLS()
+				defer server.Close()
+
+				response, err := server.Client().Get(server.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, readErr := io.ReadAll(response.Body)
+				_ = response.Body.Close()
+				if readErr != nil || response.StatusCode != http.StatusOK ||
+					!bytes.Equal(body, payload) {
+					t.Fatalf("response: status=%d body=%d error=%v", response.StatusCode, len(body), readErr)
+				}
+				if manager.Snapshot().ChargedBytes != bodySize {
+					t.Fatalf("charged = %d, want %d", manager.Snapshot().ChargedBytes, bodySize)
+				}
+			})
+		}
+	}
+
+}
+
+func TestDownloadPacingPluginAdmissionSlotFailure(t *testing.T) {
+	const bodySize = 160 << 10
+	payload := bytes.Repeat([]byte("x"), bodySize)
+	parent := downloadbudget.Policy{Rate: 10 << 20, Burst: 4 * downloadbudget.MaxChunk}
+
+	for _, abi := range bothABIs {
+		t.Run(abi, func(t *testing.T) {
+			guest := hostGuest{
+				abi: abi, pages: 4,
+				fns:  []hostFn{hfWriteBody, hfStatus},
+				data: map[int32][]byte{64: payload},
+				body: seq(call(0, 64, bodySize), call(1, http.StatusOK), i32c(0)),
+			}
+			pluginManager, _ := v2Manager(t, nil)
+			set := buildSet(t, pluginManager, map[string]config.PluginConfig{"stop": guest.config()})
+
+			manager, err := downloadbudget.NewSubpoolManager(parent, 8, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			if err := manager.Configure(parent, []downloadbudget.SubpoolPolicy{{
+				Name:   "media",
+				Policy: parent,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			pool, err := manager.Select("media")
+			if err != nil {
+				t.Fatal(err)
+			}
+			saturated := false
+			for range 100 {
+				slot, err := pool.PacingReserveTransfer()
+				if errors.Is(err, downloadbudget.ErrQueueFull) {
+					saturated = true
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer slot.Release()
+			}
+			if !saturated {
+				t.Fatal("transfer slots did not saturate")
+			}
+
+			pacing, err := middleware.DownloadPacing(pool, middleware.DownloadPacingOptions{
+				WaitTimeout:          200 * time.Millisecond,
+				WriteTimeout:         time.Second,
+				RouteGETAdmission:    true,
+				ConfiguredBurstFloor: true,
+				OnSelection:          func(middleware.DownloadPacingSelection) {},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plugin := set.Middleware("stop")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("short-circuited plugin reached the action")
+			}))
+			served := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx := downloadbudget.WithSelection(
+					r.Context(), downloadbudget.Selection{Pacer: pool},
+				)
+				pacing(plugin).ServeHTTP(w, r.WithContext(ctx))
+			})
+			server := httptest.NewUnstartedServer(served)
+			server.EnableHTTP2 = true
+			server.StartTLS()
+			defer server.Close()
+
+			response, err := server.Client().Get(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, readErr := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if readErr != nil || response.StatusCode < http.StatusBadRequest || len(body) != 0 {
+				t.Fatalf("response: status=%d body=%d error=%v",
+					response.StatusCode, len(body), readErr)
+			}
+		})
 	}
 }

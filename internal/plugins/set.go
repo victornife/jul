@@ -94,6 +94,15 @@ func (s *Set) Middleware(name string) middleware.Middleware {
 				next.ServeHTTP(w, r)
 				return
 			}
+			status := inv.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			if r.Method == http.MethodGet && status < http.StatusBadRequest &&
+				len(inv.respBody) > 0 && !middleware.AdmitDownloadDeliveryGET(w, r) {
+				inv.releaseAll()
+				return
+			}
 			inv.flush() // Stop: the guest produced the response.
 			inv.releaseAll()
 		})

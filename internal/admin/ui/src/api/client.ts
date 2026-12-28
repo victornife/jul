@@ -3951,6 +3951,15 @@ const ConfigApplyResultBaseSchema = z.object({
   persisted: z.boolean().optional(),
   restored: z.boolean().optional(),
   restore_error: z.string().optional(),
+  outcome: z.string().optional(),
+  degraded: z
+    .array(
+      z.object({
+        kind: z.string(),
+        message: z.string(),
+      }),
+    )
+    .optional(),
   final_disk_version: z.string().optional(),
   final_serving_version: z.string().optional(),
   staged_restart_is_update: z.boolean().optional(),

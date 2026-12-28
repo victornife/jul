@@ -29,6 +29,7 @@ import {
   type CacheCutoverMode,
   type PendingRestartStatus,
   type AdoptExternalPreview,
+  type ApplyResult,
 } from "@/api/client.ts";
 import { deriveApplyOutcome, type ApplyOutcome } from "@/lib/applyOutcome.ts";
 import { useManagedApplyRecord } from "@/lib/useManagedApplyRecord.ts";
@@ -214,7 +215,11 @@ function PendingRestartBanner({
 function ManagedAdoptionPanel({ onComplete }: { readonly onComplete: () => void }) {
   const { has, ready } = usePermission();
   const qc = useQueryClient();
-  const [confirming, setConfirming] = useState(false);
+  const [confirmation, setConfirmation] = useState<{
+    readonly review: AdoptExternalPreview;
+    readonly mode: "hot" | "stage_restart";
+  } | null>(null);
+  const [completed, setCompleted] = useState<ApplyResult | null>(null);
   const canAdopt = ready && has("config:raw") && has("config:adopt");
   const preview = useQuery({
     queryKey: ["adopt-external-preview"],
@@ -223,13 +228,16 @@ function ManagedAdoptionPanel({ onComplete }: { readonly onComplete: () => void 
     retry: false,
   });
   const adoption = useMutation({
-    mutationFn: (review: AdoptExternalPreview) =>
-      adoptExternal(review, review.restart_required ? "stage_restart" : "hot"),
-    onSuccess: () => {
+    mutationFn: (input: {
+      readonly review: AdoptExternalPreview;
+      readonly mode: "hot" | "stage_restart";
+    }) => adoptExternal(input.review, input.mode),
+    onSuccess: (result) => {
+      setCompleted(result);
+      setConfirmation(null);
       void qc.invalidateQueries({ queryKey: ["console-version"] });
       void qc.invalidateQueries({ queryKey: ["raw-config"] });
       void qc.invalidateQueries({ queryKey: ["pending-restart"] });
-      onComplete();
     },
   });
   const review = preview.data;
@@ -240,6 +248,72 @@ function ManagedAdoptionPanel({ onComplete }: { readonly onComplete: () => void 
   );
   const canConfirm =
     canAdopt && review?.ok === true && errors.length === 0 && blockingLint.length === 0;
+  const outcome: ApplyOutcome | null =
+    completed === null
+      ? null
+      : completed.outcome === "owned_not_serving"
+        ? deriveApplyOutcome({
+            accepted: false,
+            pendingReload: false,
+            runtimeObserved: false,
+            ...(completed.message !== undefined ? { restartMessage: completed.message } : {}),
+          })
+        : completed.mode === "stage_restart"
+          ? deriveApplyOutcome({
+              accepted: completed.ok,
+              pendingReload: false,
+              runtimeObserved: false,
+              mode: "stage_restart",
+              isStagedUpdate: completed.staged_restart_is_update ?? false,
+              http: completed.reload?.http,
+              stream: completed.reload?.stream,
+              admin: completed.reload?.admin,
+              persisted: completed.persisted ?? completed.reload?.persisted,
+              failedPhase: completed.reload?.failed_phase,
+              timedOutPhase: completed.reload?.timed_out_phase,
+            })
+          : deriveApplyOutcome({
+              accepted: completed.ok,
+              pendingReload:
+                completed.reload?.outcome === "saved_not_live" ||
+                (completed.reload === undefined && (completed.pending_reload ?? true)),
+              runtimeObserved:
+                completed.reload !== undefined
+                  ? completed.reload.outcome !== "saved_not_live"
+                  : completed.pending_reload === false,
+              reloadTimedOut: completed.reload?.timed_out === true,
+              savedNotLive: completed.reload?.outcome === "saved_not_live",
+              ...(completed.reload?.outcome !== undefined
+                ? { reloadOutcome: completed.reload.outcome }
+                : {}),
+              ...(completed.reload?.published !== undefined
+                ? { published: completed.reload.published }
+                : {}),
+              ...(completed.restored !== undefined ? { restored: completed.restored } : {}),
+              ...(completed.restore_error !== undefined
+                ? { restoreError: completed.restore_error }
+                : {}),
+              ...(completed.reload?.error !== undefined
+                ? { reloadError: completed.reload.error }
+                : {}),
+              enqueueFailed: completed.reload?.failed_phase === "enqueue",
+              correlated: completed.reload !== undefined,
+              ...(completed.persisted_version !== undefined
+                ? { persistedVersion: completed.persisted_version }
+                : completed.version !== undefined
+                  ? { persistedVersion: completed.version }
+                  : {}),
+              ...(completed.serving_version !== undefined
+                ? { servingVersion: completed.serving_version }
+                : {}),
+              cacheCutover: completed.reload?.cache_cutover ?? completed.cache_cutover_result,
+              http: completed.reload?.http,
+              stream: completed.reload?.stream,
+              admin: completed.reload?.admin,
+              persisted: completed.persisted ?? completed.reload?.persisted,
+              failedPhase: completed.reload?.failed_phase,
+              timedOutPhase: completed.reload?.timed_out_phase,
+            });
 
   return (
     <section
@@ -255,7 +329,28 @@ function ManagedAdoptionPanel({ onComplete }: { readonly onComplete: () => void 
           changes. Review the current file, then adopt exactly the digest shown by this preview.
         </p>
       </div>
-      {!ready || !canAdopt ? (
+      {completed !== null ? (
+        <div className="space-y-3">
+          {outcome && <ApplyOutcomeBanner outcome={outcome} />}
+          {(completed.degraded ?? []).length > 0 && (
+            <div role="alert" className="space-y-1 rounded-md border border-jul-warning/40 p-2">
+              {(completed.degraded ?? []).map((item) => (
+                <p key={`${item.kind}-${item.message}`} className="text-xs text-jul-warning">
+                  <span className="font-medium">{item.kind.replaceAll("_", " ")}</span> —{" "}
+                  {item.message}
+                </p>
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onComplete}
+            className="rounded-md bg-jul-accent px-3 py-1.5 text-sm font-medium text-jul-bg"
+          >
+            Return to configuration
+          </button>
+        </div>
+      ) : !ready || !canAdopt ? (
         <p className="text-xs text-jul-muted">
           Adoption requires both <code>config:raw</code> and <code>config:adopt</code>.
         </p>
@@ -292,6 +387,16 @@ function ManagedAdoptionPanel({ onComplete }: { readonly onComplete: () => void 
           {review.diff_unavailable_reason && (
             <p className="text-xs text-jul-muted">{review.diff_unavailable_reason}</p>
           )}
+          {review.diff && (
+            <details open className="rounded-md border border-jul-border bg-jul-surface p-3">
+              <summary className="cursor-pointer text-xs font-medium text-jul-text">
+                Reviewed configuration diff
+              </summary>
+              <div className="mt-3">
+                <DiffView diff={review.diff} />
+              </div>
+            </details>
+          )}
           {[...errors, ...(review.lint ?? []).map((entry) => entry.summary)].length > 0 && (
             <ul className="list-disc space-y-1 pl-5 text-xs">
               {errors.map((entry) => (
@@ -324,7 +429,10 @@ function ManagedAdoptionPanel({ onComplete }: { readonly onComplete: () => void 
               type="button"
               disabled={!canConfirm || adoption.isPending}
               onClick={() => {
-                setConfirming(true);
+                setConfirmation({
+                  review,
+                  mode: review.restart_required ? "stage_restart" : "hot",
+                });
               }}
               className="rounded-md bg-jul-accent px-3 py-1.5 text-sm font-medium text-jul-bg disabled:opacity-40"
             >
@@ -336,28 +444,39 @@ function ManagedAdoptionPanel({ onComplete }: { readonly onComplete: () => void 
           </div>
         </>
       ) : null}
-      {confirming && review && (
+      {confirmation && (
         <ConfirmDialog
           title="Adopt this configuration?"
-          confirmLabel={review.restart_required ? "Adopt and stage" : "Adopt and apply"}
+          confirmLabel={
+            confirmation.mode === "stage_restart" ? "Adopt and stage" : "Adopt and apply"
+          }
           busy={adoption.isPending}
           confirmDisabled={!canConfirm}
           onCancel={() => {
-            setConfirming(false);
+            setConfirmation(null);
           }}
           onConfirm={() => {
-            adoption.mutate(review);
+            adoption.mutate(confirmation);
           }}
         >
           <p>
-            Jul will trust the reviewed file digest <code>{review.observed_digest}</code> as the
-            managed baseline.
+            Jul will trust the pinned file digest <code>{confirmation.review.observed_digest}</code>{" "}
+            as the managed baseline.
           </p>
           <p className="mt-2">
-            {review.restart_required
+            Base version: <code>{confirmation.review.base_version ?? "none"}</code>. Activation:{" "}
+            {confirmation.mode === "stage_restart"
               ? "Restart-required settings will be staged for the next process restart."
               : "The reviewed configuration will be applied live."}
           </p>
+          <p className="mt-2 font-medium">
+            {confirmation.review.diff?.summary ?? confirmation.review.diff_unavailable_reason}
+          </p>
+          {(confirmation.review.diff?.warnings ?? []).map((warning) => (
+            <p key={warning} className="mt-1 text-xs text-jul-warning">
+              {warning}
+            </p>
+          ))}
         </ConfirmDialog>
       )}
     </section>

@@ -520,15 +520,11 @@ func TestDownloadPacingHTTP2GeneratedOverlongParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	overlong := bytes.Repeat([]byte("x"), 160<<10)
 	for _, tc := range []struct {
 		name string
 		h    http.Handler
 	}{
 		{"listing", static},
-		{"direct-single-write", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write(overlong)
-		})},
 		{"error-page", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			pages.Render(w, r, http.StatusNotFound)
 		})},
