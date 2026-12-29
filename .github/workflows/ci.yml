@@ -12,9 +12,10 @@ on:
     # Run the same release gates on the two explicit Diagnose stack bases.
     branches: [main, feat/diagnose-http3, feat/diagnose-waf-verification]
 
-# Cancel superseded runs on the same ref to save CI minutes.
+# Cancel superseded revisions. An attempt retry uses a separate group so
+# retrying an older revision cannot cancel a newer push or PR synchronization.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ github.run_attempt > 1 && format('-retry-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -210,7 +211,7 @@ jobs:
           path: windows-${{ matrix.profile }}.cover
           if-no-files-found: error
 
-  # Use one native runner for Full, Lean and Ask Jul. Each check gates CI
+  # Use one native runner for the profiles and platform contracts. Each check gates CI
   # independently even when another suite fails.
   test-macos:
     name: test-macos (full)
@@ -220,6 +221,8 @@ jobs:
     outputs:
       lean: ${{ steps.lean.outcome }}
       askjul: ${{ steps.askjul.outcome }}
+      unix-http: ${{ steps.unix-http.outcome }}
+      semantic-noop: ${{ steps.semantic-noop.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
@@ -248,6 +251,20 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/qualify-askjul
 
+      - name: Real AF_UNIX HTTP contract on macOS
+        id: unix-http
+        if: ${{ !cancelled() && steps.modules.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: bash scripts/ci-platform-contracts.sh unix-http
+
+      - name: Semantic no-op reload contracts on macOS
+        id: semantic-noop
+        if: ${{ !cancelled() && steps.modules.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: bash scripts/ci-platform-contracts.sh semantic-noop
+
   test-macos-results:
     name: ${{ matrix.check }}
     needs: [ci-plan, test-macos]
@@ -261,6 +278,10 @@ jobs:
             check: test-macos (lean)
           - suite: askjul
             check: Ask Jul opt-in tests and packaged qualification (macos-latest)
+          - suite: unix-http
+            check: Unix HTTP E2E (macos-latest)
+          - suite: semantic-noop
+            check: semantic-noop-platforms (macos-latest)
     steps:
       - name: Require the native macOS qualification
         env:
@@ -1326,7 +1347,7 @@ jobs:
       - console-e2e
       - console-e2e-suites
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7

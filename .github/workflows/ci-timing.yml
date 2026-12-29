@@ -16,8 +16,8 @@ concurrency:
 
 jobs:
   report:
-    name: Report PR CI execution and queue time
-    runs-on: ubuntu-latest
+    name: Report CI duration and native runner allocation
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -50,6 +50,19 @@ def rules_enforce_checks(rules):
     return REQUIRED_CHECKS <= checks
 
 
+def review_diff_is_editorial(repository, base, head):
+    # Specialist workflow path filters use the PR's three-dot diff. An edit
+    # already present in the updated base can disappear from the merge diff.
+    comparison = json.loads(subprocess.check_output(
+        ["gh", "api", f"repos/{repository}/compare/{base}...{head}?per_page=1"], timeout=15,
+    ))
+    files = comparison.get("files")
+    return isinstance(files, list) and 0 < len(files) <= len(EDITORIAL_PATHS) and all(
+        file.get("status") == "modified" and file.get("filename") in EDITORIAL_PATHS
+        for file in files
+    )
+
+
 def git(*args):
     return subprocess.check_output(["git", *args], timeout=15)
 
@@ -77,11 +90,17 @@ def plan():
         rules = json.loads(subprocess.check_output(
             ["gh", "api", f"repos/{repository}/rules/branches/main"], timeout=15,
         ))
-        if rules_enforce_checks(rules):
-            return "editorial", "editorial", "verified editorial diff and required checks"
+        protected = rules_enforce_checks(rules)
     except (OSError, KeyError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+        protected = False
+    if not protected:
+        return "editorial", "full", "coverage gate and Codecov must both be required by their GitHub Apps"
+    try:
+        if review_diff_is_editorial(repository, base, head):
+            return "editorial", "editorial", "verified editorial diff and required checks"
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
         pass
-    return "editorial", "full", "coverage gate and Codecov must both be required by their GitHub Apps"
+    return "full", "full", "the pull request diff does not qualify for editorial validation"
 
 
 def check_results(results):
