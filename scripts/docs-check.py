@@ -61,11 +61,22 @@ def _slugify(text: str) -> list[str]:
 
 def _without_fenced_blocks(text: str) -> str:
     """Keep Markdown outside code fences, preserving line numbers."""
-    return re.sub(
-        r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[ \t]*(?:\n|$)",
-        lambda match: "\n" * match.group(0).count("\n"),
-        text,
-    )
+    fence_line = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+    opening_fence = ""
+    markdown = []
+    for line in text.splitlines(keepends=True):
+        content = line.rstrip("\r\n")
+        marker = fence_line.match(content)
+        if opening_fence:
+            if marker and marker[1].startswith(opening_fence) and not marker[2].strip(" \t"):
+                opening_fence = ""
+        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            opening_fence = marker[1]
+        else:
+            markdown.append(line)
+            continue
+        markdown.append(line[len(content):])
+    return "".join(markdown)
 
 
 def _has_markdown_anchor(text: str, anchor: str, *, legacy: bool = False) -> bool:
