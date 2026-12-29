@@ -21,9 +21,9 @@
 # parser" (parsing is done by the standard library or a vetted dependency);
 # any other null carries its rationale in the row's notes.
 #
-# Updated 2026-12-29 for v2.5.0 preparation. New Beta traffic controls
-# have delivery: merged until stable publication. Publication and package verification do not extend older
-# feature-specific GA/soak evidence.
+# Updated 2026-12-29 after v2.5.0 publication. The two new Beta traffic controls
+# have delivery: released. Package verification is separate from feature-specific
+# GA and soak evidence.
 # Runtime and affected logging evidence retain their exact source identities;
 # docs/soak-evidence.md and #480 record the post-fix impact review and limits.
 
@@ -756,7 +756,7 @@ features:
   - core
   - console
   maturity: Beta
-  delivery: merged
+  delivery: released
   doc: agent-traffic.md
   criteria:
     1: true
@@ -768,14 +768,14 @@ features:
     7: false
     8: false
     9: true
-  notes: 'Targeted at stable v2.5.0. Verification and enforcement are opt-in. The hosted reference and rollback runs cover their recorded configuration. The Muse and Instinct journeys were unsigned. Live deployment validation and named-vendor signed interoperability remain open.'
+  notes: 'Published in stable v2.5.0. Verification and enforcement are opt-in. The hosted reference and rollback runs cover their recorded configuration. The Muse and Instinct journeys were unsigned. Live deployment validation and named-vendor signed interoperability remain open.'
 - id: HTTP-NAMED-PACING
   name: Named HTTP pacing pools
   tags:
   - core
   - console
   maturity: Beta
-  delivery: merged
+  delivery: released
   doc: download-pacing.md
   criteria:
     1: true
@@ -787,7 +787,7 @@ features:
     7: false
     8: null
     9: true
-  notes: 'Targeted at stable v2.5.0 under #769. Named download and upload budgets are process-local. Scoped lab and rollback evidence do not establish a production wire-rate limit. Criterion 8 is not applicable because this capability adds no custom parser.'
+  notes: 'Published in stable v2.5.0 under #769. Named download and upload budgets are process-local. Scoped lab and rollback evidence do not establish a production wire-rate limit. Criterion 8 is not applicable because this capability adds no custom parser.'
 - id: AUTO-AUTH
   name: Configuration authority and managed drift
   tags:

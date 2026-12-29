@@ -1,9 +1,9 @@
 # Jul.IA — Feature status & GA matrix
 
-> Version 2.30 · Updated 2026-12-29
+> Version 2.31 · Updated 2026-12-29
 >
-> The [v2.5.0 release scope](release.md#v250-release-verification) includes
-> the two new opt-in Beta traffic controls below. Maturity and GA criteria
+> Stable [v2.5.0](release.md#v250-release-verification) includes the two
+> new opt-in Beta traffic controls below. Feature maturity and GA criteria
 > are tracked independently of package verification.
 
 The [#787 first-proxy baseline and Ask Jul design](reviews/2026-12-10-787-first-proxy-baseline.md)
@@ -65,9 +65,9 @@ not inherit an older GA row merely because it lives in the same package or guide
 
 ### Current product snapshot
 
-- **Published release:** the [latest stable release](https://github.com/victornife/jul/releases/latest)
-  identifies the downloadable packages. [Release verification](release.md)
-  records the exact source, package evidence and execution limits. Historical
+- **Published release:** stable [v2.5.0](https://github.com/victornife/jul/releases/tag/v2.5.0).
+  [Release verification](release.md#v250-release-verification) records its exact
+  source and the evidence from all twelve native package/profile checks. Historical
   [`v2.3.1`](https://github.com/victornife/jul/releases/tag/v2.3.1) remains at
   `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`; historical
   [`v2.2.0`](https://github.com/victornife/jul/releases/tag/v2.2.0) remains at
@@ -128,7 +128,7 @@ not inherit an older GA row merely because it lives in the same package or guide
   qualification, and production network-rate qualification remain open.
   Named pacing pools are scoped separately. Native HTTP/2 WebSocket
   upstream support remains deferred under #741.
-- **v2.5.0 scope, Beta:** optional named pacing pools
+- **Published in stable v2.5.0, still Beta:** optional named pacing pools
   and [browser-agent traffic policies](agent-traffic.md). The hosted peak
   rehearsal covers the tested configuration. Live deployment validation
   and signed vendor interoperability have their own acceptance scope.
@@ -257,8 +257,8 @@ stable release. Publication does not complete the unchecked GA criteria.
 | --- | --- | --- | --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | --- |
 | ACME DNS-01 with RFC 2136 | ACME-DNS01 | `acme` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [tls-acme.md](tls-acme.md) |
 | Explicit-loopback keyless zero-config startup | KEYLESS-LOOPBACK | core | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [effective-versions.md](effective-versions.md) |
-| Native browser-agent traffic policies | TRAFFIC-AGENTS | core · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | ☐ | ✅ | [agent-traffic.md](agent-traffic.md) |
-| Named HTTP pacing pools | HTTP-NAMED-PACING | core · `console` | `merged` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [download-pacing.md](download-pacing.md) |
+| Native browser-agent traffic policies | TRAFFIC-AGENTS | core · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | ☐ | ✅ | [agent-traffic.md](agent-traffic.md) |
+| Named HTTP pacing pools | HTTP-NAMED-PACING | core · `console` | `released` | ✅ | ☐ | ✅ | ☐ | ☐ | ✅ | ☐ | n/a | ✅ | [download-pacing.md](download-pacing.md) |
 | Downstream write-inactivity timeout | SEND-TIMEOUT | core | `released` | ✅ | ☐ | ☐ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [core-http.md](core-http.md) |
 | Per-route HTTP metrics and bounded hosts | ROUTE-METRICS | core | `released` | ✅ | ☐ | ☐ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [observability.md](observability.md) |
 | Configuration authority and managed drift | AUTO-AUTH | core · `console` | `released` | ✅ | n/a | ✅ | ☐ | ☐ | ✅ | ✅ | n/a | ✅ | [reload-semantics.md](reload-semantics.md) |
@@ -348,6 +348,7 @@ the [soak evidence log](soak-evidence.md).
 
 | Date | Ver | What changed | Source |
 | --- | --- | --- | --- |
+| 2026-12-29 | 2.31 | Recorded stable v2.5.0 publication and its native package evidence. Named pacing and browser-agent policies are released at Beta. | [feature-status.yaml](feature-status.yaml), [release verification](release.md#v250-release-verification) |
 | 2026-12-29 | 2.30 | Record the merged named pacing and browser-agent capabilities at Beta for v2.5.0 preparation. | [feature-status.yaml](feature-status.yaml), [release verification](release.md#v250-release-verification) |
 | 2026-12-03 | 2.28 | Reconciled the published v2.4.0 source and twelve native package/profile verifications. Shipped Beta additions move from `merged` to `released`; maturity and GA criteria remain unchanged, and public DNS/production qualification limits remain open. | [feature-status.yaml](feature-status.yaml); [release verification](release.md#published-v240-verification) |
 | 2026-11-24 | 2.25 | Reconciled the v2.3.1 publication: the shipped Beta/Alpha rows move from `merged` to `released`, with maturity and GA criteria unchanged. Records exact-source release and six-platform native package verification; no new feature soak or maturity promotion is claimed. | [feature-status.yaml](feature-status.yaml); [release verification](release.md#published-v231-verification); [#620](https://github.com/victornife/jul/issues/620); [#629](https://github.com/victornife/jul/issues/629) |

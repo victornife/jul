@@ -110,12 +110,17 @@ scope, including opt-in [browser-agent traffic policies](agent-traffic.md),
 and Console fixes. Ask Jul and Jul MCP require separate source-build tags.
 Feature maturity and qualification are tracked in [Feature status](status.md).
 
-The [GitHub release record](https://github.com/victornife/jul/releases/tag/v2.5.0)
-is the source for the reviewed commit and links to the tag workflow and native
-package verification. Before publication, verify all twelve Linux, macOS and
-Windows amd64/arm64 archives across lean and full, their checksum sidecars and
-`SHA256SUMS`. The native gate checks the actual draft downloads, archive and
-binary provenance, SBOMs, package identity, startup, upgrade and rollback.
+Stable [v2.5.0](https://github.com/victornife/jul/releases/tag/v2.5.0) was published
+**2026-12-29T01:41:48Z** from source `67b7b46164f73e4500e9f0762ba0e0116a4041d2`. The annotated
+tag object `6f6300c55ddac5b91b00a83cb5e6c03515c6a76f` resolves to that commit.
+
+The [tag workflow](https://github.com/victornife/jul/actions/runs/52421106816) passed all 16 jobs, including
+the build/test gate, five-minute release soak, twelve platform/profile builds,
+and draft creation. The [native verification workflow](https://github.com/victornife/jul/actions/runs/52423064180)
+passed on six native OS/architecture pairs and checked all twelve actual draft
+packages. The reports record SHA-256 checksums, archive and binary provenance,
+SBOMs, package identity, startup, upgrade, and rollback. The 25 published assets
+match the verified draft, including all checksum sidecars and `SHA256SUMS`.
 
 ## Published v2.4.0 verification
 
