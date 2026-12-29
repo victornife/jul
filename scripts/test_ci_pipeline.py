@@ -7,7 +7,8 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
 import yaml
 
@@ -24,6 +25,7 @@ def script(name):
 
 policy = script("ci-policy")
 timing = script("ci-timing")
+retry = script("ci-retry-native")
 
 
 def raw(path, status="M", mode="100644"):
@@ -69,8 +71,35 @@ class PlanTest(unittest.TestCase):
             with self.subTest(selection=selection, candidate=candidate, protected=protected):
                 with patch.dict(policy.os.environ, candidate, clear=True), \
                      patch.object(policy, "git", side_effect=[parents, raw("CONTRIBUTING.md")]), \
-                     patch.object(policy.subprocess, "check_output", return_value=json.dumps(protected)):
+                     patch.object(policy.subprocess, "check_output", return_value=json.dumps(protected)), \
+                     patch.object(policy, "review_diff_is_editorial", return_value=True):
                     self.assertEqual(policy.plan()[:2], selection)
+
+    def test_review_diff_rejects_specialist_changes_hidden_by_the_merge(self):
+        for files, expected in [
+            ([{"status": "modified", "filename": "website/site.css"}], True),
+            ([{"status": "modified", "filename": "internal/server/server.go"}], False),
+            ([{"status": "renamed", "filename": "website/page.html"}], False),
+            ([], False),
+            (None, False),
+        ]:
+            with self.subTest(files=files), patch.object(
+                policy.subprocess, "check_output", return_value=json.dumps({"files": files}),
+            ) as compare:
+                self.assertEqual(policy.review_diff_is_editorial("victornife/jul", "base", "head"), expected)
+                self.assertIn("repos/victornife/jul/compare/base...head?per_page=1", compare.call_args.args[0])
+
+        env = {
+            "GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "main",
+            "GITHUB_SHA": "merge", "CI_BASE_SHA": "base", "CI_HEAD_SHA": "head",
+            "GITHUB_REPOSITORY": "victornife/jul",
+        }
+        with patch.dict(policy.os.environ, env, clear=True), \
+             patch.object(policy, "git", side_effect=[b"merge base head\n", raw("website/site.css")]), \
+             patch.object(policy.subprocess, "check_output",
+                          side_effect=[json.dumps(rules(*policy.REQUIRED_CHECKS)),
+                                       json.dumps({"files": [{"status": "modified", "filename": "go.mod"}]})]):
+            self.assertEqual(policy.plan()[:2], ("full", "full"))
 
     def test_real_git_output_reports_rename_as_two_changes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -122,7 +151,7 @@ class PlanTest(unittest.TestCase):
             self.assertTrue(policy.check_results(reduced))
 
 
-    def test_native_macos_accounts_for_both_profiles_independently(self):
+    def test_native_macos_reports_each_suite_independently(self):
         workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         jobs = workflow["jobs"]
         plan = jobs["ci-plan"]
@@ -138,9 +167,11 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(reports["strategy"]["matrix"]["include"], [
             {"suite": "lean", "check": "test-macos (lean)"},
             {"suite": "askjul", "check": "Ask Jul opt-in tests and packaged qualification (macos-latest)"},
+            {"suite": "unix-http", "check": "Unix HTTP E2E (macos-latest)"},
+            {"suite": "semantic-noop", "check": "semantic-noop-platforms (macos-latest)"},
         ])
 
-        for suite in ("lean", "askjul"):
+        for suite in ("lean", "askjul", "unix-http", "semantic-noop"):
             self.assertEqual(native["outputs"][suite], f"${{{{ steps.{suite}.outcome }}}}")
             step = next(step for step in native["steps"] if step.get("id") == suite)
             self.assertEqual(step["if"], "${{ !cancelled() && steps.modules.outcome == 'success' }}")
@@ -161,6 +192,29 @@ class PlanTest(unittest.TestCase):
                     capture_output=True, check=False,
                 )
                 self.assertEqual(check.returncode, 0 if outcome == "success" else 1)
+
+
+    def test_specialist_platform_fallbacks_align_with_primary_events(self):
+        read = lambda name: yaml.load((ROOT / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
+        primary = read("ci.yml")["on"]
+        routing = []
+        for number, job_id, suite in [
+            (407, "unix-http-platforms", "unix-http"),
+            (408, "semantic-noop-platforms", "semantic-noop"),
+        ]:
+            workflow = read(f"issue{number}-quality.yml")
+            job = workflow["jobs"][job_id]
+            matrix = job["strategy"]["matrix"]["os"]
+            routing.append(matrix)
+            self.assertIn("github.event_name == 'pull_request'", matrix)
+            self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", matrix)
+            pr_branches = json.dumps(primary["pull_request"]["branches"], separators=(",", ":"))
+            self.assertIn(f"fromJSON('{pr_branches}')", matrix)
+            self.assertIn('["ubuntu-latest","windows-latest"]', matrix)
+            self.assertIn('["ubuntu-latest","macos-latest","windows-latest"]', matrix)
+            self.assertIn("workflow_dispatch", workflow["on"])
+            self.assertEqual(job["steps"][-1]["run"], f"bash scripts/ci-platform-contracts.sh {suite}")
+        self.assertEqual(*routing)
 
 
 class TimingTest(unittest.TestCase):
@@ -198,6 +252,113 @@ class TimingTest(unittest.TestCase):
         report = timing.report([row, row | {"attempt": 2, "workflow_seconds": 5000}], 30)
         self.assertIn("| editorial fast path | 2 | 2 | 0 | 1 |", report)
         self.assertIn("12m 00s / 12m 00s (n=1)", report)
+
+
+    def test_macos_history_counts_unassigned_jobs_and_deduplicates_reused_jobs(self):
+        queued = {
+            "id": 10, "run_attempt": 1, "name": "test-macos (full)", "labels": ["macos-latest"],
+            "runner_id": 0, "runner_name": "", "status": "completed", "conclusion": "cancelled",
+            "created_at": "2026-07-12T10:00:00Z", "completed_at": "2026-07-12T10:20:00Z",
+            "steps": [],
+        }
+        run = queued | {
+            "id": 11, "run_attempt": 2, "runner_id": 42, "conclusion": "success",
+            "created_at": "2026-07-12T10:21:00Z", "started_at": "2026-07-12T10:22:00Z",
+            "completed_at": "2026-07-12T10:30:00Z",
+            "steps": [
+                {"name": "Set up job", "started_at": "2026-07-12T10:22:01Z"},
+                {"name": "Qualify Full on macOS", "started_at": "2026-07-12T10:22:30Z",
+                 "completed_at": "2026-07-12T10:27:30Z"},
+            ],
+        }
+        reused = run | {"id": 12, "run_attempt": 3, "created_at": "2026-07-12T10:31:00Z"}
+        with patch.object(timing.ci_actions, "check_run_annotations", return_value=[runner_error()]):
+            rows = timing.macos_attempts("victornife/jul", [queued, run, reused])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["allocation"], "runner not acquired")
+        self.assertEqual(rows[0]["queue_seconds"], 1200)
+        self.assertEqual(rows[1]["queue_seconds"], 60)
+        self.assertEqual(rows[1]["execution_seconds"], 480)
+        self.assertEqual(rows[1]["suites"], {"Qualify Full on macOS": 300})
+
+
+def runner_error():
+    return {"annotation_level": "failure", "message": retry.ci_actions.RUNNER_NOT_ACQUIRED}
+
+
+class NativeRetryTest(unittest.TestCase):
+    def setUp(self):
+        self.run = {
+            "id": 20, "head_sha": "tested", "head_branch": "main", "event": "push",
+            "head_repository": {"id": 12}, "path": retry.CI_PATH, "run_attempt": 1,
+            "status": "completed", "conclusion": "failure",
+        }
+        self.job = {
+            "id": 11, "run_attempt": 1, "name": "test-macos (full)", "labels": ["macos-latest"],
+            "status": "completed", "conclusion": "cancelled", "steps": [],
+            "runner_id": 0, "runner_name": "",
+        }
+
+    def test_excludes_superseded_runs_forks_and_started_tests(self):
+        with patch.object(retry.ci_actions, "request", return_value={"commit": {"sha": "tested"}}):
+            self.assertTrue(retry.eligible_run("victornife/jul", 12, "main", self.run))
+            for override in [
+                {"run_attempt": 2}, {"conclusion": "cancelled"}, {"head_sha": "old"},
+                {"head_repository": {"id": 999}}, {"status": "queued"},
+            ]:
+                self.assertFalse(retry.eligible_run("victornife/jul", 12, "main", self.run | override))
+
+        with patch.object(retry.ci_actions, "check_run_annotations", return_value=[runner_error()]):
+            self.assertEqual(retry.retry_endpoint("victornife/jul", self.run, [self.job]),
+                             "/actions/jobs/11/rerun")
+            for override in [
+                {"conclusion": "timed_out"}, {"runner_id": 9}, {"steps": [{"name": "Set up job"}]},
+                {"labels": ["ubuntu-slim"]}, {"name": "test-macos (lean)"}, {"run_attempt": 2},
+            ]:
+                self.assertIsNone(retry.retry_endpoint("victornife/jul", self.run, [self.job | override]))
+        with patch.object(retry.ci_actions, "check_run_annotations", return_value=[
+            {"annotation_level": "failure", "message": "Canceling since a higher priority waiting request exists"},
+        ]):
+            self.assertIsNone(retry.retry_endpoint("victornife/jul", self.run, [self.job]))
+
+    def test_retries_both_release_lanes_only_if_no_assertion_failures_would_restart(self):
+        release = self.run | {"path": retry.RELEASE_PATH, "event": "workflow_dispatch"}
+        jobs = [
+            self.job | {"id": 11, "name": "Download and upgrade (darwin/amd64)", "labels": ["macos-15-intel"]},
+            self.job | {"id": 12, "name": "Download and upgrade (darwin/arm64)", "labels": ["macos-15"]},
+        ]
+        self.assertTrue(retry.eligible_run("victornife/jul", 12, "main", release))
+        self.assertFalse(retry.eligible_run("victornife/jul", 12, "main", release | {"head_branch": "test"}))
+        with patch.object(retry.ci_actions, "check_run_annotations", return_value=[runner_error()]):
+            self.assertEqual(retry.retry_endpoint("victornife/jul", release, jobs),
+                             "/actions/runs/20/rerun-failed-jobs")
+            jobs.append(self.job | {"id": 13, "name": "Download and upgrade (linux/amd64)",
+                                    "labels": ["ubuntu-latest"], "conclusion": "failure"})
+            self.assertIsNone(retry.retry_endpoint("victornife/jul", release, jobs))
+
+    def test_only_read_requests_retry_transient_http_errors(self):
+        def error():
+            return HTTPError("https://api.github.com/", 502, "Bad Gateway", None, None)
+
+        api = retry.ci_actions
+        reply = MagicMock()
+        reply.__enter__.return_value.read.return_value = b'{"ok": true}'
+        with patch.object(api, "urlopen", side_effect=[error(), reply]) as urlopen, patch.object(api, "sleep"):
+            self.assertEqual(api.request("victornife/jul", "/actions/jobs/11"), {"ok": True})
+            self.assertEqual(urlopen.call_count, 2)
+        with patch.object(api, "urlopen", side_effect=error()) as urlopen, patch.object(api, "sleep"):
+            with self.assertRaises(HTTPError):
+                api.request("victornife/jul", "/actions/jobs/11/rerun", method="POST")
+            urlopen.assert_called_once()
+
+    def test_requires_the_open_pull_requests_exact_head_and_base(self):
+        run = self.run | {"event": "pull_request", "pull_requests": [{"number": 7, "base": {"sha": "base"}}]}
+        pr = {"state": "open", "base": {"ref": "main", "sha": "base", "repo": {"id": 12}},
+              "head": {"sha": "tested", "repo": {"id": 12}}}
+        with patch.object(retry.ci_actions, "request", return_value=pr):
+            self.assertTrue(retry.eligible_run("victornife/jul", 12, "main", run))
+            pr["base"]["sha"] = "newer"
+            self.assertFalse(retry.eligible_run("victornife/jul", 12, "main", run))
 
 
 if __name__ == "__main__":
