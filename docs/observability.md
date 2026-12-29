@@ -769,11 +769,10 @@ request diagnostics: it removes query/fragment text without decoding, normalizes
 identifier/email/token-like segments, applies a 256-byte cap, and passes through
 the active secret-redaction state.
 
-Jul.IA deliberately does **not** copy Coraza's raw `MatchedRule.URI()` or
-macro-expanded `MatchedRule.Message()` into this warning. In Coraza v3.7.0 those
-values may contain the full unparsed query and matched request data. WAF metric
-labels remain bounded to action/rule metadata and never include path, URI, query,
-message, or matched values.
+Jul omits the raw URI, macro-expanded message, and matched request values
+from this warning. WAF metric labels remain bounded to action and rule
+metadata. See [matched-rule log privacy](waf.md#matched-rule-log-privacy)
+for the scope of this policy.
 
 ### Egress block logs
 

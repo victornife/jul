@@ -18,13 +18,13 @@ QUALIFICATION_COMMIT = "a" * 40
 
 RECIPE_MODES = (
     "ok", "ok_zero_config", "old_gh", "old_gh_missing_flags",
-    "missing_source", "invalid_source",
+    "missing_tag", "invalid_tag", "missing_source", "invalid_source",
     "archive_tampered", "sibling_renamed", "split_statement", "split_subject",
     "unsafe_traversal", "unsafe_spaced_traversal", "unsafe_symlink",
     "sbom_fail", "wrong_arch", "wrong_profile", "bad_config",
 )
 PRE_EXEC_MODES = {
-    "missing_source", "invalid_source",
+    "missing_tag", "invalid_tag", "missing_source", "invalid_source",
     "old_gh", "old_gh_missing_flags", "archive_tampered", "sibling_renamed",
     "split_statement", "split_subject", "unsafe_traversal",
     "unsafe_spaced_traversal", "unsafe_symlink", "sbom_fail",
@@ -187,6 +187,14 @@ def _discover_powershells() -> list[str]:
     return found
 
 
+def _recipe_tag(mode: str) -> str:
+    if mode == "missing_tag":
+        return ""
+    if mode == "invalid_tag":
+        return "v2.5.0/other"
+    return "v2.5.0"
+
+
 def _recipe_source(mode: str) -> str:
     if mode == "missing_source":
         return ""
@@ -220,6 +228,8 @@ class RunbookTests(unittest.TestCase):
             self.assertEqual(invocations, [], "unverified or unsafe binary was executed")
         if mode in ("old_gh", "old_gh_missing_flags"):
             self.assertIn("https://github.com/cli/cli#installation", res.stderr + res.stdout)
+        if mode in ("missing_tag", "invalid_tag"):
+            self.assertIn("version tag from the release record", res.stderr + res.stdout)
         if mode in ("missing_source", "invalid_source"):
             self.assertIn("40-character source commit", res.stderr + res.stdout)
 
@@ -261,6 +271,7 @@ class RunbookTests(unittest.TestCase):
                     **os.environ,
                     "PATH": f"{tool_dir}{os.pathsep}{os.environ['PATH']}",
                     "RECIPE_MODE": mode,
+                    "JUL_RELEASE_TAG": _recipe_tag(mode),
                     "JUL_RELEASE_SOURCE": _recipe_source(mode),
                     "JUL_LOG": str(jul_log),
                     "TMPDIR": str(tmp_home),
@@ -303,6 +314,7 @@ class RunbookTests(unittest.TestCase):
                     **os.environ,
                     "PATH": f"{tool_dir}{os.pathsep}{os.environ['PATH']}",
                     "RECIPE_MODE": mode,
+                    "JUL_RELEASE_TAG": _recipe_tag(mode),
                     "JUL_RELEASE_SOURCE": _recipe_source(mode),
                     "JUL_MOCK_OS": "windows",
                     "JUL_LOG": str(jul_log),
@@ -391,10 +403,10 @@ print(json.dumps([{"verificationResult": {"statement": {
         self.assertLess(prereq_pos, bash_pos)
         self.assertLess(bash_pos, ps_pos)
 
-        bash_recipe = section.split("```bash\n", 1)[1].split("\n```", 1)[0]
-        ps_recipe = section.split("```powershell\n", 1)[1].split("\n```", 1)[0]
+        bash_recipe = section.split("```bash\n", 2)[2].split("\n```", 1)[0]
+        ps_recipe = section.split("```powershell\n", 2)[2].split("\n```", 1)[0]
         for recipe in (bash_recipe, ps_recipe):
-            self.assertIn("v2.5.0", recipe)
+            self.assertIn("JUL_RELEASE_TAG", recipe)
             self.assertIn("40-character source commit", recipe)
             self.assertIn("attestation verify --help", recipe)
             self.assertIn("check -config", recipe)

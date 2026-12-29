@@ -5,10 +5,15 @@ gateway written in Go, configured through TOML, and shipped as a static binary.
 
 ## Start with product truth
 
-Stable [v2.5.0](https://github.com/victornife/jul/releases/tag/v2.5.0) includes opt-in named
-pacing pools and browser-agent traffic policies. The [release verification
-record](release.md#v250-release-verification) identifies the source commit and
-the checks run against the twelve packages.
+Download the [latest published stable packages](https://github.com/victornife/jul/releases/latest).
+This index describes the source branch you are reading. For a downloaded
+binary, run `jul version --json` and `jul capabilities --json`, then use the
+documentation at the package's tag. Stable
+[v2.5.0](https://github.com/victornife/jul/releases/tag/v2.5.0) includes opt-in
+named pacing pools and browser-agent traffic policies. Its [release verification
+evidence](release.md#v250-release-verification) records the source commit and
+checks for all twelve packages.
+
 The capability table distinguishes published delivery from merged, unreleased
 work; Beta and Alpha capabilities stay at their recorded maturity until their
 own GA evidence exists. Package verification does not satisfy feature-specific
@@ -194,7 +199,7 @@ delivery row where inheriting an older GA label would be misleading.
   constructs.
 - **[NGINX migration assessment](nginx-assessment.md)** — schema-v2 findings,
   provenance, guidance and bounded include traversal.
-- **[Configuration authority](reload-semantics.md#configuration-authority-managed-vs-file-owned)**
+- **[Configuration authority](reload-semantics.md#configuration-authority-managed-vs-file_owned)**
   — one writer at a time.
 - **[Generated external API contract](generated/openapi.json)** — the committed
   machine authority for the supported versioned `/api/v1` surface. Unversioned
@@ -233,8 +238,10 @@ delivery row where inheriting an older GA label would be misleading.
 | `waf` | Coraza WAF |
 | `wasmplugins` | WASM runtime |
 
-The default binary is lean. The full profile uses the tag list maintained in CI,
-release workflows and the Makefile.
+The default binary is lean. The full release profile uses the tag list
+in the [release matrix](release.md#variants). Use a source build to add
+[Ask Jul](ask-jul.md) (`askjul`) or [Jul MCP](mcp.md) (`mcp`). For Ask Jul in
+the Console, select `console` as well.
 
 ## Documentation contract
 

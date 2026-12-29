@@ -158,7 +158,7 @@ configurable to anything else.
   today's write behavior, with one deliberate difference: a direct file edit
   is no longer adopted by SIGHUP or the watcher in `managed` mode — it becomes
   drift, resolved through `POST /api/config/adopt-external`. See
-  [reload-semantics.md](reload-semantics.md#configuration-authority-managed-vs-file-owned)
+  [reload-semantics.md](reload-semantics.md#configuration-authority-managed-vs-file_owned)
   and [deployment.md](deployment.md#configuration-authority).
 
 No file gains a `config_authority` value on upgrade; it must be declared
@@ -308,7 +308,9 @@ on `main`. `implemented`, `merged`, and `candidate` capabilities may be usable
 and documented while remaining Beta and outside the stable GA surface. The
 canonical classification is [`feature-status.yaml`](feature-status.yaml).
 
-### Version decision on 2026-09-17: v2.0.0 rather than v1.33.0 {#why-v200-not-v1330-2026-09-17}
+<a id="why-v200-not-v1330-2026-09-17"></a>
+
+### Version decision on 2026-09-17: v2.0.0 rather than v1.33.0
 
 At this decision point, the planned next stable tag was **v2.0.0**, not the
 next MINOR in the v1 line. It was published on 2026-09-21. This was a
@@ -467,7 +469,7 @@ cut at the first GA release.
 
 ## External administrator identity
 
-[Admin Console OIDC](admin-oidc.md) is additive, disabled by default and Beta/unreleased. Local token/API behavior remains available; arbitrary provider access tokens are not accepted as Jul API credentials. One provider, exact issuer/subject mapping and bounded groups are supported. See the guide for honest Google/Entra/Keycloak/Auth0/Meta evidence labels. SAML/SCIM are unsupported. Older binaries require removal of the unknown `[admin.oidc]` block before downgrade. NGINX migration is unaffected.
+[Admin Console OIDC](admin-oidc.md) is additive, disabled by default and Beta since its release in v2.3.1. Local token/API behavior remains available; arbitrary provider access tokens are not accepted as Jul API credentials. One provider, exact issuer/subject mapping and bounded groups are supported. See the guide for honest Google/Entra/Keycloak/Auth0/Meta evidence labels. SAML/SCIM are unsupported. Older binaries require removal of the unknown `[admin.oidc]` block before downgrade. NGINX migration is unaffected.
 
 The existing `jul_auth_decisions_total` counter adds the fixed `method="oidc"` value for Console login outcomes. Name, counter type, `method`/`result` label keys and existing method series remain unchanged; help text now lists the additive method. No identity is a metric label.
 

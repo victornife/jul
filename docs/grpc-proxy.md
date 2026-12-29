@@ -167,7 +167,7 @@ What passthrough supports today, enumerated so the boundary is explicit
 | Path routing | mixed gRPC + HTTP on one listener by location prefix | ✅ |
 | Mid-stream retry | a started stream is **not** replayed to another backend | ❌ (by design) |
 | Active health probes | gRPC-level health checks (`grpc.health.v1`) | ✅ [`health_check.type = "grpc"`](health.md#grpc-probes) |
-| mTLS to backend | client-certificate origination on the backend dial | ✅ [`backend_tls`](upstreams.md#backend-tls) |
+| mTLS to backend | client-certificate origination on the backend dial | ✅ [`backend_tls`](upstreams.md#backend_tls) |
 
 A gRPC stream is not replayable, so a connection failure after a call has begun
 surfaces to the client as a gateway error (the backend is marked failed for
@@ -226,7 +226,7 @@ All GA criteria are satisfied.
 ## Backend TLS
 
 An `https://` gRPC backend uses the resolved
-[`backend_tls`](upstreams.md#backend-tls) policy — private roots, a client
+[`backend_tls`](upstreams.md#backend_tls) policy — private roots, a client
 certificate, the verified name and explicit peer identities — exactly as the
 HTTP proxy does. The policy's ALPN advertises `h2` only, since this path speaks
 HTTP/2 exclusively.

@@ -55,13 +55,13 @@ every build, and never uses a provider.
 Check whether your binary includes it:
 
 ```bash
-jul capabilities --json | grep ask_jul
-#   "ask_jul": true      <- included
-#   "ask_jul": false     <- not included; build one as shown below
+jul capabilities --json
+# In "features", look for "ask_jul": true.
 ```
 
-A binary without the tag still answers `jul ask` with a pointer to ordinary
-help and exits `1`:
+If `ask_jul` is false or absent, the binary lacks Ask Jul. A build that
+recognizes `jul ask` without the tag prints this pointer to ordinary help
+and exits `1`:
 
 ```text
 Ask Jul is not available in this build. Use jul help, jul check, or jul capabilities.

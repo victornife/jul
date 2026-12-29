@@ -194,12 +194,6 @@ heading = "History & rollback"
 capabilities = ["console"]
 
 [[topics]]
-id = "console-api-panel-map"
-source = "docs/console.md"
-heading = "API endpoint to panel map"
-capabilities = ["console"]
-
-[[topics]]
 id = "compression-configuration"
 source = "docs/compression.md"
 heading = "Config reference"
@@ -266,6 +260,12 @@ capabilities = ["waf"]
 id = "waf-per-location-policy"
 source = "docs/waf.md"
 heading = "Per-location policy"
+capabilities = ["waf"]
+
+[[topics]]
+id = "waf-matched-rule-log-privacy"
+source = "docs/waf.md"
+heading = "Matched-rule log privacy"
 capabilities = ["waf"]
 
 [[topics]]
@@ -652,6 +652,8 @@ exclude = [
   "Getting started",
   "Prerequisites",
   "Starting the server with a config file",
+  # Serve existing certificates via tls-acme.md; the tutorial uses a local test certificate.
+  "Enable TLS",
   "CLI help, version, and shell completion",
 ]
 
@@ -678,7 +680,8 @@ exclude = [
 [[documents]]
 source = "docs/zeroconf.md"
 prefix = "zeroconf"
-exclude = ["Benchmarks", "GA status"]
+# The command guide retains lint usage; the detailed matrix is linked from it.
+exclude = ["Benchmarks", "GA status", "Lint checks matrix"]
 
 [[documents]]
 source = "docs/practical-guide.md"
@@ -741,7 +744,7 @@ exclude = [
   "What writes where",
   "Resource limits",
   "Shared administration with OIDC",
-  "Effective version confidentiality (#644, unreleased)",
+  "Effective version confidentiality (#644)",
   "Plugins and MemoryDenyWriteExecute",
   "CI evidence",
   "Release-package evidence",
@@ -767,7 +770,7 @@ exclude = [
   "`[admin.tls.client_auth]`",
   "MIME policy and response expiration",
   "Admin Console/upload reloadability",
-  "Effective version confidentiality (#644, unreleased)",
+  "Effective version confidentiality (#644)",
   "CLI JSON output",
   "HTTP proxying to Unix sockets (#407)",
 ]
@@ -784,7 +787,7 @@ split = ["`[[servers.locations]]`", "`[admin]`", "`[admin.tls]`"]
 [[documents]]
 source = "docs/core-http.md"
 prefix = "http"
-exclude = ["Metrics", "Benchmarks", "See also", "Security / threat notes", "FastCGI / uWSGI"]
+exclude = ["Metrics", "Benchmarks", "GA status", "See also", "Security / threat notes", "FastCGI / uWSGI"]
 
 [[documents]]
 source = "docs/upstreams.md"

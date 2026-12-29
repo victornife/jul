@@ -199,7 +199,7 @@ max-age, and wildcard-origin-plus-credentials remain blocking.
 | Directive | Status | Notes |
 | --- | --- | --- |
 | `server` | ✅ | Address and weight preserved; `down` omits the member with a finding. |
-| `server ... max_fails=N fail_timeout=T` | ✅ (consistent) / ⚠️ (disagreeing) | See [passive health (`max_fails`/`fail_timeout`)](#passive-health-max_fails-fail_timeout) below. |
+| `server ... max_fails=N fail_timeout=T` | ✅ (consistent) / ⚠️ (disagreeing) | See [passive health (`max_fails`/`fail_timeout`)](#passive-health-max_failsfail_timeout) below. |
 | `least_conn` | ✅ | Maps to `least_conn`. |
 | `ip_hash` | ⚠️ | Maps to `consistent_hash` on `client_ip`; placement differs from NGINX (see [upstream affinity](nginx-assessment.md#upstream-affinity)). |
 | `hash $remote_addr` / `$http_<name>` / `$cookie_<name>` | ⚠️ | Maps to `consistent_hash` on `client_ip`, a header or a cookie; placement differs, keyless requests are round-robined by both. |

@@ -1,0 +1,16 @@
+{
+  "kind": "packaged-offline",
+  "platform": "linux/amd64",
+  "go": "go1.27.5",
+  "local_build_commit": "961442873a7c9aadfdf6eb561dc7432def8d43ff",
+  "local_build_tree": "fe48007e092097e6014b8875609df9ecfcab0bcd",
+  "source_dirty": false,
+  "profile_count": 4,
+  "check_count": 61,
+  "checks_by_profile": {
+    "lean": 6,
+    "full": 6,
+    "lean-askjul": 17,
+    "full-askjul": 32
+  }
+}

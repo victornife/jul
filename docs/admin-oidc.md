@@ -1,6 +1,6 @@
 # External OIDC authentication for the admin Console
 
-**Beta · Unreleased · one provider per Jul instance.** OIDC authenticates an
+**Beta · Released in v2.3.1 · one provider per Jul instance.** OIDC authenticates an
 administrator; the existing Jul RBAC catalogue decides what that person can do.
 This capability has its own `ADMIN-OIDC` maturity row. It does not inherit the
 Console's GA/soak evidence and is absent from published v2.2.0 packages.
@@ -82,7 +82,7 @@ addresses or exactly `localhost`. An HTTP callback additionally requires a
 loopback admin listener. Register the exact development URI with the provider;
 this exception never permits a remote cleartext admin/provider URL.
 
-The exhaustive [generated reference](generated/config-reference.md#admin)
+The exhaustive [generated reference](generated/config-reference.md)
 contains fields, bounds and lifecycle. The
 [example configuration](../testdata/admin-oidc/example.toml) uses secret references.
 Literal secrets trigger `jul lint` warnings; env/file/secret resolution and

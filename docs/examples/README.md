@@ -187,7 +187,7 @@ You do not have to build every application yourself. These projects show how exi
 | [Jellyfin](https://jellyfin.org/) | Organise and stream your own films, shows and music from a media server you run. | [Reverse-proxy setup](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/) |
 | [Immich](https://docs.immich.app/) | Upload photos and videos from your phone and browse a library stored on your own server. Keep separate backups of important originals. | [Reverse-proxy setup](https://docs.immich.app/administration/reverse-proxy/) |
 | [Home Assistant](https://www.home-assistant.io/) | Bring supported smart devices into one dashboard, control them and create household automations. | [HTTP and proxy settings](https://www.home-assistant.io/integrations/http/) |
-| [Grafana](https://grafana.com/oss/grafana/) | Turn readings from connected data sources into dashboards and alerts for sensors, servers or a small team's services. | [Proxy setup](https://grafana.com/tutorials/run-grafana-behind-a-proxy/) |
+| [Grafana](https://github.com/grafana/grafana) | Turn readings from connected data sources into dashboards and alerts for sensors, servers or a small team's services. | [Proxy setup](https://grafana.com/tutorials/run-grafana-behind-a-proxy/) |
 
 Each application has its own installation, hardware and maintenance requirements. These links explain those projects; they do not establish tested Jul.IA integrations. Check proxy settings, uploads, streaming and client authentication for the complete setup.
 

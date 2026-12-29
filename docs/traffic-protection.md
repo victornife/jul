@@ -1,9 +1,9 @@
 # Single-node traffic protection
 
 This guide composes Jul's Beta request controls without requiring a bot
-provider. The #745 application quotas and #746 early-admission controls are
-merged on `main`, but are absent from stable v2.3.1 and earlier releases.
-Local examples are not production qualification or a GA claim.
+provider. Application quotas (#745) and early admission (#746) shipped as
+Beta in v2.4.0. The examples demonstrate local behavior; see
+[feature status](status.md) for production qualification.
 The Console workflow additionally requires a build with the `console` tag and
 an enabled, authenticated admin server.
 

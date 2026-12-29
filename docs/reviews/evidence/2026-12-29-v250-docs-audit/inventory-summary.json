@@ -1,0 +1,217 @@
+{
+  "scope_paths": 5888,
+  "counts": {
+    "active-document-or-contract": 87,
+    "corpus-source-paths": 39,
+    "decision-record": 33,
+    "entry-point-or-authority": 116,
+    "generated-contract": 6,
+    "historical-release-record": 3,
+    "inspection:format exception": 32,
+    "inspection:markdown-readable": 291,
+    "inspection:parsed": 3084,
+    "inspection:readable": 2481,
+    "manifests": 111,
+    "retained-review-or-evidence": 5608,
+    "specification": 21,
+    "tracked-docs": 5772,
+    "tracked-docs-markdown": 257,
+    "unavailable-manifest-entries": 5,
+    "verified-manifest-entries": 9558,
+    "visual-asset": 14
+  },
+  "exceptions": [
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-01.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-02.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-03.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-62.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-63.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-64.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-65.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-66.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-67.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-68.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-69.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-70.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-71.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-72.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-73.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-74.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-75.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-76.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-77.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-78.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-79.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-80.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-81.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-82.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-83.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-84.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-85.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-86.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-87.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-88.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-89.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    },
+    {
+      "path": "docs/reviews/evidence/2026-11-12-700-i2/pprof/pprof-p4m5/s-90.json",
+      "role": "retained-review-or-evidence",
+      "error": "JSONDecodeError",
+      "line": 1
+    }
+  ]
+}

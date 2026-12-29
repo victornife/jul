@@ -228,8 +228,8 @@ before either post-GA criterion could be considered satisfied at that point. The
 The [feature soak run](https://github.com/victornife/jul/actions/runs/36439579989)
 completed its preflight and two independent one-hour jobs on
 `13508dbc6ae48902d4fd16a084da6e1b74ea656e`. Its retained
-[`feature-soak-zero-config`](https://github.com/victornife/jul/actions/runs/36439579989/artifacts/10981410717)
-and [`feature-soak-importer`](https://github.com/victornife/jul/actions/runs/36439579989/artifacts/10982550045)
+`feature-soak-zero-config` (expired Actions artifact `10981410717`)
+and `feature-soak-importer` (expired Actions artifact `10982550045`)
 artifacts identify the same binary SHA-256,
 `0e76456a3246badfde2ee85bc947d134f12debe076b635b70da07c214e9f6ed6`.
 Both report Linux x86_64, Python 3.12.3 and success:
@@ -253,7 +253,7 @@ run. This candidate supports a bounded
 stability finding, not a broader GA-soak closure or next-release sign-off.
 
 The [revised preflight on `ea0fc6b`](https://github.com/victornife/jul/actions/runs/36454794362)
-passed both 20-second workloads. Its [artifact](https://github.com/victornife/jul/actions/runs/36454794362/artifacts/10984193591)
+passed both 20-second workloads. Its artifact (expired Actions artifact `10984193591`)
 contains a `manifest.json` for each mode: both match the binary's embedded
 commit to `ea0fc6bac651b1ffa2a6e7f6b09d367cbf511ad8`, report an unmodified
 build and `importer: true`, identify the same binary/harness hashes and runner
@@ -297,8 +297,8 @@ whether the duration meets the ADR-0005 minimum for that scope.
 The [final-head feature soak workflow](https://github.com/victornife/jul/actions/runs/36457179441)
 passed preflight and both independent one-hour jobs at
 `9ab87c16fdadbcb47fa531a93cc19429bb56e8e9`. The retained
-[zero-config/lint artifact](https://github.com/victornife/jul/actions/runs/36457179441/artifacts/10989411614)
-and [importer artifact](https://github.com/victornife/jul/actions/runs/36457179441/artifacts/10989566583)
+zero-config/lint artifact (expired Actions artifact `10989411614`)
+and importer artifact (expired Actions artifact `10989566583`)
 each contain a pre-run manifest and summary. Both manifests match that exact
 source SHA to the Go binary's embedded commit, state `dirty: false` and
 `importer: true`, identify Go 1.26.6 on linux/amd64 and runner image Ubuntu 24
@@ -307,7 +307,7 @@ source SHA to the Go binary's embedded commit, state `dirty: false` and
 and harness SHA-256
 `6f9c0bd2bd8d92bc596f9908f7fc631fbf3401822b74199af6e28b55264f4cff`.
 The fixture fingerprints and each summary's manifest hash also match the
-retained files. The [preflight artifact](https://github.com/victornife/jul/actions/runs/36457179441/artifacts/10986276401)
+retained files. The preflight artifact (expired Actions artifact `10986276401`)
 is a short harness check, not part of the duration decision.
 
 | Feature workload | Elapsed | Observed results | Inference boundary |
@@ -436,6 +436,8 @@ within one refresh interval and ~2 queries per refresh with no failure storm;
 staleness is bounded by `refresh`, which ordinary configuration already tunes.
 #456 (public corpus): **retain candidate** — no external request for public
 NGINX estates and no evidence gap in the PR-gated corpus.
+
+<a id="2026-09-19--final-soak-adr-0005-procedure-c-burn-in-currenttoml-25h-linux"></a>
 
 ### 2026-09-19 — Final soak (ADR 0005 Procedure C), `burn-in-current.toml`, ~25h Linux — **plugin-pool fix certified; two deviations recorded, not papered over**
 
@@ -1730,9 +1732,9 @@ mixed:   goroutines 3 -> 3, heap 25992736 -> 32126928 bytes
 build-drop-on-reload path retains no goroutines, sockets, or engines, confirming
 the documented no-op `Firewall.Close` is safe at runtime. **AUX-06 (#50) closed.**
 
-## #644 current reproduction prerequisite (unreleased)
+## #644 reproduction prerequisite for current builds
 
-Current binaries require an explicitly provisioned private effective-version key.
+Current harnesses use configured serving and require a provisioned private effective-version key.
 Updated source smoke/discovery/fault harnesses allocate disposable keys outside
 retained evidence and preserve them across their process restarts. For DNS,
 disk and storage fault profiles, run as root on a dedicated host: they retain

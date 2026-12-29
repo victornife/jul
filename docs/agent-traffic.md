@@ -1,5 +1,10 @@
 # Browser-agent traffic
 
+**Beta · Released in v2.5.0.** Use a v2.5.0 or later package that includes
+this feature. The v2.4.0 validator rejects `[agent_traffic]`. See
+[release verification](release.md#v250-release-verification) and
+[feature status](status.md) for availability and evidence.
+
 Jul can verify HTTP requests signed by a configured automated client, collect
 network and browser signals, and apply route-level policies. The gateway
 operates on one node. Local public keys and network prefixes work offline.
@@ -187,4 +192,4 @@ browsing paths on which it signs. Qualification of a named client requires
 an interoperability run and recorded scope. Use the signed fixture for a
 repeatable standalone walkthrough without an external service.
 
-[Web Bot Auth Internet-Draft](https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/) · [RFC 9421](https://www.rfc-editor.org/rfc/rfc9421)
+[Web Bot Auth Internet-Draft](https://www.ietf.org/archive/id/draft-ietf-webbotauth-httpsig-protocol-01.html) · [RFC 9421](https://www.rfc-editor.org/rfc/rfc9421)

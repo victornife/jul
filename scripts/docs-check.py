@@ -59,62 +59,79 @@ def _slugify(text: str) -> list[str]:
     return [w for w in text.split() if w]
 
 
-def check_markdown_links(path: Path, text: str):
-    """Check that relative markdown links point to existing files AND anchors resolve."""
-    for match in re.finditer(r"!?\[([^\]]+)\]\(([^)]+)\)", text):
-        raw_url = match.group(2)
-        line = text[:match.start()].count("\n") + 1
+def _without_fenced_blocks(text: str) -> str:
+    """Keep Markdown outside code fences, preserving line numbers."""
+    fence_line = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+    opening_fence = ""
+    markdown = []
+    for line in text.splitlines(keepends=True):
+        content = line.rstrip("\r\n")
+        marker = fence_line.match(content)
+        if opening_fence:
+            if marker and marker[1].startswith(opening_fence) and not marker[2].strip(" \t"):
+                opening_fence = ""
+        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            opening_fence = marker[1]
+        else:
+            markdown.append(line)
+            continue
+        markdown.append(line[len(content):])
+    return "".join(markdown)
 
-        # Skip external URLs and anchors-only
+
+def _has_markdown_anchor(text: str, anchor: str, *, legacy: bool = False) -> bool:
+    escaped = re.escape(anchor)
+    explicit = rf"\{{:?#?{escaped}\}}|<a\s+[^>]*id=[\"']{escaped}[\"']"
+    if re.search(explicit, text, re.IGNORECASE):
+        return True
+    anchor_words = _slugify(anchor)
+    used: set[str] = set()
+    for title in re.findall(r"^ {0,3}#{1,6}\s+(.+?)\s*$", text, re.MULTILINE):
+        title = re.sub(r"\s*\{:?#?[^}]+\}$", "", title)
+        title = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", title)
+        title = re.sub(r"</?[^>]+>", "", title)
+        base = re.sub(r"[^\w -]", "", title.lower()).strip().replace(" ", "-")
+        slug, suffix = base, 1
+        while slug in used:
+            slug = f"{base}-{suffix}"
+            suffix += 1
+        used.add(slug)
+        if slug == anchor.lower():
+            return True
+        if legacy:
+            heading_words = _slugify(title)
+            remaining = iter(heading_words)
+            if all(word in remaining for word in anchor_words):
+                return True
+            if "".join(anchor_words) in "".join(heading_words):
+                return True
+    return False
+
+
+def check_markdown_links(path: Path, text: str):
+    """Check relative paths and anchors in maintained Markdown."""
+    source = _without_fenced_blocks(text)
+    for match in re.finditer(r"!?\[([^\]]+)\]\(([^)]+)\)", source):
+        raw_url = match.group(2)
+        line = source[:match.start()].count("\n") + 1
         if re.match(r"^(https?|mailto|ftp):", raw_url):
             continue
-        if raw_url.startswith("#"):
-            continue
 
-        # Strip anchor
-        parts = raw_url.split("#", 1)
-        url = parts[0]
-        anchor = parts[1] if len(parts) > 1 else None
+        url, _, anchor = raw_url.partition("#")
         if not url:
+            # Historical records retain the anchors of their original edition.
+            if anchor and (path.parent == DOCS or path.name == "README.md") and not _has_markdown_anchor(source, anchor):
+                error(path, line, f"broken anchor: {raw_url}")
             continue
 
-        # Resolve relative to the markdown file
         target = (path.parent / url).resolve()
         if not target.exists():
             error(path, line, f"broken link: {raw_url}")
             continue
 
-        # If there's an anchor, check the target file for a matching heading
-        if anchor and target.exists() and target.suffix == ".md":
-            target_text = target.read_text(encoding="utf-8")
-            # Check for explicit anchor marker {:#anchor} or {#anchor}
-            explicit_anchor = re.compile(rf"\{{#?{re.escape(anchor)}\}}", re.IGNORECASE)
-            if explicit_anchor.search(target_text):
-                ok(f"{path}:{line} anchor {raw_url}")
-                continue
-            # Check for heading text matching anchor slug.
-            # Anchor slug is typically heading text lowercased with spaces -> dashes,
-            # and special chars stripped. We match case-insensitively to be forgiving.
-            # Match: ## Some Title {#optional-anchor}   or   ## Some Title
-            # We need to match the heading text against the anchor.
-            anchor_words = anchor.replace("-", " ").lower().split()
-            found = False
-            for heading_match in re.finditer(r"^#+\s+(.+?)(?:\s*\{#[^}]+\})?\s*$", target_text, re.MULTILINE):
-                heading_words = _slugify(heading_match.group(1))
-                # Check if all anchor words appear in order in heading words (subsequence)
-                idx = 0
-                for hw in heading_words:
-                    if idx < len(anchor_words) and hw == anchor_words[idx]:
-                        idx += 1
-                if idx == len(anchor_words):
-                    found = True
-                    break
-                # Fallback: merged anchor without hyphens, e.g. "serverslocationsauth"
-                # should match heading "servers locations auth".
-                if "".join(anchor_words) in "".join(heading_words):
-                    found = True
-                    break
-            if not found:
+        if anchor and target.suffix == ".md":
+            target_text = _without_fenced_blocks(target.read_text(encoding="utf-8"))
+            if not _has_markdown_anchor(target_text, anchor, legacy=True):
                 error(path, line, f"broken anchor: {raw_url}")
                 continue
 
@@ -702,29 +719,8 @@ def check_active_roadmap_links():
                 continue
 
             if anchor and target.suffix == ".md":
-                target_text = target.read_text(encoding="utf-8")
-                explicit = re.compile(rf"\{{#?{re.escape(anchor)}\}}", re.IGNORECASE)
-                if explicit.search(target_text):
-                    ok(f"active roadmap link {raw_url}")
-                    continue
-
-                anchor_words = anchor.replace("-", " ").lower().split()
-                found = False
-                for hm in re.finditer(
-                    r"^#+\s+(.+?)(?:\s*\{#[^}]+\})?\s*$", target_text, re.MULTILINE
-                ):
-                    heading_words = _slugify(hm.group(1))
-                    idx = 0
-                    for hw in heading_words:
-                        if idx < len(anchor_words) and hw == anchor_words[idx]:
-                            idx += 1
-                    if idx == len(anchor_words):
-                        found = True
-                        break
-                    if "".join(anchor_words) in "".join(heading_words):
-                        found = True
-                        break
-                if not found:
+                target_text = _without_fenced_blocks(target.read_text(encoding="utf-8"))
+                if not _has_markdown_anchor(target_text, anchor, legacy=True):
                     error(roadmap, line_no, f"active roadmap broken anchor: {raw_url}")
                     continue
 

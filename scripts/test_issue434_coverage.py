@@ -60,7 +60,7 @@ class CoverageGateTests(unittest.TestCase):
         return result.exception.code, json.loads(report.read_text())
 
     def test_go_no_changed_executable_statements_is_not_applicable(self):
-        (self.go / "patch.json").write_text(json.dumps({"covered": 0, "total": 0, "percent": None}))
+        (self.go / "patch.json").write_text(json.dumps({"covered": 0, "total": 0, "percent": None, "files": []}))
         code, report = self.run_gate()
         self.assertEqual(code, 0)
         self.assertFalse(report["patch"]["applicable"])
@@ -70,17 +70,35 @@ class CoverageGateTests(unittest.TestCase):
     def test_go_strict_floor_remains_enforced(self):
         for covered, expected in ((89, 1), (90, 1), (91, 0)):
             with self.subTest(covered=covered):
-                (self.go / "patch.json").write_text(json.dumps({"covered": covered, "total": 100, "percent": covered}))
+                (self.go / "patch.json").write_text(json.dumps({"covered": covered, "total": 100, "percent": covered, "files": ["internal/stream/sni.go"]}))
                 code, report = self.run_gate()
                 self.assertEqual(code, expected)
                 self.assertTrue(report["patch"]["applicable"])
+                self.assertIn("package:jul/internal/stream/", report["informational_metrics"])
+
+    def test_go_declaration_only_opt_in_package_has_no_package_metric(self):
+        (self.go / "complete.diff").write_text(
+            "+++ b/internal/docscorpus/corpus_generated.go\n@@ -1 +1 @@\n+const corpus = \"updated\"\n"
+        )
+        (self.go / "patch.json").write_text('{"covered":0,"total":0,"percent":null,"files":[]}')
+        code, report = self.run_gate()
+        self.assertEqual(code, 0)
+        self.assertFalse(report["patch"]["applicable"])
+        self.assertNotIn("package:jul/internal/docscorpus/", report["informational_metrics"])
+
+    def test_go_measured_package_still_requires_informational_scope(self):
+        (self.go / "patch.json").write_text(json.dumps({
+            "covered": 1, "total": 1, "percent": 100, "files": ["internal/docscorpus/corpus.go"],
+        }))
+        with self.assertRaisesRegex(ValueError, "missing instrumented scope"):
+            self.run_gate()
 
     def test_go_missing_patch_still_fails(self):
         with self.assertRaises(FileNotFoundError):
             self.run_gate()
 
     def test_go_missing_or_empty_profiles_still_fail_without_a_code_diff(self):
-        (self.go / "patch.json").write_text('{"covered":0,"total":0,"percent":null}')
+        (self.go / "patch.json").write_text('{"covered":0,"total":0,"percent":null,"files":[]}')
         profile = self.go / "head-full.cover"
         profile.unlink()
         with self.assertRaises(FileNotFoundError):

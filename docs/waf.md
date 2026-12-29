@@ -13,16 +13,17 @@ The WAF lives behind the `waf` build tag, so lean builds carry none of the
 engine or rule-set weight.
 
 > **Maturity:** The historical released WAF contract is GA/soaked. The later
-> #630–#632 WAF operations and #633/#634 security-operations additions are
-> separately Beta/merged and unreleased; they do not inherit that evidence.
+> #630–#632 WAF operations and #633/#634 security-operations additions shipped
+> as separate Beta capabilities in v2.3.1. The original GA evidence applies
+> to the original contract.
 > See [feature status](status.md). The WAF is off by default; turn it on per
 > scope. The recommended rollout is **detect → block**.
 
 > **Logging privacy contract:** matched-rule logs retain the rule ID, mode,
 > phase, severity, and a bounded/redacted request **path**. Raw query strings and
-> Coraza's macro-expanded rule message are deliberately omitted because the exact
-> Coraza v3.7.0 callback exposes the full unparsed URI and may expand request data
-> into the message. URI/path values never become metric labels.
+> Coraza's macro-expanded rule message are omitted. See
+> [matched-rule log privacy](#matched-rule-log-privacy) for the fields and
+> privacy boundary. URI/path values never become metric labels.
 
 ## Contents
 
@@ -39,7 +40,7 @@ engine or rule-set weight.
 - [Middleware ordering](#middleware-ordering)
 - [Operational notes](#operational-notes)
 - [Effective policy and provenance](#effective-policy-and-provenance)
-- [Limits](#limits)
+- [Limitations and threat considerations](#threat-note)
 - [GA status](#ga-status)
 
 ## Build tag
@@ -271,8 +272,12 @@ listen = "0.0.0.0:443"
     request_body_limit = "8mb"
 ```
 
-A location override replaces the global policy for that location wholesale (it is
-not merged field-by-field), so repeat the rule sources you want it to keep.
+A location override replaces the global policy for that location wholesale.
+Repeat the rule sources that the override should keep. To turn the WAF off
+for one intended location, set `enabled = false` in that location's
+`[servers.locations.waf]` block. An absent override inherits the global
+policy. After applying any change, confirm both the intended location and
+its siblings in [effective policy and provenance](#effective-policy-and-provenance).
 
 ### In the console
 
@@ -891,14 +896,13 @@ detection_paranoia = 2
   fixtures = ["benign-bio"]
 ```
 
-- **Engine semantics (`Coraza v3.8.1`).** Jul compiles each structured
-  exception into a deterministic `phase:1` `SecAction`/`SecRule` (`id:890001`
-  to `890064`) emitted **before** `Include @owasp_crs/*.conf`, `directives_files`,
-  and `inline_rules`. Unlike post-CRS `SecRuleUpdateTargetById` (which in
-  Coraza `v3.8.1` mutates only the parent rule's target list and misses chain
-  children), `phase:1` `ctl:ruleRemoveTargetById` applies dynamically to
-  phase-1 rules, phase-2 rules, and chain children while leaving neighboring
-  fields, methods, rules, and routes protected.
+- **Engine semantics.** Jul compiles each structured exception into a
+  deterministic `phase:1` `SecAction`/`SecRule` (`id:890001` to `890064`)
+  emitted **before** `Include @owasp_crs/*.conf`, `directives_files`, and
+  `inline_rules`. Jul uses the runtime `ctl:ruleRemoveTargetById` operation
+  to apply the exception to phase-1 and phase-2 rules, including chain
+  children, within the selected scope. The structured exception tests
+  verify the affected field and the surrounding method and route boundaries.
 - **Target & rule validation.** `target` must be a non-empty literal
   `<COLLECTION>:<KEY>` (`ARGS`, `ARGS_GET`, `ARGS_POST`, `ARGS_NAMES`,
   `REQUEST_HEADERS`, or `REQUEST_COOKIES` followed by a 1–64 byte token key).
@@ -997,24 +1001,22 @@ Operators should understand the following risks and limitations:
 
 ### Matched-rule log privacy
 
-Coraza v3.7.0 exposes `MatchedRule.URI()` as the full unparsed request URI and
-`MatchedRule.Message()` as a macro-expanded message. Both may therefore contain
-attacker-controlled request data. Jul.IA sanitizes at the integration boundary:
+The ordinary `waf rule matched` warning includes bounded metadata
+(`rule_id`, mode, phase, severity), a sanitized path, and `query_omitted`.
+Query and fragment text are discarded without URL-decoding. Identifier-,
+email-, and token-like path segments are normalized. The remaining path
+is capped at 256 bytes and passes through configured secret redaction.
 
-- query and fragment text are discarded without URL-decoding;
-- identifier-, email-, and token-like path segments are normalized;
-- the remaining path is capped at 256 bytes and passed through the active secret
-  redaction state;
-- macro-expanded Coraza messages and matched values are not copied into the
-  ordinary structured warning;
-- the warning retains bounded rule metadata (`rule_id`, mode, phase, severity)
-  plus `query_omitted` for diagnostic context;
-- WAF metrics retain only bounded rule/action labels.
+The warning omits macro-expanded Coraza messages and matched values. The
+callback can carry query text in `MatchedRule.URI()` and request data in
+`MatchedRule.Message()`. Metric labels exclude the URI, path, query,
+messages, and matched values. Check the engine and embedded CRS versions
+in [the source module](../go.mod) or the
+[SBOM for your release archive](release.md#what-ships).
 
-This policy applies in both `detect` and `block` modes and to embedded CRS and
-custom rules. Avoid credentials in URLs regardless: upstream applications,
-intermediaries, or independently configured access logs may have their own
-retention policies.
+This policy covers both operating modes and applies to bundled and custom
+policies. Keep credentials out of URLs: upstream applications and
+independently configured access logs have their own retention policies.
 
 ### False positives
 
@@ -1082,6 +1084,8 @@ Use the Console’s diff-and-apply flow and, in managed mode, configuration
 history to catch accidental changes. Configuration rollback alone does not
 restore external WAF assets; follow the recovery procedure above.
 
+## GA status
+
 The following GA matrix is historical evidence for the original WAF contract,
 not a certification of the later WAF/security-operations additions.
 
@@ -1089,7 +1093,7 @@ not a certification of the later WAF/security-operations additions.
 | --- | --- | --- |
 | 1 | Behaviour matrix published | ✅ [Matrix above](#behaviour-matrix) |
 | 2 | Published benchmark numbers | ✅ `BenchmarkWAF_*` (internal/waf/bench_test.go) |
-| 3 | Documented known-limitations | ✅ [Limits](#limits) |
+| 3 | Documented known-limitations | ✅ [Limitations](#threat-note) |
 | 4 | Stable config/API contract (semver-guarded) | ✅ Covered by v1 freeze ([compatibility.md](compatibility.md)) |
 | 5 | Long-running soak test passed | ✅ soaked 1h windows 2026-07-04 (1.67M req, 0% err) — [evidence](soak-evidence.md#2026-07-04--waf-soak-local-windows-1-hour-50-workers) |
 | 6 | Runnable example + docs | ✅ [testdata/waf.toml](../testdata/waf.toml) + this doc |
@@ -1098,7 +1102,7 @@ not a certification of the later WAF/security-operations additions.
 | 9 | Self-explanatory Console surface | ✅ Console **Status**/**Security** report *Web application firewall (WAF)* with mode + location count |
 
 The original released WAF contract remains **GA**; later additions keep their
-separate [Beta/unreleased records](status.md#beta).
+separate [Beta delivery and maturity records](status.md#beta).
 
 
 ### Reading scoped fixture evidence in Console

@@ -1,0 +1,53 @@
+{
+  "published v2.4.0 Full": {
+    "keyless_static": "200 with expected page",
+    "keyless_proxy": "200 with expected origin page",
+    "go": "go1.27.4",
+    "waf": true,
+    "ask_jul": false
+  },
+  "published v2.5.0 Full": {
+    "keyless_static": "200 with expected page",
+    "keyless_proxy": "200 with expected origin page",
+    "go": "go1.27.5",
+    "waf": true,
+    "ask_jul": false,
+    "source_commit": "67b7b46164f73e4500e9f0762ba0e0116a4041d2",
+    "archive_sha256": "7643731f8ffa21bb2a7603de5817e49cab7b642404f3fc99bc5d3860f379d925",
+    "verified_against_published_asset_digest": true,
+    "sbom_dependencies": {
+      "coraza": "v3.9.0",
+      "coraza-crs": "v4.25.0",
+      "quic-go": "v0.67.0",
+      "prometheus-common": "v0.75.0"
+    }
+  },
+  "main Lean": {
+    "keyless_static": "200 with expected page",
+    "keyless_proxy": "200 with expected origin page",
+    "go": "go1.27.5",
+    "waf": false,
+    "ask_jul": false
+  },
+  "main Full": {
+    "keyless_static": "200 with expected page",
+    "keyless_proxy": "200 with expected origin page",
+    "go": "go1.27.5",
+    "waf": true,
+    "ask_jul": false
+  },
+  "configured recovery": {
+    "unprovisioned_start": "rejected",
+    "check": "successful with valid configuration",
+    "invalid_reload": "logged rejection, retained original response",
+    "corrected_reload": "served revision two",
+    "restore": "served original page"
+  },
+  "named pool": "documented TOML checked; both local origins observed",
+  "local HTTPS": "TLS verifies with generated trust anchor and DNS SAN; expected page served",
+  "Console": {
+    "full": "rendered login shell; identity API gave 401 without token, 200 with token",
+    "lean": "basic configuration page in place of the Console SPA"
+  },
+  "v2.5.0 boundaries": "named download/upload and agent examples check on main and in the published v2.5.0 Full package and are rejected by v2.4.0"
+}

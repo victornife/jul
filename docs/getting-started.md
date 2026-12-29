@@ -1,8 +1,9 @@
 # Getting started
 
-This guide walks you through running Jul.IA for the first time: zero-config
-mode, a static site, a reverse proxy with TLS, and a quick look at the admin
-console.
+Start with a [static page](#serve-a-directory) or a
+[reverse proxy](#proxy-to-a-backend) on your own machine. Next, validate a
+[first config file](#your-first-config-file), add [local TLS](#enable-tls),
+or turn on the [admin Console](#enable-the-admin-console).
 
 ## Prerequisites
 
@@ -16,7 +17,9 @@ console.
   full profile and its other prerequisites.
 - A terminal (PowerShell on Windows, bash/zsh on Linux/macOS).
 - Python 3 for the local upstream in the proxy example.
-- Ports 8080, 8081 and 3000 free on your machine.
+- The examples use ports 8080 (static or configured), 8081 (local proxy),
+  and 3000 (Python backend). The optional examples also use ports 3001,
+  8443 (TLS), and 9090 (Console).
 
 Current macOS builds require macOS 13 Ventura or later; see
 [supported platforms](compatibility.md#supported-build-toolchain-and-platforms).
@@ -71,9 +74,12 @@ the terminal running Jul to stop it.
 
 ### Proxy to a backend
 
-Run this local Python upstream in one terminal (bash/zsh):
+If you jumped here from the index or Ask Jul, create the test page first.
+Run this local Python upstream in one terminal from the Jul directory:
 
 ```bash
+mkdir -p public
+printf 'Hello from Jul.IA static\n' > public/index.html
 python3 -m http.server 3000 --bind 127.0.0.1 --directory public
 ```
 
@@ -93,6 +99,8 @@ curl --fail http://127.0.0.1:8081/
 In PowerShell, run the upstream in one terminal and Jul in another:
 
 ```powershell
+New-Item -ItemType Directory -Force public | Out-Null
+Set-Content public/index.html 'Hello from Jul.IA static' -NoNewline
 py -m http.server 3000 --bind 127.0.0.1 --directory public
 ```
 
@@ -103,9 +111,11 @@ py -m http.server 3000 --bind 127.0.0.1 --directory public
 # Expected body: Hello from Jul.IA static
 ```
 
-Press Ctrl+C in both the Jul and Python terminals to stop them. Zero-config
-mode never writes a config file; use `jul lint` or write TOML when you need
-more control.
+If the proxy returns an error, request `http://127.0.0.1:3000/` directly.
+Fix the upstream first if it cannot serve the page. If it responds directly,
+check the `--proxy` target and Jul's terminal output. Press Ctrl+C in both
+the Jul and Python terminals to stop them. The zero-config commands leave
+you with a local preview. To keep the settings, create a TOML file below.
 
 ---
 
@@ -116,12 +126,17 @@ loopback. For a fresh deployment, initialize it once as the serving identity
 with `./jul version-key init` (PowerShell: `.\jul.exe version-key init`) and
 keep a protected backup. For an established deployment, [restore the original
 key](effective-versions.md#install-or-upgrade) instead of initializing a
-replacement. Once you have a `server.toml`, start the server with:
+replacement. From the directory containing the extracted binary and your
+`server.toml`, validate it before starting:
 
 ```bash
-jul serve                         # uses ./server.toml by default
-jul serve -config /etc/jul/server.toml  # explicit path
+./jul check -config server.toml
+./jul serve -config server.toml
 ```
+
+On Windows use `.\jul.exe` with the same arguments. A successful check
+validates local configuration. The request examples below verify that the
+running server serves the expected content.
 
 `jul serve` is the explicit, discoverable form of the default bare `jul`
 invocation — both are equivalent. Tab-completion, `--help`, and the usage
@@ -139,7 +154,7 @@ log_level = "info"
 log_format = "text"
 
 [[servers]]
-listen = "0.0.0.0:8080"
+listen = "127.0.0.1:8080"
 server_names = ["localhost"]
 
   [[servers.locations]]
@@ -148,25 +163,31 @@ server_names = ["localhost"]
   index = ["index.html"]
 ```
 
-After initializing or restoring the protected key as described above, run it:
+Reuse the `./public/index.html` created above, or create it before
+checking the config. After initializing or restoring the protected key as
+described above, stop any preview on port 8080, then run:
 
 ```bash
+./jul check -config server.toml
 ./jul serve -config server.toml
 ```
 
-Reuse the `./public/index.html` created above, or create that directory and
-file before starting the server. Open `http://localhost:8080` to verify it.
+Open `http://localhost:8080/` and confirm the page you placed in `./public`
+appears. If the check reports a missing root, create the directory or
+correct its path before starting.
 
 ---
 
 ## Reverse proxy with load balancing
 
-Add an upstream and a proxy location:
+For this example, replace the previous `[[servers]]` block with the
+following block and append the named upstream. Keep your `[global]`
+settings. The listener remains local to your machine.
 
 ```toml
 [[servers]]
-listen = "0.0.0.0:8080"
-server_names = ["app.local"]
+listen = "127.0.0.1:8080"
+server_names = ["localhost"]
 
   [[servers.locations]]
   match = { type = "prefix", path = "/api/" }
@@ -178,25 +199,43 @@ strategy = "round_robin"
 servers = ["127.0.0.1:3000", "127.0.0.1:3001"]
 ```
 
-Start two backends on ports 3000 and 3001. Jul.IA balances requests between
-them and takes a backend out of rotation after `max_fails` consecutive failures
-(default 1).
+Start two backends on ports 3000 and 3001 that both serve `/api/`.
+Check the config, start Jul with it, then request the route from another
+terminal:
+
+```bash
+curl --fail http://localhost:8080/api/
+```
+
+Expect HTTP 2xx and your application's response. Use a different response
+marker on each backend to see round-robin selection on repeated requests.
+If the response is unexpected, check both upstreams directly at `/api/`
+and compare the selected location with the
+[location selection](core-http.md#location-selection). See
+[upstream retry and circuit behavior](upstreams.md#retry) for backend failures.
 
 ---
 
 ## Enable TLS
 
-Generate a self-signed certificate for local testing:
+For a local test on Linux/macOS, generate a certificate containing
+`localhost` as a DNS subject alternative name. Run this in the directory
+containing your config:
 
 ```bash
-openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365 -nodes -subj "/CN=localhost"
+(
+  umask 077
+  openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 7 \
+    -nodes -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost"
+)
 ```
 
-Add TLS to your server block:
+This example adds a separate HTTPS listener on local port 8443. Keep the
+`./public` directory from the static example for its content.
 
 ```toml
 [[servers]]
-listen = "0.0.0.0:8443"
+listen = "127.0.0.1:8443"
 server_names = ["localhost"]
 
   [servers.tls]
@@ -209,8 +248,17 @@ server_names = ["localhost"]
   root = "./public"
 ```
 
-Visit `https://localhost:8443`. In production, use real certificates or enable
-ACME (see [Configuration reference](configuration.md#automatic-https-acme)).
+Run `jul check` and start or restart the local configuration. Use the
+certificate you created as the trust anchor for this request:
+
+```bash
+curl --fail --cacert ./cert.pem https://localhost:8443/
+```
+
+Expect the static page and a successful TLS verification. A certificate error
+means the local certificate, hostname, or trust anchor differs from this
+example. For deployments, use a certificate trusted by your clients or
+[configure ACME](tls-acme.md).
 
 ---
 
@@ -238,9 +286,9 @@ console = true
 ```
 
 Set `JUL_ADMIN_TOKEN` in the server process environment to a unique strong
-secret (for example, generate one with `openssl rand -hex 32`) and restart Jul
-with the updated config. Now open http://localhost:9090 and log in with that
-token. The console shows:
+secret (for example, generate one with `openssl rand -hex 32`). Check and
+restart Jul with the updated config. Open `http://127.0.0.1:9090/` and enter
+the token when prompted. The console shows:
 
 - Live request metrics and cache hit rates.
 - Upstream health graphs.

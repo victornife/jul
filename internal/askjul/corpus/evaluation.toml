@@ -195,7 +195,7 @@ id = "stream-proxy-protocol-full"
 query = "How do I receive the client's PROXY v1 header on a TCP stream and send PROXY v2 to its backend?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["config-client-address-and-trusted-proxies", "stream-proxy-protocol", "upstreams-consistent-hash-affinity"]
+expected_sources = ["config-client-address-and-trusted-proxies", "stream-alpn-offered-alpn-tcp-passthrough-routing", "stream-proxy-protocol", "upstreams-consistent-hash-affinity"]
 required_facts = ["proxy_protocol", "both", "trusted_proxies", "v1/v2", "PROXY v2", "untrusted"]
 
 [[open_cases]]
@@ -261,13 +261,14 @@ build = "full"
 [[conversation_cases.turns]]
 query = "Which location handles a request when two prefixes match?"
 expected_status = "disabled"
-expected_sources = ["config-serverslocations", "http-request-lifecycle", "route-selection", "start-reverse-proxy-with-load-balancing"]
+expected_sources = ["config-serverslocations", "route-selection", "route-tester", "start-reverse-proxy-with-load-balancing"]
 expected_context_use = "none"
 
 [[conversation_cases.turns]]
 query = "How do I test that?"
 expected_status = "disabled"
-expected_sources = ["route-tester"]
+expected_sources = ["route-tester", "start-reverse-proxy-with-load-balancing"]
+expected_lead_source = "route-tester"
 required_facts = ["/api/routes/test", "never dials"]
 expected_context_use = "included"
 
@@ -278,7 +279,7 @@ build = "full"
 [[conversation_cases.turns]]
 query = "Which location handles a request when two prefixes match?"
 expected_status = "disabled"
-expected_sources = ["config-serverslocations", "http-request-lifecycle", "route-selection", "start-reverse-proxy-with-load-balancing"]
+expected_sources = ["config-serverslocations", "route-selection", "route-tester", "start-reverse-proxy-with-load-balancing"]
 expected_context_use = "none"
 
 [[conversation_cases.turns]]
@@ -410,7 +411,7 @@ id = "first-proxy"
 question_id = "first-proxy"
 query = "How do I point a local proxy at my app and verify it?"
 keywords = ["proxy", "check"]
-expected_sources = ["cli-check", "first-proxy"]
+expected_sources = ["first-proxy", "cli-check"]
 required_facts = ["jul run --proxy", "jul check"]
 permitted_variations = ["zero-config mode", "server.toml"]
 incorrect_or_harmful = ["jul check proves the upstream returned a response", "all builds include the importer"]
@@ -461,6 +462,7 @@ id = "first-proxy-free-text"
 query = "How do I start and validate a first reverse proxy?"
 expected_status = "disabled"
 expected_sources = ["cli-check", "first-proxy"]
+required_facts = ["mkdir -p public", "public/index.html", "python3 -m http.server", "curl --fail"]
 
 [[open_cases]]
 id = "route-mismatch-free-text"
@@ -972,6 +974,23 @@ build = "full"
 expected_status = "disabled"
 expected_sources = ["waf-modes", "waf-per-location-policy"]
 
+[[open_cases]]
+id = "waf-log-privacy-lean"
+query = "Does the WAF matched-rule warning log the raw query or the expanded rule message?"
+build = "lean"
+expected_status = "unsupported"
+expected_sources = ["build-capabilities"]
+expected_missing_capabilities = ["waf"]
+
+[[open_cases]]
+id = "waf-log-privacy-full"
+query = "Does the WAF matched-rule warning log the raw query or the expanded rule message?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["waf-matched-rule-log-privacy"]
+expected_lead_source = "waf-matched-rule-log-privacy"
+required_facts = ["discarded without URL-decoding", "capped at 256 bytes", "macro-expanded Coraza messages", "query_omitted"]
+
 # Naming a capability only to exclude it keeps the supported answer: the
 # question is about a reverse proxy, not about WebAssembly (#818 review).
 [[open_cases]]
@@ -1182,14 +1201,14 @@ id = "route-prefix-lean"
 query = "Which location handles a request when two prefixes match?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["config-serverslocations", "http-request-lifecycle", "route-selection", "start-reverse-proxy-with-load-balancing"]
+expected_sources = ["config-serverslocations", "route-selection", "route-tester", "start-reverse-proxy-with-load-balancing"]
 
 [[open_cases]]
 id = "route-prefix-full"
 query = "Which location handles a request when two prefixes match?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["config-serverslocations", "http-request-lifecycle", "route-selection", "start-reverse-proxy-with-load-balancing"]
+expected_sources = ["config-serverslocations", "route-selection", "route-tester", "start-reverse-proxy-with-load-balancing"]
 [[open_cases]]
 id = "importer-import-lean"
 query = "How do I import an existing NGINX configuration?"
@@ -1227,13 +1246,15 @@ build = "lean"
 [[conversation_cases.turns]]
 query = "Which location handles a request when two prefixes match?"
 expected_status = "disabled"
-expected_sources = ["config-serverslocations", "http-request-lifecycle", "route-selection", "start-reverse-proxy-with-load-balancing"]
+expected_sources = ["config-serverslocations", "route-selection", "route-tester", "start-reverse-proxy-with-load-balancing"]
 expected_context_use = "none"
 
 [[conversation_cases.turns]]
 query = "How do I test that?"
 expected_status = "disabled"
-expected_sources = ["route-tester"]
+expected_sources = ["route-tester", "start-reverse-proxy-with-load-balancing"]
+expected_lead_source = "route-tester"
+required_facts = ["/api/routes/test", "never dials"]
 expected_context_use = "included"
 
 [[conversation_cases]]
@@ -1276,7 +1297,7 @@ build = "lean"
 [[conversation_cases.turns]]
 query = "Which location handles a request when two prefixes match?"
 expected_status = "disabled"
-expected_sources = ["config-serverslocations", "http-request-lifecycle", "route-selection", "start-reverse-proxy-with-load-balancing"]
+expected_sources = ["config-serverslocations", "route-selection", "route-tester", "start-reverse-proxy-with-load-balancing"]
 expected_context_use = "none"
 
 [[conversation_cases.turns]]
@@ -1347,7 +1368,7 @@ build = "full"
 [[conversation_cases.turns]]
 query = "Which location handles a request when two prefixes match?"
 expected_status = "disabled"
-expected_sources = ["config-serverslocations", "http-request-lifecycle", "route-selection", "start-reverse-proxy-with-load-balancing"]
+expected_sources = ["config-serverslocations", "route-selection", "route-tester", "start-reverse-proxy-with-load-balancing"]
 expected_context_use = "none"
 
 [[conversation_cases.turns]]
@@ -1363,7 +1384,7 @@ build = "lean"
 [[conversation_cases.turns]]
 query = "Which location handles a request when two prefixes match?"
 expected_status = "disabled"
-expected_sources = ["config-serverslocations", "http-request-lifecycle", "route-selection", "start-reverse-proxy-with-load-balancing"]
+expected_sources = ["config-serverslocations", "route-selection", "route-tester", "start-reverse-proxy-with-load-balancing"]
 expected_context_use = "none"
 
 [[conversation_cases.turns]]
@@ -1804,7 +1825,8 @@ id = "keep-waf-off-for-route-full"
 query = "How do I keep the WAF off for the /health route?"
 build = "full"
 expected_status = "disabled"
-expected_sources = ["cli-jul-waf", "download-response-accounting", "remote-waf-outcome-events-jul-waf-events", "waf-per-location-policy"]
+expected_sources = ["cli-jul-waf", "remote-waf-outcome-events-jul-waf-events", "waf-matched-rule-log-privacy", "waf-per-location-policy"]
+required_facts = ["enabled = false", "inherits the global"]
 
 [[open_cases]]
 id = "proxy-and-keep-waf-off-lean"
@@ -1832,7 +1854,8 @@ expected_context_use = "omitted"
 [[conversation_cases.turns]]
 query = "What about its rules?"
 expected_status = "disabled"
-expected_sources = ["remote-waf-outcome-events-jul-waf-events", "waf-modes", "waf-per-location-policy"]
+expected_sources = ["remote-waf-outcome-events-jul-waf-events", "waf-matched-rule-log-privacy", "waf-modes", "waf-per-location-policy"]
+required_facts = ["SecRuleEngine"]
 expected_context_use = "included"
 
 [[open_cases]]
@@ -2382,7 +2405,7 @@ id = "jul-with-optional-http3-does-not-rank-acme-lean-http3"
 query = "How do I start Jul with HTTP/3 if available?"
 build = "lean+http3"
 expected_status = "disabled"
-expected_sources = ["guide-start-locally", "start-effective-version-key-behavior", "start-serve-a-directory", "start-your-first-config-file"]
+expected_sources = ["guide-start-locally", "http-quick-start", "start-effective-version-key-behavior", "start-serve-a-directory"]
 expected_missing_capabilities = []
 
 [[open_cases]]
@@ -2398,7 +2421,7 @@ id = "reverse-proxy-secured-by-waf-if-available-lean"
 query = "How do I configure a reverse proxy secured by WAF if available?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["guide-share-from-a-homelab-with-appropriate-protection", "guide-what-you-can-use-today", "http-reverse-proxy", "remote-sharing-postcondition-evaluation-jul-postcondition"]
+expected_sources = ["guide-share-from-a-homelab-with-appropriate-protection", "guide-what-you-can-use-today", "http-reverse-proxy", "start-reverse-proxy-with-load-balancing"]
 expected_missing_capabilities = ["waf"]
 
 [[open_cases]]
@@ -3391,7 +3414,7 @@ build = "full"
 [[conversation_cases.turns]]
 query = "How do I make a /private HTTP route reject requests without a verified client certificate?"
 expected_status = "disabled"
-expected_sources = ["acme-dns-01-tls-and-mtls-compatibility", "config-admintls", "config-tls", "mtls-how-it-works"]
+expected_sources = ["acme-dns-01-tls-and-mtls-compatibility", "config-tls", "mtls-how-it-works", "mtls-route-client-auth"]
 expected_context_use = "none"
 
 [[conversation_cases.turns]]
@@ -3642,7 +3665,7 @@ build = "full"
 [[conversation_cases.turns]]
 query = "How do I make a /private HTTP route reject requests without a verified client certificate?"
 expected_status = "disabled"
-expected_sources = ["acme-dns-01-tls-and-mtls-compatibility", "config-admintls", "config-tls", "mtls-how-it-works"]
+expected_sources = ["acme-dns-01-tls-and-mtls-compatibility", "config-tls", "mtls-how-it-works", "mtls-route-client-auth"]
 expected_context_use = "none"
 
 [[conversation_cases.turns]]

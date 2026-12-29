@@ -184,8 +184,7 @@ in an issue comment and link the issue in your PR description.
 
 ### Repository health badges
 
-The README uses maintained services for the badge categories in the
-[2022 badge article](https://medium.com/@i.egilmez/top-5-badges-that-will-show-your-github-repository-is-well-tested-trusted-4edd3bd132b3):
+The README links to the services listed below.
 
 | Article service | Repository badge |
 | --- | --- |
@@ -248,7 +247,7 @@ configure it, they must be able to read about it.**
 | Audience | Location |
 |----------|----------|
 | New users evaluating the project | `README.md` (overview + quick-start only) |
-| Operators configuring the server | `docs/configuration.md` (canonical reference) |
+| Operators configuring the server | [Configuration guide](docs/configuration.md) and [generated field reference](docs/generated/config-reference.md) |
 | Developers using a specific feature | `docs/<feature>.md` (deep-dive) |
 | Contributors | `CONTRIBUTING.md` (this file) |
 

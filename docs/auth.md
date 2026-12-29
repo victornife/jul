@@ -360,7 +360,7 @@ soak test (criterion 5) was completed on 2026-07-04.
 | --- | --- | --- |
 | 1 | Behaviour matrix published | ✅ [behaviour matrix](#behaviour-matrix) |
 | 2 | Published benchmark numbers | ✅ [Benchmarks](#benchmarks) (`BenchmarkBasicVerify`, `BenchmarkJWTValidate`) |
-| 3 | Documented known-limitations | ✅ [Limits](#limits) |
+| 3 | Documented known-limitations | ✅ [Application-route limits](#application-route-limits) |
 | 4 | Stable config/API contract (semver-guarded) | ✅ [compatibility policy](compatibility.md) (v1 tag at release) |
 | 5 | Long-running soak test passed | ✅ soaked 1h windows 2026-07-04 (929K req, 0% err) — [evidence](soak-evidence.md#2026-07-04--auth-soak-local-windows-1-hour-50-workers) |
 | 6 | Runnable example + docs | ✅ [testdata/auth.toml](../testdata/auth.toml), [examples/jwt-auth](../examples/jwt-auth) + this doc |

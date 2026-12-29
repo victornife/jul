@@ -694,6 +694,60 @@ def test_documented_fuzz_commands_require_real_target_and_package():
         _, fail = _run_in_tmp(root, docs_check.check_documented_fuzz_commands)
         assert fail == 1, f"expected missing documented fuzz target to fail, got {fail}"
 
+def test_markdown_anchor_validation():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        page = root / "README.md"
+        target = root / "reference.md"
+        target.write_text(
+            "# `[observability.access_log]`\n\n<a id=\"previous-anchor\"></a>\n",
+            encoding="utf-8",
+        )
+        text = (
+            "# Start\n\n"
+            "[Valid](#configuration-authority-file_owned)\n"
+            "[Old](#configuration-authority-file-owned)\n"
+            "[Cross-file](reference.md#observabilityaccess_log)\n"
+            "[Explicit](reference.md#previous-anchor)\n"
+            "[Fenced heading](#hidden)\n\n"
+            "```markdown\n## Hidden\n[Example](#example-only)\n```\n\n"
+            "## Configuration authority: `file_owned`\n"
+        )
+        passed, failed = _run_in_tmp(root, lambda: docs_check.check_markdown_links(page, text))
+        assert passed == 2, f"expected two cross-file link passes, got {passed}"
+        assert failed == 2, f"expected old and fenced anchors to fail, got {failed}"
+
+
+def test_markdown_links_after_longer_closing_fence():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        page = root / "README.md"
+        text = (
+            "```markdown\n"
+            "## Hidden by backticks\n"
+            "[Example](#sample-only)\n"
+            "```` \t\n"
+            "[Broken](#missing)\n"
+            "~~~~markdown\n"
+            "~~~\n"
+            "## Still hidden by tildes\n"
+            "````\n"
+            "[Example](#still-hidden)\n"
+            "~~~~~~\n"
+            "# Visible\n"
+            "[Valid](README.md#visible)\n"
+        )
+        page.write_text(text, encoding="utf-8")
+        markdown = docs_check._without_fenced_blocks(text)
+        assert markdown.splitlines() == [
+            "", "", "", "", "[Broken](#missing)", "", "", "", "", "", "",
+            "# Visible", "[Valid](README.md#visible)",
+        ]
+        passed, failed = _run_in_tmp(root, lambda: docs_check.check_markdown_links(page, text))
+        assert passed == 1, f"expected the visible link to pass, got {passed}"
+        assert failed == 1, f"expected the broken link after the fence to fail, got {failed}"
+
+
 if __name__ == "__main__":
     _run_existing_tests()
     test_feature_manifest_rejects_readme_all_ga_claim()
@@ -704,4 +758,6 @@ if __name__ == "__main__":
     test_status_heading_uniqueness_rejects_duplicate_anchor()
     test_status_heading_contract_rejects_legacy_beta_section()
     test_documented_fuzz_commands_require_real_target_and_package()
+    test_markdown_anchor_validation()
+    test_markdown_links_after_longer_closing_fence()
     print("OK")

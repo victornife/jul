@@ -1,0 +1,50 @@
+[
+  {
+    "width": 1440,
+    "route": "/"
+  },
+  {
+    "width": 1440,
+    "route": "/vision/"
+  },
+  {
+    "width": 1440,
+    "route": "/examples/"
+  },
+  {
+    "width": 1440,
+    "route": "/guide/"
+  },
+  {
+    "width": 1440,
+    "route": "/get-started/"
+  },
+  {
+    "width": 1440,
+    "route": "/docs/"
+  },
+  {
+    "width": 390,
+    "route": "/"
+  },
+  {
+    "width": 390,
+    "route": "/vision/"
+  },
+  {
+    "width": 390,
+    "route": "/examples/"
+  },
+  {
+    "width": 390,
+    "route": "/guide/"
+  },
+  {
+    "width": 390,
+    "route": "/get-started/"
+  },
+  {
+    "width": 390,
+    "route": "/docs/"
+  }
+]

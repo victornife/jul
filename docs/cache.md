@@ -13,9 +13,9 @@ cache was recertified by #134 after the #131/#132/#133 correction programme.
 The final decision is to retain GA: no unresolved cache P0/P1 correctness defect
 was found, and the executable matrix, race/protocol suites, focused soak and
 benchmarks below were refreshed against the corrected implementation. That
-historical record does not certify the later, merged but unreleased
-large-object/range and cache-operations additions; see their separate
-[maturity and delivery entries](status.md#beta).
+historical record covers the original cache contract. Large-object/range
+caching and cache-operations additions shipped as Beta in v2.3.1. See their
+separate [maturity and delivery entries](status.md#beta).
 
 ## Contents
 
@@ -1622,7 +1622,7 @@ paths.
 
 ## Bounded cache inspection
 
-The unreleased CACHE-OPS-02 inspector (#622) reads cache metadata without sending
+The Beta CACHE-OPS-02 inspector (#622, released in v2.3.1) reads cache metadata without sending
 an origin request, invoking an application handler, populating the cache,
 changing LRU order, sweeping disk tombstones or leasing response files. Use the
 Full Console's Traffic Controls → Cache → **Inspect cached resources**, the

@@ -726,9 +726,11 @@ browser tab) cannot silently overwrite a change applied in between:
 
 ### Route tester
 
-`POST /api/routes/test` resolves a synthetic request against the
-**configuration source** using the router's own selection logic. It never dials
-an upstream, runs a handler or mutates anything.
+To test location selection before reloading, open **Routes → Route tester**.
+Enter a request method, host and path. The result shows which location would
+match, including when two prefixes overlap. The underlying `POST /api/routes/test`
+evaluates the **configuration source** using the router's own selection logic.
+It never dials an upstream, runs a handler or mutates anything.
 
 **It does not read the serving configuration.** The tester compiles the
 configuration Jul would load next, not the generation live traffic is using, so
@@ -1671,7 +1673,7 @@ restart/staging operations.
 
 ## External Console sign-in
 
-[OIDC authentication](admin-oidc.md) adds one-provider Code + PKCE login as a separate unreleased Beta capability. The Console shows mapped principal/role and expiry, provides local logout and offers explicit reauthentication after expiry. Local scoped tokens remain available for automation and recovery. Browser sessions use HttpOnly cookies, exact-origin/header CSRF protection and the same server-enforced RBAC catalogue. See the guide for provider evidence, setup, reload revocation and outage limits.
+[OIDC authentication](admin-oidc.md) adds one-provider Code + PKCE login as a separate Beta capability released in v2.3.1. The Console shows mapped principal/role and expiry, provides local logout and offers explicit reauthentication after expiry. Local scoped tokens remain available for automation and recovery. Browser sessions use HttpOnly cookies, exact-origin/header CSRF protection and the same server-enforced RBAC catalogue. See the guide for provider evidence, setup, reload revocation and outage limits.
 
 ## Comparison privacy and permission changes (#645)
 
@@ -1690,10 +1692,11 @@ identity; credential or permission changes remove cached projections and unmount
 old panel state. Privileged operators keep the existing diff and source editing
 workflow. API authorization remains authoritative.
 
-## Effective version confidentiality (#644, unreleased)
+## Effective version confidentiality (#644)
 
-Effective desired/serving versions are opaque keyed identifiers scoped to a
-private durable context. Raw persisted/base/history revisions retain their
+Since v2.3.1, effective desired and serving versions are opaque keyed
+identifiers scoped to a private durable context. Raw persisted, base, and
+history revisions retain their
 existing meaning. Provision the key before starting or upgrading, including
 read-only and container deployments. See [effective versions, migration and
 recovery](effective-versions.md) for comparison rules, legacy pending-state

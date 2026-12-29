@@ -152,9 +152,9 @@ config_authority = "managed"
 | `log_format` | string | Exact lowercase `text` (human-readable, default) or `json`; invalid values are rejected rather than falling back to text |
 | `access_log` / `error_log` | string | Deprecated compatibility fields; accepted but ignored by the current runtime. Configure access records under `[observability.access_log]`; application logs use the process logger. |
 | `shutdown_timeout` | duration | Grace period to drain in-flight requests on shutdown (also bounds the HTTP/3 drain) |
-| `reload_timeout` | duration | One deadline uses the currently serving `global.reload_timeout`; omitted/zero uses 10s. Exceeding it before persistence returns `504` with `timed_out_phase`, leaving disk unchanged. Before Publish, expiry cancels with `not_applied`, keeping the previous generation; persisted candidates can return `202 saved_not_live`. After Publish, activation completes despite expiry, recorded as `applied_degraded`. A candidate timeout change governs the next transaction. See [deadline semantics](reload-semantics.md#reload-timeout-and-deadlines-globalreload-timeout). |
+| `reload_timeout` | duration | One deadline uses the currently serving `global.reload_timeout`; omitted/zero uses 10s. Exceeding it before persistence returns `504` with `timed_out_phase`, leaving disk unchanged. Before Publish, expiry cancels with `not_applied`, keeping the previous generation; persisted candidates can return `202 saved_not_live`. After Publish, activation completes despite expiry, recorded as `applied_degraded`. A candidate timeout change governs the next transaction. See [deadline semantics](reload-semantics.md#reload-timeout-and-deadlines-globalreload_timeout). |
 | `redact_min_secret_length` | int | Shortest resolved secret value masked from logs; `0` uses the default (4). Lower it (down to 1) for short secrets, accepting possible masking of incidental log text |
-| `config_authority` | string | Who owns configuration persistence and drift detection: `managed` (Jul.IA owns the file; the Console/API may write it) or `file_owned` (an external file or GitOps pipeline owns it; every mutating admin endpoint is refused). `controller_owned` is reserved and rejected. **Omitted resolves to `file_owned`** — a fixed default that is never derived from `[admin].enabled` or any other field. Restart-required; can only change through `stage_restart`. See [reload-semantics.md](reload-semantics.md#configuration-authority-managed-vs-file-owned) and [deployment.md](deployment.md#configuration-authority) |
+| `config_authority` | string | Who owns configuration persistence and drift detection: `managed` (Jul.IA owns the file; the Console/API may write it) or `file_owned` (an external file or GitOps pipeline owns it; every mutating admin endpoint is refused). `controller_owned` is reserved and rejected. **Omitted resolves to `file_owned`** — a fixed default that is never derived from `[admin].enabled` or any other field. Restart-required; can only change through `stage_restart`. See [reload-semantics.md](reload-semantics.md#configuration-authority-managed-vs-file_owned) and [deployment.md](deployment.md#configuration-authority) |
 
 ### `[global.inspection]`
 
@@ -556,7 +556,7 @@ Only one action may be present per location; validation rejects ambiguous blocks
 
 A location that carries a durable `route_id` may optionally declare its intended
 sharing posture (`[servers.locations.sharing]`, [ADR 0026](adr/0026-application-sharing-contract.md)
-Decision 2, [application sharing specification](specs/application-sharing.md#45-declared-intent-and-intent-guarded-changes-accepted-sd-05)):
+Decision 2, [application sharing specification](specs/application-sharing.md#45-declared-intent-and-intent-guarded-changes-accepted-sd-05-delivered-in-641)):
 
 ```toml
 [[servers.locations]]
@@ -1145,7 +1145,7 @@ servers = [
 | `servers` | array | Bare addresses (`"127.0.0.1:3000"`) or tables with `address` + `weight` |
 | `max_fails` | int | **Deprecated** — moved to [`resilience`](#resilience). Still valid; setting both is an error |
 | `fail_timeout` | duration | **Deprecated** — moved to [`resilience`](#resilience). Still valid; setting both is an error |
-| `backend_tls` | table | Outbound TLS policy for this pool — see [`backend_tls`](#backend-tls) |
+| `backend_tls` | table | Outbound TLS policy for this pool — see [`backend_tls`](upstreams.md#backend_tls) |
 | `resilience` | table | Admission, retry and circuit-breaker control — see [`resilience`](#resilience) |
 
 `max_fails` and `fail_timeout` moved into `[upstreams.resilience]` so that block is the whole
@@ -2245,14 +2245,15 @@ The optional `[admin.oidc]` block configures one external Console provider; it r
 ## Offered-ALPN TCP stream rules
 
 `[[stream.alpn_routes]]` adds ordered `server_name`, `protocols`, and `proxy_pass`
-rules for client-offered identifiers. This Alpha, merged and unreleased extension
+rules for client-offered identifiers. This Alpha extension shipped in v2.3.1 and
 requires `stream`; UDP/QUIC are excluded. See [the complete contract and example](stream-alpn.md)
 for precedence, identifier representation, bounds, fallback and management semantics.
 
-## Effective version confidentiality (#644, unreleased)
+## Effective version confidentiality (#644)
 
-Effective desired/serving versions are opaque keyed identifiers scoped to a
-private durable context. Raw persisted/base/history revisions retain their
+Since v2.3.1, effective desired and serving versions are opaque keyed
+identifiers scoped to a private durable context. Raw persisted, base, and
+history revisions retain their
 existing meaning. Provision the key before starting or upgrading, including
 read-only and container deployments. See [effective versions, migration and
 recovery](effective-versions.md) for comparison rules, legacy pending-state

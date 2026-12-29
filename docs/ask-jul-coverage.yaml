@@ -196,7 +196,7 @@ families:
     level: qualified
     cases: [waf-location-lean, waf-location-full, waf-mode-lean, waf-mode-full, waf-config-spelled-out-lean,
       waf-config-spelled-out-full, waf-follow-up-full, waf-switch-full, waf-switch-lean, proxy-with-waf-enabled-lean,
-      http3-with-waf-http3-only, firewall-words-apart-waf-only]
+      http3-with-waf-http3-only, firewall-words-apart-waf-only, waf-log-privacy-lean, waf-log-privacy-full]
     evidence: https://github.com/victornife/jul/issues/804
   diagnose:
     level: qualified
@@ -328,7 +328,7 @@ families:
   optional: [acme]
   docs: [tls-acme.md, mtls.md, configuration.md]
   topics: ['acme-*', 'mtls-*', config-tls, config-admintls, config-admin-mtls-setup,
-    config-automatic-https-acme, start-enable-tls]
+    config-automatic-https-acme]
   surfaces:
     cli: [jul check, jul diagnose]
     api: [/api/v1/diagnose]

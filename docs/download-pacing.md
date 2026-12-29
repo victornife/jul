@@ -22,6 +22,10 @@ serving traffic during maintenance.
 
 ## Named hard-capped pools and lending
 
+Named pools are Beta and shipped in [v2.5.0](release.md#v250-release-verification).
+On v2.4.0, use the flat download budget above. That release's validator
+does not accept the named-pool fields.
+
 ### Download pool setup and evidence
 
 Set a child's caps (`rate_bytes_per_second`, `burst_bytes`) under
