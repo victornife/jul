@@ -140,10 +140,12 @@ requirements, delivery status and maturity, and the linked
 
 ## Installation
 
-Download a `full` (all optional features) or `lean` archive for Linux, Windows
-or macOS on `amd64` or `arm64` from [GitHub Releases](https://github.com/victornife/jul/releases).
-Verify checksums, build provenance and the SBOM before use; see
-[release verification](docs/release.md#verifying-a-download).
+Download a `full` or `lean` archive for Linux, Windows or macOS on `amd64`
+or `arm64` from [the latest stable release](https://github.com/victornife/jul/releases/latest).
+Full includes Console, WAF and the other
+[bundled features](docs/release.md#variants). Ask Jul and Jul MCP require
+separate source-build tags. Verify checksums, build provenance and the SBOM
+before use with the [release verification guide](docs/release.md#verifying-a-download).
 
 ## Building from source — cross-compiling
 

@@ -288,7 +288,7 @@ All GA criteria are satisfied.
 ## Backend TLS
 
 With `tls = true` the transcoder dials the backend using the resolved
-[`backend_tls`](upstreams.md#backend-tls) policy, taken from the location's own
+[`backend_tls`](upstreams.md#backend_tls) policy, taken from the location's own
 block or, failing that, from the pool named by `grpc_transcode.target`. A
 configured `client_cert`/`client_key` presents a client certificate on that
 dial exactly as the HTTP proxy and native gRPC passthrough do (mutual TLS).

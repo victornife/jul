@@ -105,6 +105,13 @@ the WAF section below. On v2.2.0 or an older package, apply the interim measures
   explicit numeric loopback listener and verified-absent default key;
   configured serving, non-loopback serving and established-state recovery
   still require the protected key.
+- **Published in stable `v2.5.0`, still Beta:** the
+  [named pacing pools](download-pacing.md#named-hard-capped-pools-and-lending)
+  enforce process-local budgets. The
+  [browser-agent policies](agent-traffic.md) remain opt-in, with live
+  deployment validation and signed vendor interoperability open. The
+  [native package results](release.md#v250-release-verification) cover startup,
+  upgrade and rollback on the twelve released packages.
 - **Remaining operational boundaries:** Unix-domain upstreams support named
   plaintext HTTP/1.1 pools, not TLS, HTTP/2 or direct Unix `proxy_pass`.
   Resilience keeps client/Jul-owned cancellation neutral while backend
@@ -140,7 +147,7 @@ the WAF section below. On v2.2.0 or an older package, apply the interim measures
   feature head. The merged #772 upload qualification records 15/15 loopback
   scenarios, including 2 GiB HTTP/1.1, HTTP/2 and HTTP/3 transfers; these are
   lab results with deployment-specific qualification still open. The optional
-  named hard-capped pools, reserved demand and lending are in the v2.5.0 scope.
+  named hard-capped pools, reserved demand and lending shipped in v2.5.0.
   The scheduler remains process-local. See
   [download pacing](download-pacing.md) and [upload pacing](upload-pacing.md).
 
@@ -408,7 +415,7 @@ is used. Recheck Go upgrades and remove exact stale allow-list entries; see
 
 ---
 
-## Backend TLS trust ([upstreams.md](upstreams.md#backend-tls))
+## Backend TLS trust ([upstreams.md](upstreams.md#backend_tls))
 
 - **Health probes use the *pool's* policy, not a route's.** A route-level
   `backend_tls` override governs that route's traffic only; a pool may serve
@@ -640,14 +647,13 @@ bound. L4 sessions have their separate shutdown owner and timeout policy.
 
 ## HTTP/3 over QUIC ([http3.md](http3.md))
 
-- **Seven inherited QUIC/HTTP/3 conformance deviations are temporarily
-  excepted.** quic-go v0.63.0 with qpack v0.6.0 scores 42/49 in pinned h3spec
-  v0.1.13 on both Go 1.26.9 and 1.27.2. The deviations concern malformed-peer
-  frame/settings/QPACK error handling. Exact cases, upstream dispositions and
-  removal criteria are tracked in [#569](https://github.com/victornife/jul/issues/569).
-  A dependency/tool change or a recovered case forces exception review;
-  passing the allow-listed lane is not full RFC conformance. See
-  [conformance evidence](security-testing.md#protocol-conformance-lane).
+- **HTTP/3 has temporary conformance exceptions.** The current case list
+  and tested dependency versions are in the
+  [protocol conformance evidence](security-testing.md#protocol-conformance-lane).
+  [#569](https://github.com/victornife/jul/issues/569) tracks the upstream
+  dispositions and removal criteria. A dependency or tool change, or a
+  recovered case, triggers exception review. The suite measures conformance
+  against its recorded test cases.
 - **Native HTTP/2 WebSocket upstreams are not supported yet.** HTTP/2 and
   HTTP/3 clients can use Extended CONNECT through Jul to an HTTP/1.1 backend;
   an opt-in native HTTP/3 backend is also available through the per-upstream

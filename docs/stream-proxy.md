@@ -310,7 +310,7 @@ listeners, no `[[stream]]` setting is frozen at bind time. The only bind-time
 properties are `protocol` (TCP vs UDP) and `listen`; changing either identifies a
 *different* listener, so the reload binds the new socket and drains the old one
 rather than mutating the running one. See
-[Configuration reload semantics](reload-semantics.md#l4-stream-listeners-are-not-affected).
+[Configuration reload semantics](reload-semantics.md#l4-stream-listeners).
 
 ### Apply-time truthfulness
 

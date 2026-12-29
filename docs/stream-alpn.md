@@ -1,6 +1,6 @@
 # Offered-ALPN TCP passthrough routing
 
-**Alpha, merged via [PR #635](https://github.com/victornife/jul/pull/635), unreleased.**
+**Alpha · Released in v2.3.1.**
 This extension has separate evidence from the released GA L4 proxy. Passing
 changed-code coverage, CI and migration-reference results are recorded in the
 [delivery evidence](audit/434-alpn/README.md). Build with `-tags stream`.
@@ -86,7 +86,7 @@ New rules take effect for new connections through the existing atomic listener
 route swap. Established connections retain their original route/pool and
 admission ownership. Invalid rules or unresolved targets fail startup/preflight;
 a failed reload leaves the prior snapshot serving. See
-[reload semantics](reload-semantics.md#l4-stream-listeners-are-not-affected).
+[reload semantics](reload-semantics.md#l4-stream-listeners).
 
 `GET /api/v1/streams` exposes ordered `alpn_routes` with `server_name`,
 `protocols` and `proxy_pass`. The Console lists ALPN rule counts and preserves

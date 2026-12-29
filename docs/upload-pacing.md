@@ -54,6 +54,10 @@ below.
 
 ## Named pools and lending
 
+Named pools are Beta and shipped in [v2.5.0](release.md#v250-release-verification).
+On v2.4.0, use the flat upload budget above. That release's validator
+does not accept the named-pool fields.
+
 ### Upload pool setup and evidence
 
 Set a maximum rate and burst under `[upload_pacing.subpools.NAME]`. Bind a

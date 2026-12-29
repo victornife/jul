@@ -78,12 +78,12 @@ jobs:
           profiles={name:read_profile(name+'.cover') for name in ('head-lean','head-full')}
           report={'base_sha':os.environ['BASE_SHA'],'head_sha':os.environ['HEAD_SHA'],'coverage_scope':'complete changed production statements','informational_metrics':{}}
           for profile,spans in profiles.items(): report['informational_metrics'][profile]=counts(spans)
-          changed=set()
-          for line in (root/'complete.diff').read_text().splitlines():
-              if line.startswith('+++ b/') and line.endswith('.go') and not line.endswith('_test.go'):
-                  changed.add('jul/'+str(Path(line[6:]).parent)+'/')
-          for package in sorted(changed): report['informational_metrics']['package:'+package]=counts(profiles['head-full'],package)
           patch=json.loads((root/'patch.json').read_text())
+          # Report per-package metrics for the executable files measured by the
+          # scorer. A declaration-only diff can affect a build-tagged package
+          # with no instrumented scope in either release profile.
+          changed={'jul/'+str(Path(path).parent)+'/' for path in patch['files']}
+          for package in sorted(changed): report['informational_metrics']['package:'+package]=counts(profiles['head-full'],package)
           # The scorer rejects missing instrumentation before returning zero.
           # An empty executable diff has no coverage denominator.
           patch['applicable']=bool(patch['total'])

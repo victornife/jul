@@ -67,7 +67,7 @@ impact, effort, rationale, dependencies and blockers remain in
 
 #434 is completed and merged via
 [PR #635](https://github.com/victornife/jul/pull/635) for the bounded TCP ALPN
-extension. Its unreleased [separate Alpha contract](../stream-alpn.md) does not
+extension. It shipped in v2.3.1 with a [separate Alpha contract](../stream-alpn.md) that does not
 include HTTP/3/QUIC or automatic NGINX map
 equivalence. #456 and other unactivated gateway candidates remain deferred. The
 programme does not make AI Gateway, fleet operation or another category an
@@ -101,7 +101,7 @@ provider-independent; this does not activate the separate AI Gateway #162.
 The maintainer explicitly activated #441 as a bounded operational enhancement:
 one-provider Console OIDC with existing RBAC, local-token coexistence, bounded
 sessions and truthful provider evidence. [ADR 0022](../adr/0022-admin-console-oidc.md)
-and the [guide](../admin-oidc.md) define this Beta/unreleased tranche. It is
+and the [guide](../admin-oidc.md) define this Beta tranche, released in v2.3.1. It is
 separate from application audiences/invitations (#579/#588), SAML/SCIM and
 identity governance; those horizons are not implicitly activated. It does not
 inherit the Console's GA/soak record or change published v2.2.0 packages.
@@ -111,7 +111,7 @@ inherit the Console's GA/soak record or change published v2.2.0 packages.
 The large-object caching tranche (#525 Part 1 cold-miss fill locking, #525
 Part 2 disk-streamed large-object capture under [ADR 0023](../adr/0023-large-object-disk-streamed-cache.md),
 and #442 opt-in Option A range-aware caching under [ADR 0024](../adr/0024-range-aware-cache-option-a.md))
-is delivered as a bounded Beta/unreleased capability (`CACHE-LARGE-RANGE` in
+shipped as a bounded Beta capability in v2.3.1 (`CACHE-LARGE-RANGE` in
 [feature status](../status.md)). It stores only complete cacheable
 representations, never caches `206` fragments, and does not inherit the
 historical `core-cache` GA/soak record or alter published v2.2.0 packages.

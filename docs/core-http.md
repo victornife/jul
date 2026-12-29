@@ -201,7 +201,7 @@ transport that picks a backend from the named (or anonymous) upstream pool.
 | Failover | one retry per backend, **idempotent methods only** (GET/HEAD/OPTIONS/TRACE/PUT/DELETE) and only when the body is re-readable |
 | Timeouts | `proxy_connect_timeout` (default 10s); `proxy_read_timeout` / `proxy_send_timeout` are per-read / per-write **inactivity** bounds (NGINX semantics) — they cap the gap between successive reads of the response (headers and slow-trickle body) or writes of the request, not the total transfer, so a steady stream is never cut off; both default to unbounded. 90s idle keep-alive |
 | Connection reuse | `MaxIdleConns` 100, `MaxIdleConnsPerHost` 32, HTTP/2 attempted. One transport per handler generation, so a `backend_tls` change never lets a new request reuse a connection verified under the old policy |
-| Backend TLS | `https://` targets use the resolved [`backend_tls`](upstreams.md#backend-tls) policy — private roots, client certificate, verified name, minimum version, peer identities. A route configured for `https` never downgrades to plaintext |
+| Backend TLS | `https://` targets use the resolved [`backend_tls`](upstreams.md#backend_tls) policy — private roots, client certificate, verified name, minimum version, peer identities. A route configured for `https` never downgrades to plaintext |
 | WebSocket / SSE | `Connection: Upgrade` (HTTP `101`) spliced bidirectionally; `text/event-stream` and chunked responses streamed (flushed per write, never buffered). Both work with `cache = true`: an upgrade bypasses the cache and an event stream is never stored |
 | Error mapping | 503 no eligible backend / circuit open / overloaded / at capacity, 504 timeout, 502 connection or backend-TLS-identity failure, **499** client disconnected. See [the failure taxonomy](#upstream-failure-taxonomy) |
 
@@ -819,7 +819,7 @@ Per [ADR 0003](adr/0003-maturity-and-ga.md), Core HTTP is **GA**. The soak test
 
 | # | GA criterion | Status |
 | --- | --- | --- |
-| 1 | Behaviour matrix published | ✅ [host](#virtual-host-matching), [location](#location-matching), [static](#static-file-serving), [proxy](#reverse-proxy) (incl. [WebSocket/SSE passthrough](#websocket--streaming-passthrough)), [FastCGI/uWSGI](#fastcgi--uwsgi), [balancing](#load-balancing) tables |
+| 1 | Behaviour matrix published | ✅ [host](#virtual-host-matching), [location](#location-selection), [static](#static-file-serving), [proxy](#reverse-proxy) (incl. [WebSocket/SSE passthrough](#websocket--streaming-passthrough)), [FastCGI/uWSGI](#fastcgi--uwsgi), [balancing](#load-balancing) tables |
 | 2 | Published benchmark numbers | ✅ [Benchmarks](#benchmarks) (routing, balancing, static serve) |
 | 3 | Documented known-limitations | ✅ [Limits](#limits) |
 | 4 | Stable config/API contract (semver-guarded) | ✅ [compatibility policy](compatibility.md) (v1 tag at release) |

@@ -98,7 +98,7 @@ unary RPC against the backend and requires a build with the `grpc` tag (`jul
 capabilities` reports `grpc: true`). Only `SERVING` is healthy — `NOT_SERVING`,
 `SERVICE_UNKNOWN`, an RPC error, a timeout or a malformed response are all
 unhealthy, with no fallback to a TCP/HTTP probe. The probe uses the pool's
-resolved [`backend_tls`](upstreams.md#backend-tls) policy exactly as live gRPC
+resolved [`backend_tls`](upstreams.md#backend_tls) policy exactly as live gRPC
 traffic does (public/private CA, SNI, mTLS, minimum TLS version) — never a
 weaker trust than the requests Jul sends the same backend — and a plaintext
 (`http://`) pool is probed over cleartext h2c. Each probe opens a short-lived
@@ -181,7 +181,7 @@ config authors know what is available and what is not.
 | Custom HTTP method (`HEAD`, `POST`, …) | ☐ | n/a | n/a | Only `GET` is supported |
 | Custom request headers | ✅ | n/a | n/a | Bounded `headers` map; secret references supported |
 | Routing Host/authority | ✅ | n/a | ✅ | `host`; independent from dial target and TLS identity |
-| TLS certificate verification | ✅ | n/a | ✅ | An `https`/TLS-gRPC pool is probed with the pool's resolved [`backend_tls`](upstreams.md#backend-tls) policy — the same trust live traffic uses |
+| TLS certificate verification | ✅ | n/a | ✅ | An `https`/TLS-gRPC pool is probed with the pool's resolved [`backend_tls`](upstreams.md#backend_tls) policy — the same trust live traffic uses |
 | gRPC health-check protocol (`grpc.health.v1.Health/Check`) | n/a | n/a | ✅ | Requires the `grpc` build tag; rejected clearly (not silently downgraded) in a lean build |
 | Named gRPC service health | n/a | n/a | ✅ | `service` (empty = whole-server health) |
 | Prometheus gauge per backend | ☐ | ☐ | ☐ | Deliberately not exported — a backend address is an unbounded metric label. `jul_upstream_backends_healthy{pool}` gives the count; per-backend detail is in the Admin API |
@@ -233,7 +233,7 @@ See [the runnable sample](../testdata/health-headers.toml).
 
 - **No shared state across instances:** Each Jul.IA process probes independently. In a multi-instance deployment, health state is local to each process.
 - **HTTP probes use a fresh connection per probe:** Keep-alive is disabled so that a broken pooled connection cannot mask an unhealthy backend.
-- **Probes use the pool's policy, not a route's:** an HTTP or gRPC probe verifies with the [`backend_tls`](upstreams.md#backend-tls) block declared on the **upstream**. A route-level override applies to that route's traffic only — a pool may serve several routes with different overrides, so no single one could govern the probe. Put the trust roots a probe needs on the pool.
+- **Probes use the pool's policy, not a route's:** an HTTP or gRPC probe verifies with the [`backend_tls`](upstreams.md#backend_tls) block declared on the **upstream**. A route-level override applies to that route's traffic only — a pool may serve several routes with different overrides, so no single one could govern the probe. Put the trust roots a probe needs on the pool.
 
   *(Earlier revisions of this document stated that probes use `InsecureSkipVerify: true` "by design". That was never true of the shipped code, which set no `TLSClientConfig` at all and verified against the platform trust store; probes now use the resolved policy instead.)*
 - **Only `GET` is supported:** HTTP probes always use `GET`. There is no support for `HEAD`, `POST` or request bodies. Custom headers use `headers`.

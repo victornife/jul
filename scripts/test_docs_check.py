@@ -694,6 +694,30 @@ def test_documented_fuzz_commands_require_real_target_and_package():
         _, fail = _run_in_tmp(root, docs_check.check_documented_fuzz_commands)
         assert fail == 1, f"expected missing documented fuzz target to fail, got {fail}"
 
+def test_markdown_anchor_validation():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        page = root / "README.md"
+        target = root / "reference.md"
+        target.write_text(
+            "# `[observability.access_log]`\n\n<a id=\"previous-anchor\"></a>\n",
+            encoding="utf-8",
+        )
+        text = (
+            "# Start\n\n"
+            "[Valid](#configuration-authority-file_owned)\n"
+            "[Old](#configuration-authority-file-owned)\n"
+            "[Cross-file](reference.md#observabilityaccess_log)\n"
+            "[Explicit](reference.md#previous-anchor)\n"
+            "[Fenced heading](#hidden)\n\n"
+            "```markdown\n## Hidden\n[Example](#example-only)\n```\n\n"
+            "## Configuration authority: `file_owned`\n"
+        )
+        passed, failed = _run_in_tmp(root, lambda: docs_check.check_markdown_links(page, text))
+        assert passed == 2, f"expected two cross-file link passes, got {passed}"
+        assert failed == 2, f"expected old and fenced anchors to fail, got {failed}"
+
+
 if __name__ == "__main__":
     _run_existing_tests()
     test_feature_manifest_rejects_readme_all_ga_claim()
@@ -704,4 +728,5 @@ if __name__ == "__main__":
     test_status_heading_uniqueness_rejects_duplicate_anchor()
     test_status_heading_contract_rejects_legacy_beta_section()
     test_documented_fuzz_commands_require_real_target_and_package()
+    test_markdown_anchor_validation()
     print("OK")

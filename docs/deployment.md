@@ -57,7 +57,7 @@ config_authority_read_only` response name this exact field, so the fix is
 never a mystery. `jul lint` also recommends declaring it explicitly whenever
 `[admin].enabled` is true. See
 [CHANGELOG.md](../CHANGELOG.md) for this as a required migration step and
-[reload-semantics.md](reload-semantics.md#configuration-authority-managed-vs-file-owned)
+[reload-semantics.md](reload-semantics.md#configuration-authority-managed-vs-file_owned)
 for the full managed-mode behavior (drift detection, adoption, refusal
 rules).
 
@@ -613,10 +613,11 @@ Bound the access log (`rotate_max_mb` × (`rotate_keep` + 1))
 
 The optional [OIDC Console flow](admin-oidc.md) retains RBAC and local recovery credentials. Register an exact HTTPS callback, use trusted admin TLS or a TLS proxy connecting over loopback, preserve the configured Host/origin and retain firewall/private-network restrictions. Remote plaintext requests remain refused. Sessions are process-local, lost on restart and independent of provider global logout. Use scoped local tokens for unattended API clients.
 
-## Effective version confidentiality (#644, unreleased)
+## Effective version confidentiality (#644)
 
-Effective desired/serving versions are opaque keyed identifiers scoped to a
-private durable context. Raw persisted/base/history revisions retain their
+Since v2.3.1, effective desired and serving versions are opaque keyed
+identifiers scoped to a private durable context. Raw persisted, base, and
+history revisions retain their
 existing meaning. Provision the key before starting or upgrading, including
 read-only and container deployments. See [effective versions, migration and
 recovery](effective-versions.md) for comparison rules, legacy pending-state

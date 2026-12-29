@@ -1120,7 +1120,7 @@ and the previous generation's file/syslog resources close only after its own
 requests drain. The permanent Console Operations-Log tail is never recreated
 by an access-log change.
 
-### L4 stream listeners {:#l4-stream-listeners-are-not-affected}
+### L4 stream listeners
 
 `[[stream]]` routes (`proxy_pass`, `sni_routes`, `alpn_routes`, `proxy_protocol`,
 `connect_timeout`, `idle_timeout`, `max_udp_sessions`, `tls_passthrough`) are
@@ -1230,10 +1230,11 @@ already-started refresh work may finish. Cached staple state remains owned by th
 stable wrapper and may be reused when re-enabled. Broader ACME domain, challenge,
 account, issuer and cache transitions remain outside this seam.
 
-## Effective version confidentiality (#644, unreleased)
+## Effective version confidentiality (#644)
 
-Effective desired/serving versions are opaque keyed identifiers scoped to a
-private durable context. Raw persisted/base/history revisions retain their
+Since v2.3.1, effective desired and serving versions are opaque keyed
+identifiers scoped to a private durable context. Raw persisted, base, and
+history revisions retain their
 existing meaning. Provision the key before starting or upgrading, including
 read-only and container deployments. See [effective versions, migration and
 recovery](effective-versions.md) for comparison rules, legacy pending-state

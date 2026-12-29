@@ -121,7 +121,7 @@ concurrency and full command with the results.
 - [Sizing the limits](#sizing-the-limits)
 - [The accounting model in one place](#the-accounting-model-in-one-place)
 - [Retry](#retry)
-- [`backend_tls`](#backend-tls)
+- [`backend_tls`](#backend_tls)
 - [Trust roots](#trust-roots)
 - [Client certificates (mutual TLS)](#client-certificates-mutual-tls)
 - [The verified name](#the-verified-name)

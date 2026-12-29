@@ -24,6 +24,16 @@ There is no config file where `jul` looked (default `./server.toml`). Either:
 - Or create a `server.toml` (see [getting-started.md](getting-started.md)) and
   run `jul`, or point at a file with `jul -config /path/to/server.toml`.
 
+### Startup reports an effective-version key error
+
+For a fresh configured deployment, run `jul version-key init` once as the
+serving identity. After an upgrade or on an established deployment, check the
+service identity, selected key path, mount and permissions first. If the
+original key is missing, restore the protected backup before starting.
+See [key selection and recovery](effective-versions.md#install-or-upgrade).
+On v2.4.0 and later the synthesized local preview has a narrow exception
+described in [Getting started](getting-started.md#effective-version-key-behavior).
+
 ### `invalid configuration in server.toml: ...`
 
 The file parsed but failed validation. Jul.IA rejects both unknown keys and
@@ -49,13 +59,18 @@ server block. On Windows, `netstat -ano | findstr :8080`; on Linux,
 
 ### `configuration enables <feature> but this build was compiled without the "<tag>" tag`
 
-You are running a **lean** binary but the config uses a tag-gated feature (WAF,
-stream, plugins, gRPC, HTTP/3, …). Build with the feature tag (or the full set):
+The config uses a feature absent from the current binary. Use
+`jul capabilities --json` to confirm which features are compiled. Select a
+[package profile](release.md#variants) that includes the feature, or build
+with its [required tag](index.md#build-tags). For example:
 
 ```bash
-go build -tags "waf" -o jul ./cmd/jul
-# or the full opt-in set — see docs/index.md "Build tags quick reference"
+go build -tags waf -o jul ./cmd/jul
+./jul check -config server.toml
 ```
+
+A successful check confirms this binary accepts the config before it
+replaces the running service.
 
 ## Admin Console
 
@@ -185,7 +200,7 @@ on it rather than on the error text:
 
 | Category | Meaning | Usual fix |
 | --- | --- | --- |
-| `unknown_authority` | The backend certificate does not chain to a trusted root | Set `ca_file` with `ca_mode = "system_and_file"` or `"file_only"` in [`backend_tls`](upstreams.md#backend-tls) |
+| `unknown_authority` | The backend certificate does not chain to a trusted root | Set `ca_file` with `ca_mode = "system_and_file"` or `"file_only"` in [`backend_tls`](upstreams.md#backend_tls) |
 | `hostname_mismatch` | The chain is trusted but the certificate does not name the identity being verified | Set `server_name` to the name the certificate actually carries |
 | `peer_identity_mismatch` | Standard verification passed, but no configured `peer_identities` entry matched | Check the certificate's DNS/URI SANs against the configured list |
 | `client_certificate` | The backend demanded a client certificate, or rejected the one presented | Configure `client_cert` and `client_key`, or check which CA the backend trusts |

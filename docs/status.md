@@ -10,6 +10,8 @@ The [#787 first-proxy baseline and Ask Jul design](reviews/2026-12-10-787-first-
 add evaluation evidence and a candidate handoff only. They do not add a shipped
 capability or change this matrix's maturity, delivery or GA criteria.
 
+Stable v2.5.0 was published from source commit `67b7b46164f73e4500e9f0762ba0e0116a4041d2`,
+with [exact-source release and native package verification](release.md#v250-release-verification).
 Stable v2.4.0 was published from source commit `5cae0fddf9fafdb3797ffd7987d01faf7e490352`,
 with [exact-source release and native package verification](release.md#published-v240-verification).
 The prior v2.3.1 published source is `ef409c0c7ea0ebabb9b6307352db8ba13e3edf95`,
@@ -55,7 +57,7 @@ kept separately in [`feature-status.yaml`](feature-status.yaml):
 | Delivery | Meaning |
 | --- | --- |
 | `implemented` | Code exists on a working branch; not part of `main`. |
-| `merged` | On `main` under `[Unreleased]`; not in a published tag. |
+| `merged` | On `main`, awaiting publication. This includes changes in a tagged release whose packages are still being prepared or verified. |
 | `candidate` | Frozen in a published or draft prerelease tag. |
 | `released` | Published in a stable immutable tag. |
 | `soaked` | Released and through the feature's long-running post-GA soak gate. |

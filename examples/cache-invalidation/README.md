@@ -3,7 +3,7 @@
 This directory contains a complete configuration (`jul.toml`) and an
 authenticated content-update / deployment script (`purge-on-deploy.sh`)
 demonstrating Jul.IA's scoped cache invalidation workflow ([ADR 0027](../../docs/adr/0027-scoped-cache-invalidation.md),
-[cache guide](../../docs/cache.md#scoped-cache-invalidation)).
+[cache guide](../../docs/cache.md#scoped-cache-invalidation-and-origin-grouping-tags)).
 
 ## Files
 
