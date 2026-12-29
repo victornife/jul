@@ -28,18 +28,19 @@ boundary and its later native Diagnose handoff.
   `console`. The v2.5.0 archives exclude this tag. Retain the single Jul
   executable and use one bounded, on-demand helper process for optional
   provider transport. The helper limits failure and credential lifetime
-  and runs outside traffic serving and reload. It is not an OS sandbox.
+  and runs outside traffic serving and reload with the operating-system
+  privileges of the Jul process.
 - The CLI operator owns private local settings and credentials. The Console
-  deployment administrator owns separate provider settings and credentials;
-  browser users cannot select a destination or credential. Console provider
+  deployment administrator has exclusive control of the Console provider
+  settings, destination and credentials. Console provider
   use requires a current authenticated principal with `ask:use`. Provider
   use is disabled until configured. Each send requires approval of the
   exact preview, including its destination and payload. The review is
   short-lived, bound to its principal and invalidated by changed inputs
   or authorization. Revocation blocks a later send and cancels in-flight
-  work on a best-effort basis. A completed send cannot be withdrawn.
-  The helper receives only the data and credential
-  needed for the request, with bounded I/O and guarded HTTPS.
+  work on a best-effort basis. The provider retains control of data it has
+  already received. The helper receives only the data and credential needed
+  for the request, with bounded I/O and guarded HTTPS.
 - The [approved outbound contract](../specs/ask-jul-release1.md#approved-release-1-outbound-contract)
   covers the screened current question, bounded editable carry-forward,
   public build facts and selected embedded excerpts. The current handoff

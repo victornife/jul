@@ -1,6 +1,6 @@
 # ADR 0011 — ReloadPlan: a single, side-effect-free reload transaction
 
-- **Status:** Accepted — ReloadPlan transaction implemented; the Go lifecycle registry is the sole machine authority for configuration lifecycle behavior and its human/machine mirrors are generated and checked (R5-01 through R5-17, 2026-07-19; closed-world amendment 2026-08-07; semantic no-op amendment 2026-09-15; HTTP/3 startup amendment 2026-12-30)
+- **Status:** Accepted — ReloadPlan transaction implemented; the Go lifecycle registry is the sole machine authority for configuration lifecycle behavior and its human/machine mirrors are generated and checked (R5-01 through R5-17, 2026-07-19; closed-world amendment 2026-08-07; semantic no-op amendment 2026-09-15). HTTP/3 startup amendment dated 2026-12-30.
 - **Date:** 2026-07-16 (updated 2026-07-19; amended 2026-08-07 for #89 and 2026-09-15 for #408 and 2026-12-30 for #854)
 - **Deciders:** Jul.IA maintainers
 - **Applies to:** configuration reload, secret resolution, listener lifecycle, upstream pool lifecycle, HTTP/3, ACME, admin preflight, lifecycle governance

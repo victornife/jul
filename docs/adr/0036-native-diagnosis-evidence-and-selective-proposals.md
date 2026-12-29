@@ -69,8 +69,8 @@ fact and remain available to operators using Jul without a model.
   authority and source version. Retained review state is bounded to 128
   entries and each expires within one minute or at evidence expiry, whichever
   comes first. Export revalidates the finding, intent and reviewed native
-  assessment and respects the same freshness and permission fence. A stale review is a conflict, not a basis for a best
-  effort correction.
+  assessment and respects the same freshness and permission fence. Refuse
+  a stale review with a conflict and require a fresh diagnosis and review.
 - Export returns only the recipe's defined handoff. The route target returns
   a non-executable intent for native sharing review. Other supported recipes
   can export their specified typed patch. Follow the
