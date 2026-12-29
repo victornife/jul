@@ -325,6 +325,23 @@ func TestDownloadPacingPluginGeneratedOverlongParityByBudget(t *testing.T) {
 	}
 }
 
+type pluginPacingWriteRecorder struct {
+	http.ResponseWriter
+	calls   int
+	size    int
+	written int
+	err     error
+}
+
+func (w *pluginPacingWriteRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *pluginPacingWriteRecorder) Write(p []byte) (int, error) {
+	w.calls++
+	w.size = len(p)
+	w.written, w.err = w.ResponseWriter.Write(p)
+	return w.written, w.err
+}
+
 func TestDownloadPacingPluginZeroLengthChargesAcceptedWrite(t *testing.T) {
 	payload := bytes.Repeat([]byte("x"), 32<<10)
 	for _, abi := range bothABIs {
@@ -353,7 +370,8 @@ func TestDownloadPacingPluginZeroLengthChargesAcceptedWrite(t *testing.T) {
 			requestErr        error
 			responseReadError error
 		}
-		request := func(handler http.Handler) zeroLengthResult {
+		request := func(t *testing.T, handler http.Handler) zeroLengthResult {
+			t.Helper()
 			server := httptest.NewUnstartedServer(handler)
 			server.EnableHTTP2 = true
 			server.StartTLS()
@@ -361,13 +379,16 @@ func TestDownloadPacingPluginZeroLengthChargesAcceptedWrite(t *testing.T) {
 			response, requestErr := server.Client().Get(server.URL)
 			result := zeroLengthResult{requestErr: requestErr}
 			if response != nil {
+				if response.ProtoMajor != 2 {
+					t.Errorf("protocol = %s, want HTTP/2", response.Proto)
+				}
 				result.status = response.StatusCode
 				result.body, result.responseReadError = io.ReadAll(response.Body)
 				_ = response.Body.Close()
 			}
 			return result
 		}
-		baseline := request(plugin)
+		baseline := request(t, plugin)
 
 		for _, scope := range []string{"flat", "global", "named"} {
 			t.Run(abi+"/"+scope, func(t *testing.T) {
@@ -414,26 +435,50 @@ func TestDownloadPacingPluginZeroLengthChargesAcceptedWrite(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				handled := make(chan struct{})
+				var transportWrite pluginPacingWriteRecorder
 				served := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					defer close(handled)
+					transportWrite.ResponseWriter = w
 					ctx := downloadbudget.WithSelection(
 						r.Context(), downloadbudget.Selection{Pacer: budget},
 					)
-					pacing(plugin).ServeHTTP(w, r.WithContext(ctx))
+					pacing(plugin).ServeHTTP(&transportWrite, r.WithContext(ctx))
 				})
-				got := request(served)
-				charged := budget.Snapshot().ChargedBytes
+				got := request(t, served)
 				if got.status != baseline.status ||
 					!bytes.Equal(got.body, baseline.body) ||
 					fmt.Sprint(got.requestErr) != fmt.Sprint(baseline.requestErr) ||
-					fmt.Sprint(got.responseReadError) != fmt.Sprint(baseline.responseReadError) ||
-					// HTTP/2 may accept or reject the entire write for an invalid zero-length declaration.
-					(charged != 0 && charged != uint64(len(payload))) {
+					fmt.Sprint(got.responseReadError) != fmt.Sprint(baseline.responseReadError) {
 					t.Fatalf(
-						"paced/native status=%d/%d body=%d/%d request=%v/%v read=%v/%v charged=%d",
+						"paced/native status=%d/%d body=%d/%d request=%v/%v read=%v/%v",
 						got.status, baseline.status, len(got.body), len(baseline.body),
 						got.requestErr, baseline.requestErr,
-						got.responseReadError, baseline.responseReadError, charged,
+						got.responseReadError, baseline.responseReadError,
 					)
+				}
+
+				// An HTTP/2 client can return on a stream error before the handler settles its grant.
+				select {
+				case <-handled:
+				case <-time.After(5 * time.Second):
+					t.Fatal("paced handler did not finish")
+				}
+				if transportWrite.calls != 1 || transportWrite.size != len(payload) {
+					t.Fatalf("transport writes=%d last size=%d, want one %d-byte write",
+						transportWrite.calls, transportWrite.size, len(payload))
+				}
+				wantCharge := uint64(transportWrite.written)
+				if err := transportWrite.err; err != nil &&
+					!errors.Is(err, http.ErrContentLength) &&
+					!errors.Is(err, http.ErrBodyNotAllowed) &&
+					err.Error() != "http2: handler wrote more than declared Content-Length" {
+					// An ambiguous HTTP/2 failure may have sent DATA without reporting a byte count.
+					wantCharge = uint64(transportWrite.size)
+				}
+				if charged := budget.Snapshot().ChargedBytes; charged != wantCharge {
+					t.Fatalf("charged=%d want=%d after transport Write returned (%d, %v)",
+						charged, wantCharge, transportWrite.written, transportWrite.err)
 				}
 			})
 		}
