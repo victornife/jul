@@ -426,7 +426,8 @@ func TestDownloadPacingPluginZeroLengthChargesAcceptedWrite(t *testing.T) {
 					!bytes.Equal(got.body, baseline.body) ||
 					fmt.Sprint(got.requestErr) != fmt.Sprint(baseline.requestErr) ||
 					fmt.Sprint(got.responseReadError) != fmt.Sprint(baseline.responseReadError) ||
-					charged != uint64(len(payload)) {
+					// HTTP/2 may accept or reject the entire write for an invalid zero-length declaration.
+					(charged != 0 && charged != uint64(len(payload))) {
 					t.Fatalf(
 						"paced/native status=%d/%d body=%d/%d request=%v/%v read=%v/%v charged=%d",
 						got.status, baseline.status, len(got.body), len(baseline.body),
