@@ -44,7 +44,7 @@ verified HTTPS, live Console traffic, and a WAF block.
 
 ## Quick start
 
-Download the latest stable **v2.4.0** archive for your OS and architecture from
+Download the latest stable archive for your OS and architecture from
 [GitHub Releases](https://github.com/victornife/jul/releases/latest). Choose
 `full` for the [demo and its prerequisites](examples/first-run-demo/README.md#requirements):
 it includes the Console, importer and WAF. This static example also works with
@@ -121,12 +121,12 @@ ways it can complement other tools, see the
   controls; the [WAF](docs/waf.md) requires the `waf` build tag.
 - **Caching and performance:** [shared response caching](docs/cache.md),
   compression and bounded [download](docs/download-pacing.md) and
-  [upload pacing](docs/upload-pacing.md). These opt-in pacing controls are
-  Beta and process-local; they do not guarantee a physical wire-rate ceiling
-  or provide hierarchical sub-pools.
+  [upload pacing](docs/upload-pacing.md), including optional named pools.
+  Pacing is Beta and process-local. A physical wire-rate ceiling remains
+  outside the pacing contract.
 - **Traffic controls:** [rate limits](docs/ratelimit.md), backend health and
-  resilience; current source also includes Beta opt-in quotas and admission
-  controls.
+  resilience, opt-in quotas, early admission, and
+  [browser-agent traffic policies](docs/agent-traffic.md).
 - **Operations:** an embedded [Console](docs/console.md), transactional
   configuration lifecycle, [diagnostics](docs/diagnostics.md), structured logs
   and metrics. Optional Console features depend on the build profile.

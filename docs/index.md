@@ -5,9 +5,9 @@ gateway written in Go, configured through TOML, and shipped as a static binary.
 
 ## Start with product truth
 
-Stable [`v2.4.0`](https://github.com/victornife/jul/releases/tag/v2.4.0) was
-published at 2026-12-03T17:29:45Z from
-`5cae0fddf9fafdb3797ffd7987d01faf7e490352`.
+Download the [latest stable packages](https://github.com/victornife/jul/releases/latest)
+from GitHub. See the [v2.5.0 release scope](release.md#v250-release-verification)
+for named pacing pools, browser-agent traffic policies and verification requirements.
 The capability table distinguishes published delivery from merged, unreleased
 work; Beta and Alpha capabilities stay at their recorded maturity until their
 own GA evidence exists. Package verification does not satisfy feature-specific
@@ -15,8 +15,8 @@ soak or production qualification criteria.
 
 Source-bound runtime and downloaded-package verification are in
 [soak evidence](soak-evidence.md) and [release verification](release.md).
-These publication-status updates are post-tag web documentation, not changes
-inside the immutable release archives. They do not close the partial-audit ledger.
+The published archives are immutable. Release evidence is specific to
+the recorded source and leaves the partial-audit ledger open.
 
 - **[Feature status and evidence](status.md)** — maintained human view of maturity
   and delivery, checked against
@@ -163,6 +163,8 @@ inside the immutable release archives. They do not close the partial-audit ledge
 | Early traffic admission and operation capacity limits | [ratelimit.md](ratelimit.md) | `Beta` / `released` |
 | WebSocket Extended CONNECT on HTTP/2 and HTTP/3 frontends | [core-http.md](core-http.md) | `Beta` / `released` |
 | Native HTTP/3 WebSocket upstreams | [upstreams.md](upstreams.md) | `Beta` / `released` |
+| Native browser-agent traffic policies | [agent-traffic.md](agent-traffic.md) | `Beta` / `merged` |
+| Named HTTP pacing pools | [download-pacing.md](download-pacing.md) | `Beta` / `merged` |
 | HTTP GET download pacing | [download-pacing.md](download-pacing.md) | `Beta` / `released` |
 | HTTP POST response pacing | [download-pacing.md](download-pacing.md) | `Beta` / `released` |
 | Flat HTTP upload pacing | [upload-pacing.md](upload-pacing.md) | `Beta` / `released` |

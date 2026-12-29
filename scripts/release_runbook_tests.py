@@ -18,11 +18,13 @@ QUALIFICATION_COMMIT = "a" * 40
 
 RECIPE_MODES = (
     "ok", "ok_zero_config", "old_gh", "old_gh_missing_flags",
+    "missing_source", "invalid_source",
     "archive_tampered", "sibling_renamed", "split_statement", "split_subject",
     "unsafe_traversal", "unsafe_spaced_traversal", "unsafe_symlink",
     "sbom_fail", "wrong_arch", "wrong_profile", "bad_config",
 )
 PRE_EXEC_MODES = {
+    "missing_source", "invalid_source",
     "old_gh", "old_gh_missing_flags", "archive_tampered", "sibling_renamed",
     "split_statement", "split_subject", "unsafe_traversal",
     "unsafe_spaced_traversal", "unsafe_symlink", "sbom_fail",
@@ -47,8 +49,8 @@ predicate = args[args.index("--predicate-type") + 1]
 expected_tail = [
     "--repo", "victornife/jul",
     "--signer-workflow", "victornife/jul/.github/workflows/release.yml",
-    "--source-ref", "refs/tags/v2.4.0",
-    "--source-digest", "5cae0fddf9fafdb3797ffd7987d01faf7e490352",
+    "--source-ref", "refs/tags/v2.5.0",
+    "--source-digest", "b" * 40,
     "--deny-self-hosted-runners",
     "--predicate-type", predicate,
 ] + (["--format", "json"] if "--format" in args else [])
@@ -76,7 +78,7 @@ if "--format" in args:
                 {"name": "other.tar.gz", "digest": {"sha256": digest}},
             ]}}}]))
         sys.exit(0)
-    sibling_name = "jul_v2.4.0_windows_amd64_lean.zip" if subject.suffix == ".zip" else "jul_v2.4.0_linux_amd64_lean.tar.gz"
+    sibling_name = "jul_v2.5.0_windows_amd64_lean.zip" if subject.suffix == ".zip" else "jul_v2.5.0_linux_amd64_lean.tar.gz"
     name = sibling_name if mode == "sibling_renamed" else subject.name
     print(json.dumps([{"verificationResult": {"statement": {
         "predicateType": "https://slsa.dev/provenance/v1",
@@ -96,8 +98,8 @@ if sys.argv[1:] == ["version", "-json"]:
     arch = "arm64" if mode == "wrong_arch" else "amd64"
     print(json.dumps({
         "product": "Jul.IA",
-        "version": "v2.4.0",
-        "commit": "5cae0fddf9fafdb3797ffd7987d01faf7e490352",
+        "version": "v2.5.0",
+        "commit": "b" * 40,
         "os": os.environ.get("JUL_MOCK_OS", "linux"),
         "arch": arch,
         "dirty": False,
@@ -185,6 +187,14 @@ def _discover_powershells() -> list[str]:
     return found
 
 
+def _recipe_source(mode: str) -> str:
+    if mode == "missing_source":
+        return ""
+    if mode == "invalid_source":
+        return "b" * 39
+    return "b" * 40
+
+
 class RunbookTests(unittest.TestCase):
     def _assert_recipe_outcome(self, mode: str, res: subprocess.CompletedProcess[str],
                                root: Path, expected_archive: str) -> None:
@@ -210,6 +220,8 @@ class RunbookTests(unittest.TestCase):
             self.assertEqual(invocations, [], "unverified or unsafe binary was executed")
         if mode in ("old_gh", "old_gh_missing_flags"):
             self.assertIn("https://github.com/cli/cli#installation", res.stderr + res.stdout)
+        if mode in ("missing_source", "invalid_source"):
+            self.assertIn("40-character source commit", res.stderr + res.stdout)
 
     def _run_bash_recipe_mode(self, bash_recipe: str, mode: str) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -224,7 +236,7 @@ class RunbookTests(unittest.TestCase):
             victim.write_text("secret\n", encoding="utf-8")
             victim.chmod(0o600)
 
-            pkg_name = "jul_v2.4.0_linux_amd64_full"
+            pkg_name = "jul_v2.5.0_linux_amd64_full"
             _write_tar_fixture(root / f"{pkg_name}.tar.gz", pkg_name, mode, victim)
             (root / "rel-server.toml").write_text("invalid\n" if mode == "bad_config" else "valid\n", encoding="utf-8")
             cfg_value = "" if mode == "ok_zero_config" else "./rel-server.toml"
@@ -249,6 +261,7 @@ class RunbookTests(unittest.TestCase):
                     **os.environ,
                     "PATH": f"{tool_dir}{os.pathsep}{os.environ['PATH']}",
                     "RECIPE_MODE": mode,
+                    "JUL_RELEASE_SOURCE": _recipe_source(mode),
                     "JUL_LOG": str(jul_log),
                     "TMPDIR": str(tmp_home),
                     "PYTHONWARNINGS": "error",
@@ -273,7 +286,7 @@ class RunbookTests(unittest.TestCase):
                 gh.write_text(f"#!{sys.executable}\n" + RECIPE_MOCK_GH, encoding="utf-8")
                 gh.chmod(0o755)
 
-            pkg_name = "jul_v2.4.0_windows_amd64_full"
+            pkg_name = "jul_v2.5.0_windows_amd64_full"
             ps_body = _write_zip_fixture(root / f"{pkg_name}.zip", pkg_name, mode, ps_recipe)
             (root / "rel-server.toml").write_text("invalid\n" if mode == "bad_config" else "valid\n", encoding="utf-8")
             cfg_val = "" if mode == "ok_zero_config" else "./rel-server.toml"
@@ -290,6 +303,7 @@ class RunbookTests(unittest.TestCase):
                     **os.environ,
                     "PATH": f"{tool_dir}{os.pathsep}{os.environ['PATH']}",
                     "RECIPE_MODE": mode,
+                    "JUL_RELEASE_SOURCE": _recipe_source(mode),
                     "JUL_MOCK_OS": "windows",
                     "JUL_LOG": str(jul_log),
                     "TMPDIR": str(tmp_home),
@@ -368,7 +382,7 @@ print(json.dumps([{"verificationResult": {"statement": {
                     if mode.startswith("changed") or mode in ("wrong_404", "control_network"):
                         self.assertNotIn("PASS: changed digest", result.stdout)
 
-    def test_prefilled_operator_recipes_enforce_prerequisites_and_four_steps(self):
+    def test_operator_recipes_enforce_prerequisites_and_four_steps(self):
         docs = (ROOT / "docs/release.md").read_text(encoding="utf-8")
         section = docs.split("## Verifying a download", 1)[1].split("### First RC qualification handoff", 1)[0]
         prereq_pos = section.index("### Prerequisites")
@@ -380,8 +394,8 @@ print(json.dumps([{"verificationResult": {"statement": {
         bash_recipe = section.split("```bash\n", 1)[1].split("\n```", 1)[0]
         ps_recipe = section.split("```powershell\n", 1)[1].split("\n```", 1)[0]
         for recipe in (bash_recipe, ps_recipe):
-            self.assertIn("v2.4.0", recipe)
-            self.assertIn("5cae0fddf9fafdb3797ffd7987d01faf7e490352", recipe)
+            self.assertIn("v2.5.0", recipe)
+            self.assertIn("40-character source commit", recipe)
             self.assertIn("attestation verify --help", recipe)
             self.assertIn("check -config", recipe)
         # Neither recipe changes the caller's working directory or clobbers PowerShell's $PROFILE.
