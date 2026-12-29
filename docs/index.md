@@ -5,9 +5,10 @@ gateway written in Go, configured through TOML, and shipped as a static binary.
 
 ## Start with product truth
 
-Download the [latest stable packages](https://github.com/victornife/jul/releases/latest)
-from GitHub. See the [v2.5.0 release scope](release.md#v250-release-verification)
-for named pacing pools, browser-agent traffic policies and verification requirements.
+Stable [v2.5.0](https://github.com/victornife/jul/releases/tag/v2.5.0) includes opt-in named
+pacing pools and browser-agent traffic policies. The [release verification
+record](release.md#v250-release-verification) identifies the source commit and
+the checks run against the twelve packages.
 The capability table distinguishes published delivery from merged, unreleased
 work; Beta and Alpha capabilities stay at their recorded maturity until their
 own GA evidence exists. Package verification does not satisfy feature-specific
@@ -163,8 +164,8 @@ the recorded source and leaves the partial-audit ledger open.
 | Early traffic admission and operation capacity limits | [ratelimit.md](ratelimit.md) | `Beta` / `released` |
 | WebSocket Extended CONNECT on HTTP/2 and HTTP/3 frontends | [core-http.md](core-http.md) | `Beta` / `released` |
 | Native HTTP/3 WebSocket upstreams | [upstreams.md](upstreams.md) | `Beta` / `released` |
-| Native browser-agent traffic policies | [agent-traffic.md](agent-traffic.md) | `Beta` / `merged` |
-| Named HTTP pacing pools | [download-pacing.md](download-pacing.md) | `Beta` / `merged` |
+| Native browser-agent traffic policies | [agent-traffic.md](agent-traffic.md) | `Beta` / `released` |
+| Named HTTP pacing pools | [download-pacing.md](download-pacing.md) | `Beta` / `released` |
 | HTTP GET download pacing | [download-pacing.md](download-pacing.md) | `Beta` / `released` |
 | HTTP POST response pacing | [download-pacing.md](download-pacing.md) | `Beta` / `released` |
 | Flat HTTP upload pacing | [upload-pacing.md](upload-pacing.md) | `Beta` / `released` |

@@ -1,6 +1,6 @@
 # Jul.IA — Roadmap
 
-> Version 2.30 · Updated 2026-12-29
+> Version 2.31 · Updated 2026-12-29
 >
 > This roadmap owns the **durable portfolio sequence**. It deliberately does
 > not duplicate volatile READY/NEXT/blocked issue state. The current issue-level
@@ -183,14 +183,17 @@ outcome changes.
 
 ## Published stable checkpoint
 
-Use the [latest stable release](https://github.com/victornife/jul/releases/latest)
-to find published packages. The [v2.5.0 release scope](../release.md#v250-release-verification)
-includes the two new Beta traffic controls. Stable [`v2.4.0`](https://github.com/victornife/jul/releases/tag/v2.4.0)
+Stable [v2.5.0](https://github.com/victornife/jul/releases/tag/v2.5.0) was published 2026-12-29
+from `67b7b46164f73e4500e9f0762ba0e0116a4041d2`. The [release and native verification
+record](../release.md#v250-release-verification) covers the twelve lean/full
+packages. Named pacing pools and browser-agent traffic policies ship at Beta.
+
+### Historical published checkpoints
+
+Stable [`v2.4.0`](https://github.com/victornife/jul/releases/tag/v2.4.0)
 was published 2026-12-03 from `5cae0fddf9fafdb3797ffd7987d01faf7e490352`.
 Its [native package verification](../release.md#published-v240-verification)
 records twelve archives, six native platform jobs and startup, upgrade and rollback checks.
-
-### Historical published checkpoints
 
 Stable [`v2.2.0`](https://github.com/victornife/jul/releases/tag/v2.2.0)
 was published 2026-10-11 at
