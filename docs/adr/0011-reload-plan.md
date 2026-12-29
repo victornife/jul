@@ -1,7 +1,7 @@
 # ADR 0011 — ReloadPlan: a single, side-effect-free reload transaction
 
-- **Status:** Accepted — ReloadPlan transaction implemented; the Go lifecycle registry is the sole machine authority for configuration lifecycle behavior and its human/machine mirrors are generated and checked (R5-01 through R5-17, 2026-07-19; closed-world amendment 2026-08-07; semantic no-op amendment 2026-09-15)
-- **Date:** 2026-07-16 (updated 2026-07-19; amended 2026-08-07 for #89 and 2026-09-15 for #408)
+- **Status:** Accepted — ReloadPlan transaction implemented; the Go lifecycle registry is the sole machine authority for configuration lifecycle behavior and its human/machine mirrors are generated and checked (R5-01 through R5-17, 2026-07-19; closed-world amendment 2026-08-07; semantic no-op amendment 2026-09-15; HTTP/3 startup amendment 2026-12-30)
+- **Date:** 2026-07-16 (updated 2026-07-19; amended 2026-08-07 for #89 and 2026-09-15 for #408 and 2026-12-30 for #854)
 - **Deciders:** Jul.IA maintainers
 - **Applies to:** configuration reload, secret resolution, listener lifecycle, upstream pool lifecycle, HTTP/3, ACME, admin preflight, lifecycle governance
 - **Source:** Round 5 external re-audit (R5-01 through R5-17)
@@ -148,6 +148,37 @@ s.handlers.Store(...)   // publish new handler generation
 stagedTCP.Activate()    // start serving TCP
 stagedHTTP3.Activate()  // start serving HTTP/3
 ```
+
+### 4a. HTTP/3 startup degradation and staged restart recovery (#854)
+
+Cold start can serve the TCP listener when its configured QUIC listener
+cannot bind UDP. The installed listener records the bind failure and TCP
+responses send `Alt-Svc: clear`. An unexpected loss of the live QUIC accept
+loop records a distinct degraded reason and also clears the advertisement.
+The process keeps serving TCP. The affected address needs a normal restart
+to recreate the UDP listener.
+
+Reload retains the atomic staging rule above. Failure to bind candidate
+QUIC resources rejects publication and leaves the prior serving generation
+in place. A failed candidate is visible in the native reload outcome and
+does not become installed listener state. This preserves existing service
+during a change while allowing a fresh process to offer the TCP service it
+can actually start.
+
+Startup reconciliation of a planned restart needs the exact staged source
+and successful required listener activation. If QUIC bind or early accept
+fails by that check, preserve the stage and verified backup. In managed
+authority a degraded boot serving the staged source blocks replacements of
+that stage until native recovery. Authorized discard restores the disk
+source only. Activation of the restored config needs a restart. Local
+success on a fresh TLS-verified QUIC connection and an independent TCP
+control establish recovery for those observations. Installed state, reused
+connections and local advertisements do not establish external reachability
+or client fallback.
+
+See [#854](https://github.com/victornife/jul/pull/854),
+[HTTP/3 listener diagnosis](../http3.md#diagnose-a-listener) and
+[ADR 0036](0036-native-diagnosis-evidence-and-selective-proposals.md).
 
 ### 5. Generation-scoped pool snapshots
 

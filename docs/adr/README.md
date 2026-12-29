@@ -52,7 +52,12 @@ it. ADRs are amended rather than rewritten; superseded reasoning stays visible.
 | [0029](0029-route-scoped-cache-policy-and-vary-guards.md) | Route-scoped cache policy, request-cookie bypass, and Vary transformation guards | Accepted — #623 / #672 | 2026-10-29 |
 | [0030](0030-cache-purge-recovery-latency-and-cutover.md) | Durable incomplete-purge recovery, large-purge latency bounds, purge outcomes, and route/backend cutover | Accepted — Beta/unreleased (#667, #666, #668, #624) | 2026-10-30 |
 | [0031](0031-waf-operations-posture-isolation-and-alerting.md) | WAF operations, trustworthy transaction outcomes, narrow tuning, posture review, isolation matrix, and external security alerting | Accepted — #629 and #628-B merged/verified, Beta/unreleased; #628-A open | 2026-11-02 |
-| [0032](0032-aggregate-inspection-resource-governor.md) | Aggregate inspection resource governor: process-wide WAF/WASM byte and evaluation bounds, body-arrival deadlines | Accepted — I1/I2/I5 merged; later slices and the 2026-11-13 amendment remain pending | 2026-11-10 |
+| [0032](0032-aggregate-inspection-resource-governor.md) | Aggregate inspection resource governor | Accepted — [2026-11-19 reduced-scope closeout](0032-aggregate-inspection-resource-governor.md#2026-11-19-closeout-amendment--reduced-contract); original A19/A20 deferred and full qualification incomplete | 2026-11-10 |
+| [0033](0033-browser-agent-traffic-trust-and-routing.md) | Browser-agent traffic trust and routing | Accepted retrospectively — opt-in Beta, released in v2.5.0 | 2026-12-30 |
+| [0034](0034-named-bandwidth-pools-and-reservation-lending.md) | Named bandwidth pools and reservation lending | Accepted retrospectively — Beta, released in v2.5.0 | 2026-12-30 |
+| [0035](0035-ask-jul-release-bound-help-and-provider-consent.md) | Ask Jul release-bound help and provider consent | Accepted retrospectively — opt-in source build, qualification open | 2026-12-30 |
+| [0036](0036-native-diagnosis-evidence-and-selective-proposals.md) | Native diagnosis evidence and selective proposals | Accepted retrospectively — scoped to supported questions and recipes | 2026-12-30 |
+| [0037](0037-mcp-read-only-operator-boundary.md) | Jul MCP read-only operator boundary | Accepted retrospectively — opt-in source build | 2026-12-30 |
 
 ## Reading order
 
@@ -70,6 +75,10 @@ it. ADRs are amended rather than rewritten; superseded reasoning stays visible.
   [0017](0017-upstream-resilience-and-overload-control.md),
   [0018](0018-bounded-route-matching-and-response-policy.md),
   [0019](0019-configuration-authority-generated-contracts-and-resource-identity.md).
+- **Traffic policy and resource sharing:** [0033](0033-browser-agent-traffic-trust-and-routing.md),
+  [0034](0034-named-bandwidth-pools-and-reservation-lending.md).
+- **Operator assistance and evidence:** [0035](0035-ask-jul-release-bound-help-and-provider-consent.md),
+  [0036](0036-native-diagnosis-evidence-and-selective-proposals.md), [0037](0037-mcp-read-only-operator-boundary.md).
 - **Sharing:** [0026](0026-application-sharing-contract.md).
 - **Technology boundaries:** [0001](0001-language-strategy.md), [0002](0002-protocol-adaptation.md),
   [0008](0008-gofast-x-tools-technical-debt.md), [0005](0005-soak-post-ga-gate.md).
