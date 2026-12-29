@@ -20,7 +20,9 @@ pool bindings without resetting charges for admitted transfers.
 ### One parent and bounded named children per direction
 
 - Keep one process-local parent per direction. A route can bind to a named
-  hard-capped child, whose work acquires both child and parent credit. Eligible
+  hard-capped child, whose work acquires both child and parent credit. The
+  parent and child each set a rate and burst. Child maxima can oversubscribe
+  the parent in aggregate while all grants remain within its cap. Eligible
   unbound work competes directly in the parent as Global. The upload and download
   hierarchies have separate caps and separate lending switches. POST response
   pacing consumes download capacity and remains separate from request-body
@@ -46,10 +48,13 @@ pool bindings without resetting charges for admitted transfers.
   eligible children and to Global as best effort.
 - A ready owner takes priority for new capacity when reservation demand
   returns. Readiness requires queued parent demand and room for a useful
-  grant. The scheduler protects returning-owner admission and allows a short,
-  bounded handoff between grants earned by settling bytes. A stalled or
-  refunded grant earns no further handoff credit. Existing grants are still
-  chargeable and settleable. Jul does not interrupt an issued grant to reclaim it.
+  grant. The scheduler protects returning-owner admission. Settled bytes
+  earn up to 20 ms of handoff credit, consumed between queued acquisitions.
+  A stalled or refunded grant earns no further handoff credit. Issued
+  grants remain chargeable through settlement. An atomic best-effort waiter
+  retains bytes already reserved for it during idle capacity, but obtains
+  no further batch while reservations consume the parent. Cancellation
+  refunds those held bytes within the parent burst limit.
 - Global and zero-reservation classes have no minimum share. Full simultaneous
   reservation demand can pause best-effort grants. Leave parent headroom
   or reserve a suitable pool when interactive traffic requires capacity
@@ -65,9 +70,12 @@ pool bindings without resetting charges for admitted transfers.
   until that lifetime ends. Failed publication preserves the serving policy.
 - Turning lending off retains accounting for issued grants. Lower caps,
   removal or rollback must leave in-flight work represented through settlement.
+  Per direction, allow up to 32 live pools and 32 retiring pools. First-source
+  admission can temporarily exceed the ordinary transfer limit by at most
+  65 transfers including Global. This headroom does not add byte credit.
   If safe scoped publication lacks waiter or grant headroom, refuse the
-  transition and let the operator retry. An off-switch is a policy transition,
-  not a reset of outstanding credit.
+  transition and let the operator retry. The off-switch preserves
+  outstanding credit across the policy transition.
 - Configuration and the Console expose the independent switches, caps and route
   bindings. Use exact request Diagnose for an attributable admission refusal.
   Pool telemetry shows aggregate accounting and scheduler readiness. A

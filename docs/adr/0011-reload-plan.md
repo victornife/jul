@@ -170,11 +170,11 @@ and successful required listener activation. If QUIC bind or early accept
 fails by that check, preserve the stage and verified backup. In managed
 authority a degraded boot serving the staged source blocks replacements of
 that stage until native recovery. Authorized discard restores the disk
-source only. Activation of the restored config needs a restart. Local
-success on a fresh TLS-verified QUIC connection and an independent TCP
-control establish recovery for those observations. Installed state, reused
-connections and local advertisements do not establish external reachability
-or client fallback.
+source only. Activation of the restored config needs a restart. Verify
+recovery from the affected vantage with a fresh TLS-verified QUIC exchange
+on the intended activation and an independent TCP control. Installed state,
+reused connections and local advertisements alone do not establish
+external reachability or client fallback.
 
 See [#854](https://github.com/victornife/jul/pull/854),
 [HTTP/3 listener diagnosis](../http3.md#diagnose-a-listener) and

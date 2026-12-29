@@ -39,15 +39,12 @@ it. ADRs are amended rather than rewritten; superseded reasoning stays visible.
 | [0019](0019-configuration-authority-generated-contracts-and-resource-identity.md) | Configuration authority, generated contracts, resource identity and remote automation | Accepted | 2026-08-24 |
 | [0020](0020-wasm-abi-v2-response-phase.md) | `jul-abi/v2`: a bounded post-upstream response phase | Accepted | 2026-09-26 |
 | [0021](0021-consistent-hash-affinity.md) | Deterministic consistent-hash affinity (`rendezvous_v1`) | Accepted | 2026-09-26 |
-
 | [0022](0022-admin-console-oidc.md) | External Console OIDC through existing Jul RBAC | Accepted — Beta/unreleased | 2026-10-15 |
 | [0023](0023-large-object-disk-streamed-cache.md) | Large-object disk-streamed cache and random-access body contract | Accepted — Beta/unreleased | 2026-10-15 |
 | [0024](0024-range-aware-cache-option-a.md) | Range-aware response caching (Option A: complete-object fill and bounded slice serving) | Accepted — Beta/unreleased | 2026-10-15 |
-
 | [0025](0025-effective-version-confidentiality.md) | Confidential effective configuration versions | Accepted — #644 / #647 | 2026-10-19 |
 | [0026](0026-application-sharing-contract.md) | Application-sharing contract: derived view, declared intent and complete withdrawal | Accepted | 2026-10-18 |
 | [0027](0027-scoped-cache-invalidation.md) | Scoped cache invalidation, trusted origin tags, and selector fences | Accepted — Beta/unreleased | 2026-10-25 |
-
 | [0028](0028-bounded-cache-inspection.md) | Bounded cache inspection and observed decision evidence | Accepted — #622 merged/verified, Beta/unreleased | 2026-10-27 |
 | [0029](0029-route-scoped-cache-policy-and-vary-guards.md) | Route-scoped cache policy, request-cookie bypass, and Vary transformation guards | Accepted — #623 / #672 | 2026-10-29 |
 | [0030](0030-cache-purge-recovery-latency-and-cutover.md) | Durable incomplete-purge recovery, large-purge latency bounds, purge outcomes, and route/backend cutover | Accepted — Beta/unreleased (#667, #666, #668, #624) | 2026-10-30 |
