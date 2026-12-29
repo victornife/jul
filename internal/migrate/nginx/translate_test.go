@@ -330,9 +330,9 @@ func TestServerSpecFromParamsMaxFailsAndFailTimeout(t *testing.T) {
 	if !s.hasFailTimeout || s.failTimeout.Std() != 15*time.Second {
 		t.Errorf("failTimeout: got %+v", s)
 	}
-	down := serverSpecFromParams([]string{"10.0.0.1:80", "down", "max_fails=bad", "fail_timeout=bad"}, 1)
-	if !down.down {
-		t.Errorf("expected down=true, got %+v", down)
+	down := serverSpecFromParams([]string{"10.0.0.1:80", "down", "backup", "max_fails=bad", "fail_timeout=bad"}, 1)
+	if !down.down || !down.backup {
+		t.Errorf("expected down and backup flags, got %+v", down)
 	}
 	if down.hasMaxFails || down.hasFailTimeout {
 		t.Errorf("malformed max_fails/fail_timeout must not set has*, got %+v", down)

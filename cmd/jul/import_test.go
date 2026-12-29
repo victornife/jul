@@ -6,6 +6,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,6 +97,77 @@ func TestCmdImportNginxToStdout(t *testing.T) {
 	if _, err := config.Parse([]byte(out)); err != nil {
 		t.Errorf("stdout is not valid TOML: %v\n%s", err, out)
 	}
+}
+
+func TestCmdImportNginxBackupWarning(t *testing.T) {
+	const source = `http {
+  gzip on;
+  upstream app {
+    server 127.0.0.1:8081;
+    server 127.0.0.1:8082 backup;
+  }
+  server {
+    listen 127.0.0.1:8080;
+    server_name localhost;
+    location / { proxy_pass http://app; }
+  }
+}
+`
+	in := writeNginx(t, source)
+	file := filepath.Join(t.TempDir(), "jul.toml")
+	for _, tc := range []struct {
+		name string
+		args []string
+		exit int
+	}{
+		{"stdout", nil, importExitOK},
+		{"file", []string{"-o", file}, importExitOK},
+		{"strict", []string{"--strict"}, importExitFindings},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"nginx"}, tc.args...)
+			code, out, stderr := capture(t, func() int { return cmdImport(append(args, in)) })
+			if code != tc.exit {
+				t.Fatalf("exit = %d, want %d\nstderr:\n%s", code, tc.exit, stderr)
+			}
+			if tc.name == "file" {
+				data, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out = string(data)
+			}
+			const warning = "line 5: upstream server backup - standby is emitted as a regular backend and can receive traffic while primary backends are healthy"
+			if !strings.Contains(stderr, warning) || !strings.Contains(out, "#   TODO "+warning) {
+				t.Fatalf("missing backup warning\nTOML:\n%s\nstderr:\n%s", out, stderr)
+			}
+		})
+	}
+
+	t.Run("strict without backup", func(t *testing.T) {
+		withoutBackup := writeNginx(t, strings.Replace(source, " backup;", ";", 1))
+		code, out, stderr := capture(t, func() int { return cmdImport([]string{"nginx", "--strict", withoutBackup}) })
+		if code != importExitOK || strings.Contains(out, "upstream server backup") || strings.Contains(stderr, "upstream server backup") {
+			t.Fatalf("unexpected result without backup: exit = %d\nstdout:\n%s\nstderr:\n%s", code, out, stderr)
+		}
+	})
+
+	t.Run("assessment", func(t *testing.T) {
+		code, out, stderr := capture(t, func() int { return cmdImport([]string{"nginx", "--json", in}) })
+		if code != importExitFindings || stderr != "" {
+			t.Fatalf("assessment exit = %d, want %d and empty stderr\nstderr:\n%s", code, importExitFindings, stderr)
+		}
+		var assessment nginx.Assessment
+		if err := json.Unmarshal([]byte(out), &assessment); err != nil {
+			t.Fatalf("decode assessment: %v", err)
+		}
+		for _, result := range assessment.Results {
+			if result.Code == "NGX_UPSTREAM_SERVER_OPTION" && result.Class == "blocking" && result.Line == 5 {
+				return
+			}
+		}
+		t.Fatalf("missing blocking backup finding with source line:\n%s", out)
+	})
 }
 
 func TestCmdImportUnknownSource(t *testing.T) {
