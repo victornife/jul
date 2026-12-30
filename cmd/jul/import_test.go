@@ -152,22 +152,63 @@ func TestCmdImportNginxBackupWarning(t *testing.T) {
 		}
 	})
 
-	t.Run("assessment", func(t *testing.T) {
-		code, out, stderr := capture(t, func() int { return cmdImport([]string{"nginx", "--json", in}) })
-		if code != importExitFindings || stderr != "" {
-			t.Fatalf("assessment exit = %d, want %d and empty stderr\nstderr:\n%s", code, importExitFindings, stderr)
-		}
-		var assessment nginx.Assessment
-		if err := json.Unmarshal([]byte(out), &assessment); err != nil {
-			t.Fatalf("decode assessment: %v", err)
-		}
-		for _, result := range assessment.Results {
-			if result.Code == "NGX_UPSTREAM_SERVER_OPTION" && result.Class == "blocking" && result.Line == 5 {
-				return
+	for _, tc := range []struct {
+		name    string
+		primary string
+		standby string
+	}{
+		{"backup only", "", ""},
+		{"inconsistent max_fails", " max_fails=1", " max_fails=2"},
+		{"inconsistent fail_timeout", " fail_timeout=10s", " fail_timeout=20s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := strings.NewReplacer("8081;", "8081"+tc.primary+";", "8082 backup;", "8082"+tc.standby+" backup;").Replace(source)
+			input := writeNginx(t, fixture)
+			report := filepath.Join(t.TempDir(), "assessment.json")
+			for _, mode := range []struct {
+				name string
+				args []string
+			}{
+				{"json", []string{"--json"}},
+				{"human", []string{"--assess"}},
+				{"report", []string{"--report", report}},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					args := append([]string{"nginx"}, mode.args...)
+					code, out, stderr := capture(t, func() int { return cmdImport(append(args, input)) })
+					if code != importExitFindings {
+						t.Fatalf("assessment exit = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, importExitFindings, out, stderr)
+					}
+					const findingCode = "NGX_UPSTREAM_SERVER_OPTION"
+					if mode.name == "human" {
+						if !strings.Contains(out, findingCode) {
+							t.Fatalf("missing backup finding:\n%s", out)
+						}
+						return
+					}
+					if mode.name == "report" {
+						data, err := os.ReadFile(report)
+						if err != nil {
+							t.Fatal(err)
+						}
+						out = string(data)
+					} else if stderr != "" {
+						t.Fatalf("expected empty stderr in JSON mode, got:\n%s", stderr)
+					}
+					var assessment nginx.Assessment
+					if err := json.Unmarshal([]byte(out), &assessment); err != nil {
+						t.Fatalf("decode assessment: %v", err)
+					}
+					for _, result := range assessment.Results {
+						if result.Code == findingCode && result.Class == "blocking" && result.Line == 5 {
+							return
+						}
+					}
+					t.Fatalf("missing blocking backup finding with source line:\n%s", out)
+				})
 			}
-		}
-		t.Fatalf("missing blocking backup finding with source line:\n%s", out)
-	})
+		})
+	}
 }
 
 func TestCmdImportUnknownSource(t *testing.T) {
