@@ -6,6 +6,7 @@
 package nginx
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -633,7 +634,11 @@ func classifyUpstreamServer(params []string, maxFailsConsistent, failTimeoutCons
 	if len(params) == 0 || strings.TrimSpace(params[0]) == "" {
 		return blocking("NGX_UPSTREAM_SERVER", RiskAvailability, "upstream server has no address")
 	}
-	for _, p := range params[1:] {
+	options := params[1:]
+	// An emitted standby needs a blocking finding even when health settings
+	// also differ across upstream members.
+	activeBackup := slices.Contains(options, "backup") && !slices.Contains(options, "down")
+	for _, p := range options {
 		switch {
 		case strings.HasPrefix(p, "weight="):
 			if n, err := strconv.Atoi(strings.TrimPrefix(p, "weight=")); err != nil || n < 1 {
@@ -645,14 +650,14 @@ func classifyUpstreamServer(params []string, maxFailsConsistent, failTimeoutCons
 			if n, err := strconv.Atoi(strings.TrimPrefix(p, "max_fails=")); err != nil || n < 0 {
 				return blocking("NGX_UPSTREAM_SERVER_MAX_FAILS", RiskAvailability, "max_fails is not a non-negative whole number")
 			}
-			if !maxFailsConsistent {
+			if !maxFailsConsistent && !activeBackup {
 				return approximated("NGX_UPSTREAM_SERVER_MAX_FAILS", RiskAvailability, "backends in this upstream disagree on max_fails; Jul's circuit breaker is upstream-wide, so its own default was kept")
 			}
 		case strings.HasPrefix(p, "fail_timeout="):
 			if _, ok := parseNginxDuration(strings.TrimPrefix(p, "fail_timeout=")); !ok {
 				return blocking("NGX_UPSTREAM_SERVER_FAIL_TIMEOUT", RiskAvailability, "fail_timeout is not a representable duration")
 			}
-			if !failTimeoutConsistent {
+			if !failTimeoutConsistent && !activeBackup {
 				return approximated("NGX_UPSTREAM_SERVER_FAIL_TIMEOUT", RiskAvailability, "backends in this upstream disagree on fail_timeout; Jul's circuit breaker is upstream-wide, so its own default was kept")
 			}
 		default:

@@ -732,6 +732,10 @@ func (t *translator) translateUpstream(d ngx.IDirective, out *config.Config) {
 			t.report.note("upstream %s: server %s (line %d) is marked down and was omitted", name, s.addr, s.line)
 			continue
 		}
+		if s.backup {
+			t.report.skipNamed("upstream server backup", s.line,
+				"standby is emitted as a regular backend and can receive traffic while primary backends are healthy")
+		}
 		u.Servers = append(u.Servers, config.UpstreamServer{Address: s.addr, Weight: s.weight})
 		if s.weight > 1 {
 			weighted = true
@@ -1024,6 +1028,7 @@ type serverSpec struct {
 	addr           string
 	weight         int
 	down           bool
+	backup         bool
 	line           int
 	maxFails       int
 	hasMaxFails    bool
@@ -1159,8 +1164,11 @@ func serverSpecFromTyped(us *ngx.UpstreamServer) serverSpec {
 		}
 	}
 	for _, f := range us.Flags {
-		if f == "down" {
+		switch f {
+		case "down":
 			s.down = true
+		case "backup":
+			s.backup = true
 		}
 	}
 	return s
@@ -1177,6 +1185,8 @@ func serverSpecFromParams(ps []string, line int) serverSpec {
 			s.weight = atoiSafe(strings.TrimPrefix(p, "weight="))
 		case p == "down":
 			s.down = true
+		case p == "backup":
+			s.backup = true
 		case strings.HasPrefix(p, "max_fails="):
 			if n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(p, "max_fails="))); err == nil && n >= 0 {
 				s.maxFails, s.hasMaxFails = n, true

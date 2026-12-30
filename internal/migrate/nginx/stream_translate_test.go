@@ -11,6 +11,19 @@ import (
 	"jul/internal/config"
 )
 
+func TestTranslateStreamUpstreamBackupWarns(t *testing.T) {
+	_, rep := translate(t, `stream {
+  upstream app {
+    server 127.0.0.1:8081;
+    server 127.0.0.1:8082 backup;
+  }
+  server { listen 5353; proxy_pass app; }
+}`)
+	if !hasFinding(rep, "upstream server backup", "can receive traffic while primary backends are healthy") {
+		t.Errorf("missing stream upstream backup warning: %+v", rep.Skipped)
+	}
+}
+
 func TestTranslateStreamIncludeAndUnknownTopLevelBlocked(t *testing.T) {
 	_, rep := translate(t, `
 stream {

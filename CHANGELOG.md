@@ -9,6 +9,11 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ## [Unreleased]
 
+### Fixed
+
+- Flag unsupported NGINX upstream `backup` options in plain import diagnostics
+  and generated TOML comments (#884).
+
 ## [2.5.0] - 2026-12-29
 
 The lean and full packages include the core traffic controls. The Console and
