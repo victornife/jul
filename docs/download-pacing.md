@@ -107,9 +107,9 @@ while an older transfer still holds that pool. A request pinned to an earlier
 generation cannot attach to a different pool recreated with the same name.
 
 With lending on, parent admission protects the first transfer for each reserved pool.
-When named pools are configured, the first transfer per source can temporarily
-exceed the ordinary limit by at most 65 transfers per direction: one each
-for up to 32 live pools, 32 retiring pools, and direct-global traffic.
+When named pools are configured, first-source admission can exceed the
+ordinary transfer limit by at most 65 per direction. That covers Global and
+one per pool object, with up to 32 live and 64 live or retiring combined.
 Existing transfers are not evicted, and all sources share the parent byte
 budget. With lending off, saved reservations do not hold
 ordinary slots; first-source admission still prevents one class monopolizing

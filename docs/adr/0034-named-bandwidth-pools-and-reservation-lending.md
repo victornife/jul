@@ -70,9 +70,10 @@ pool bindings without resetting charges for admitted transfers.
   until that lifetime ends. Failed publication preserves the serving policy.
 - Turning lending off retains accounting for issued grants. Lower caps,
   removal or rollback must leave in-flight work represented through settlement.
-  Per direction, allow up to 32 live pools and 32 retiring pools. First-source
-  admission can temporarily exceed the ordinary transfer limit by at most
-  65 transfers including Global. This headroom does not add byte credit.
+  Per direction, allow up to 32 live pools and at most 64 objects across
+  live and retiring pools combined. First-source admission can exceed the
+  ordinary transfer limit by at most 65 transfers, one per pool object plus
+  Global. This headroom does not add byte credit.
   If safe scoped publication lacks waiter or grant headroom, refuse the
   transition and let the operator retry. The off-switch preserves
   outstanding credit across the policy transition.

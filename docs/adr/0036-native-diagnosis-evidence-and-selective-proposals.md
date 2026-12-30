@@ -53,11 +53,12 @@ fact and remain available to operators using Jul without a model.
   a pinned prior WASM plugin revision. Only the registered recipe can derive
   the edit. Each review requires decisive evidence and a bounded,
   owner-confirmed intent. The owner reference records the operator's
-  confirmation and does not attest to it independently. The WASM recipe is
-  limited to the prior path and pin and requires qualifying History, an
-  independently staged asset and one stable consumer. Routes, consumers
-  and the full native assessment must fit the recipe's disclosure and
-  preservation rules. Changes outside the authorized scope are refused.
+  confirmation and does not attest to it independently. The WASM recipe sets
+  the path to the selected staged asset and restores the digest pin from
+  qualifying History. Jul checks the staged bytes and ABI and requires one
+  stable consumer. Routes, consumers and the full native assessment must
+  fit the recipe's disclosure and preservation rules. Changes outside the
+  authorized scope are refused.
 - The CLI's `waf_evaluation` option uses a separate read-only handoff.
   It exports context tied to an exact retained event and compiled policy
   for native evaluation against operator-supplied local fixtures. It carries
