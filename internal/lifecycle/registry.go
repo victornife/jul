@@ -953,6 +953,7 @@ func upstreamEntries() []Entry {
 		"upstreams.*.discovery.consul.service",
 		"upstreams.*.discovery.consul.tag",
 		"upstreams.*.discovery.kubernetes.api_server",
+		"upstreams.*.discovery.kubernetes.authoritative_empty",
 		"upstreams.*.discovery.kubernetes.ca_file",
 		"upstreams.*.discovery.kubernetes.insecure_skip_tls_verify",
 		"upstreams.*.discovery.kubernetes.namespace",

@@ -601,7 +601,7 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		}, []string{"pool"}),
 		discoveryErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "jul_discovery_errors_total",
-			Help: "Failed or empty service-discovery resolves, labeled by pool (last-good backends are kept).",
+			Help: "Failed or non-authoritative empty service-discovery resolves, labeled by pool (installed membership is kept).",
 		}, []string{"pool"}),
 		discoveryFreshness: newDiscoveryFreshnessCollector(),
 		probes: prometheus.NewCounterVec(prometheus.CounterOpts{

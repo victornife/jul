@@ -7,6 +7,8 @@ package upstream
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,12 +16,223 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"jul/internal/config"
 	"jul/internal/egress"
 )
+
+func TestK8sAuthoritativeEmptyRequiresCompleteSnapshot(t *testing.T) {
+	const ready = `{"addressType":"IPv4","ports":[{"name":"http","port":8080}],"endpoints":[{"addresses":["10.1.0.1"]}]}`
+	const unready = `{"addressType":"IPv4","ports":[{"name":"http","port":8080}],"endpoints":[{"addresses":["10.1.0.1"],"conditions":{"ready":false}}]}`
+	const placeholder = `{"addressType":"IPv4","endpoints":null}`
+	page := func(version, token, items string) string {
+		return fmt.Sprintf(`{"kind":"EndpointSliceList","apiVersion":"discovery.k8s.io/v1","metadata":{"resourceVersion":%q,"continue":%q},"items":%s}`, version, token, items)
+	}
+	countedPage := strings.Replace(page("1", "next", "["+unready+"]"), `"continue":"next"`, `"continue":"next","remainingItemCount":1`, 1)
+	for _, tt := range []struct {
+		name, first, second string
+		status, count       int
+		legacy, permission  bool
+		wantErr, empty      bool
+		implicitPort        bool
+	}{
+		{name: "complete paginated zero", first: page("1", "next", "["+unready+"]"), second: page("1", "", "["+placeholder+"]"), empty: true},
+		{name: "complete counted zero", first: countedPage, second: page("1", "", "["+placeholder+"]"), empty: true},
+		{name: "truncated counted zero", first: countedPage, second: page("1", "", "[]"), wantErr: true},
+		{name: "counted zero with extra slices", first: countedPage, second: page("1", "", "["+placeholder+","+placeholder+"]"), wantErr: true},
+		{name: "complete empty list", first: page("1", "", "[]"), empty: true},
+		{name: "legacy unready still retains", first: `{"items":[` + unready + `]}`, legacy: true},
+		{name: "unknown readiness remains eligible", first: page("1", "", "["+ready+"]"), count: 1},
+		{name: "duplicate target", first: page("1", "next", "["+ready+"]"), second: page("1", "", "["+ready+"]"), count: 1},
+		{name: "conflicting identity", first: page("1", "next", "["+ready+"]"), second: page("1", "", "["+strings.Replace(ready, `"addresses"`, `"targetRef":{"uid":"other"},"addresses"`, 1)+"]"), wantErr: true},
+		{name: "later page expired", first: page("1", "next", "["+ready+"]"), status: http.StatusGone, wantErr: true},
+		{name: "later page permission denied", first: page("1", "next", "[]"), status: http.StatusForbidden, permission: true, wantErr: true},
+		{name: "later page version changed", first: page("1", "next", "[]"), second: page("2", "", "[]"), wantErr: true},
+		{name: "later page repeated token", first: page("1", "next", "[]"), second: page("1", "next", "[]"), wantErr: true},
+		{name: "malformed body", first: `{"items":[`, wantErr: true},
+		{name: "no list envelope", first: `{"items":[]}`, wantErr: true},
+		{name: "null items", first: page("1", "", "null"), wantErr: true},
+		{name: "null continuation", first: strings.Replace(page("1", "", "[]"), `"continue":""`, `"continue":null`, 1), wantErr: true},
+		{name: "unresolved page count", first: strings.Replace(page("1", "", "[]"), `"continue":""`, `"remainingItemCount":1`, 1), wantErr: true},
+		{name: "missing endpoints", first: page("1", "", `[{"addressType":"IPv4"}]`), wantErr: true},
+		{name: "unready endpoint without addresses", first: page("1", "", "["+strings.Replace(unready, `"10.1.0.1"`, ``, 1)+"]"), wantErr: true},
+		{name: "unready endpoint with invalid address", first: page("1", "", "["+strings.Replace(unready, `"10.1.0.1"`, `"bad"`, 1)+"]"), wantErr: true},
+		{name: "unready endpoint without selected port", first: page("1", "", "["+strings.Replace(unready, `"http"`, `"other"`, 1)+"]"), wantErr: true},
+		{name: "ambiguous TCP port", first: page("1", "", "["+strings.Replace(unready, `"port":8080}`, `"port":8080},{"name":"http","port":9090}`, 1)+"]"), wantErr: true},
+		{name: "implicit port across different names", first: page("1", "next", "["+unready+"]"), second: page("1", "", "["+strings.Replace(unready, `"http"`, `"metrics"`, 1)+"]"), implicitPort: true, wantErr: true},
+		{name: "same name can select different port numbers", first: page("1", "next", "["+ready+"]"), second: page("1", "", "["+strings.Replace(ready, `"port":8080`, `"port":9090`, 1)+"]"), implicitPort: true, count: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reads := atomic.Int32{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reads.Add(1)
+				if r.URL.Query().Get("labelSelector") != "kubernetes.io/service-name=web" ||
+					r.Header.Get("Authorization") != "Bearer fixture" {
+					t.Error("page lost selector or authorization")
+				}
+				if r.URL.Query().Get("continue") == "" {
+					_, _ = fmt.Fprint(w, tt.first)
+				} else if tt.status != 0 {
+					w.WriteHeader(tt.status)
+				} else {
+					_, _ = fmt.Fprint(w, tt.second)
+				}
+			}))
+			defer srv.Close()
+			port := "http"
+			if tt.implicitPort {
+				port = ""
+			}
+			d, err := newKubernetesDiscoverer(config.DiscoveryConfig{Type: "kubernetes", Kubernetes: &config.KubernetesDiscovery{
+				Namespace: "default", Service: "web", APIServer: srv.URL, Port: port, Token: "fixture",
+				AuthoritativeEmpty: !tt.legacy,
+			}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeDiscoverer(d)
+			result, err := resolveDiscovery(t.Context(), d)
+			if (err != nil) != tt.wantErr || errors.Is(err, errKubernetesDiscoveryPermission) != tt.permission ||
+				result.authoritativeEmpty != tt.empty || len(result.targets) != tt.count {
+				t.Fatalf("snapshot = %+v, error = %v", result, err)
+			}
+			if (tt.second != "" || tt.status != 0) && reads.Load() != 2 {
+				t.Fatalf("read %d pages, want exactly two", reads.Load())
+			}
+		})
+	}
+}
+
+func TestK8sAuthoritativeEmptyDuringPreflightAndWorkerReplacement(t *testing.T) {
+	const empty = `{"kind":"EndpointSliceList","apiVersion":"discovery.k8s.io/v1","metadata":{"resourceVersion":"1"},"items":[]}`
+	const ready = `{"kind":"EndpointSliceList","apiVersion":"discovery.k8s.io/v1","metadata":{"resourceVersion":"2"},"items":[{"addressType":"IPv4","ports":[{"port":8081}],"endpoints":[{"addresses":["127.0.0.1"]}]}]}`
+	const (
+		failedMode = iota
+		emptyMode
+		readyMode
+	)
+	mode := atomic.Int32{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch mode.Load() {
+		case emptyMode:
+			_, _ = fmt.Fprint(w, empty)
+		case readyMode:
+			_, _ = fmt.Fprint(w, ready)
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+	up := discoveryCfg("kubernetes", "")
+	up.MaxFails = 1
+	up.Discovery.Refresh = config.Duration(time.Hour)
+	up.Discovery.Kubernetes = &config.KubernetesDiscovery{
+		Namespace: "default", Service: "web", APIServer: srv.URL, Token: "fixture",
+		AuthoritativeEmpty: true,
+	}
+	up.Servers = []config.UpstreamServer{{Address: "127.0.0.1:8080"}}
+	var healthyCount, healthyWrites atomic.Int64
+	r := NewRegistry(RegistryOptions{OnBackendsHealthy: func(_ string, count int) {
+		healthyCount.Store(int64(count))
+		healthyWrites.Add(1)
+	}})
+	defer r.CloseAll()
+	build := func(id uint64) *Pool {
+		t.Helper()
+		r.Begin()
+		r.SetEgressGeneration(id, nil)
+		p, err := r.For(t.Context(), up, "http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	unresolved := build(1)
+	if len(unresolved.Backends()) != 1 || unresolved.Backends()[0].Address != "127.0.0.1:8080" {
+		t.Fatal("failed initial resolve did not retain the configured seed")
+	}
+	r.Abort()
+	mode.Store(emptyMode)
+	p := build(1)
+	if len(p.Backends()) != 0 {
+		t.Fatal("configured seed survived a successful empty preflight")
+	}
+	r.Commit()
+	mode.Store(failedMode)
+	r.Activate()
+	view := p.Snapshot()
+	eventually(t, func() bool {
+		h, _ := view.ReadDiscoveryHealth(4)
+		return h.Total == 0 && h.Discovery.Outcome == DiscoveryFailed &&
+			h.Discovery.MemberSource == "preflight" && !h.Discovery.EmptyInstalledAt.IsZero()
+	})
+	mode.Store(readyMode)
+	if build(2) != p || len(p.Backends()) != 0 {
+		t.Fatal("egress replacement changed serving membership during staging")
+	}
+	r.Commit()
+	r.Activate()
+	eventually(t, func() bool {
+		h, _ := view.ReadDiscoveryHealth(4)
+		return h.Total == 1 && h.Discovery.Outcome == DiscoveryAccepted &&
+			h.Discovery.EgressGeneration == 2 && h.Discovery.EmptyInstalledAt.IsZero()
+	})
+	mode.Store(emptyMode)
+	if build(3) != p || len(p.Backends()) != 1 {
+		t.Fatal("empty preflight withdrew live targets before commit")
+	}
+	r.Abort()
+	if len(p.Backends()) != 1 {
+		t.Fatal("aborting staged empty preflight changed membership")
+	}
+	build(3)
+	r.Commit()
+	if len(p.Backends()) != 0 {
+		t.Fatal("accepted empty worker replacement left a backend selectable")
+	}
+	r.Activate()
+	eventually(t, func() bool {
+		h, _ := view.ReadDiscoveryHealth(4)
+		return h.Total == 0 && h.Discovery.EgressGeneration == 3 && h.Discovery.Outcome == DiscoveryAcceptedEmpty
+	})
+	freshness := r.DiscoveryFreshness()
+	if len(freshness) != 1 || !freshness[0].InstalledEmpty || freshness[0].LastSuccess.IsZero() {
+		t.Fatalf("wrong authoritative empty freshness: %+v", freshness)
+	}
+
+	mode.Store(readyMode)
+	build(4)
+	r.Commit()
+	r.Activate()
+	attempt, err := p.Pick()
+	if err != nil {
+		t.Fatalf("select before pool rebuild: %v", err)
+	}
+	defer p.Release(attempt.Backend)
+	up.Discovery.Refresh = config.Duration(2 * time.Hour)
+	mode.Store(emptyMode)
+	replacement := build(4)
+	if replacement == p {
+		t.Fatal("changed discovery block did not build a replacement pool")
+	}
+	r.Commit()
+	r.Activate()
+	replacementView := replacement.Snapshot()
+	eventually(t, func() bool {
+		h, _ := replacementView.ReadDiscoveryHealth(4)
+		return h.Discovery.Outcome == DiscoveryAcceptedEmpty
+	})
+	writes := healthyWrites.Load()
+	if !p.MarkFailure(attempt) {
+		t.Fatal("negative control: the draining attempt did not trip the retired member's circuit")
+	}
+	if count, published := healthyCount.Load(), healthyWrites.Load(); count != 0 || published != writes {
+		t.Fatalf("retired pool published to the live gauge: count=%d, writes=%d (was %d)", count, published, writes)
+	}
+}
 
 func TestK8sDiscovererResolve(t *testing.T) {
 	const payload = `{

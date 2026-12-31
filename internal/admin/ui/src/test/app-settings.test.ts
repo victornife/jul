@@ -198,6 +198,17 @@ describe("discoveryToPatch", () => {
     expect(patch.consul).toEqual({ service: "web", passing_only: true });
     expect(JSON.stringify(patch)).not.toContain("token");
   });
+
+  it("round-trips an opted-in Kubernetes pool and lets the operator restore the default", () => {
+    const d = seedDiscovery(app({
+      discovery: "kubernetes",
+      discovery_kubernetes: { namespace: "default", service: "web", authoritative_empty: true, has_token: true },
+    }));
+    expect(discoveryToPatch(d).kubernetes).toEqual({
+      namespace: "default", service: "web", authoritative_empty: true, insecure_skip_tls_verify: false,
+    });
+    expect(discoveryToPatch({ ...d, k8sAuthoritativeEmpty: false }).kubernetes?.authoritative_empty).toBe(false);
+  });
 });
 
 describe("discoveryWarnings", () => {

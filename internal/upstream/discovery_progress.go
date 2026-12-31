@@ -14,14 +14,22 @@ import (
 type DiscoveryOutcome string
 
 const (
-	DiscoveryAccepted DiscoveryOutcome = "accepted"
-	DiscoveryFailed   DiscoveryOutcome = "failed"
-	DiscoveryEmpty    DiscoveryOutcome = "empty"
-	DiscoveryDenied   DiscoveryOutcome = "egress_denied"
+	DiscoveryAccepted         DiscoveryOutcome = "accepted"
+	DiscoveryAcceptedEmpty    DiscoveryOutcome = "accepted_empty"
+	DiscoveryFailed           DiscoveryOutcome = "failed"
+	DiscoveryEmpty            DiscoveryOutcome = "empty"
+	DiscoveryDenied           DiscoveryOutcome = "egress_denied"
+	DiscoveryPermissionDenied DiscoveryOutcome = "permission_denied"
 )
 
-// DiscoveryProgress is one bounded worker's refresh state. MemberSource
-// survives a worker swap only to explain why the pool still has members.
+var errKubernetesDiscoveryPermission = errors.New("kubernetes: API permission denied")
+
+func (o DiscoveryOutcome) Accepted() bool {
+	return o == DiscoveryAccepted || o == DiscoveryAcceptedEmpty
+}
+
+// DiscoveryProgress separates the current worker's outcome from the source
+// and authoritative-empty provenance of the installed membership.
 type DiscoveryProgress struct {
 	Worker, EgressGeneration uint64
 	Provider, MemberSource   string
@@ -29,21 +37,32 @@ type DiscoveryProgress struct {
 	Outcome                  DiscoveryOutcome
 	AcceptedAt, FinishedAt   time.Time
 	RecoveredAt              time.Time
+	EmptyInstalledAt         time.Time
 }
 
 func (p *Pool) resetDiscoveryProgress() {
-	source := p.discoveryProgress.MemberSource
+	progress := p.discoveryProgress
+	source := progress.MemberSource
 	if source == "worker" {
 		source = "previous_worker"
 	}
-	p.discoveryProgress = DiscoveryProgress{MemberSource: source}
+	p.discoveryProgress = DiscoveryProgress{MemberSource: source, EmptyInstalledAt: progress.EmptyInstalledAt}
 }
 
-func (p *Pool) seedDiscoveryTargets(targets []Target) {
+func (p *Pool) seedDiscoveryTargets(m discoveryMembership) {
 	p.discoveryMu.Lock()
 	defer p.discoveryMu.Unlock()
-	p.UpdateTargets(targets)
-	p.discoveryProgress.MemberSource = "preflight"
+	p.installDiscoveryMembership(m, "preflight", time.Now())
+}
+
+func (p *Pool) installDiscoveryMembership(m discoveryMembership, source string, at time.Time) bool {
+	changed := p.updateTargets(m.targets)
+	p.discoveryProgress.MemberSource = source
+	p.discoveryProgress.EmptyInstalledAt = time.Time{}
+	if m.authoritativeEmpty {
+		p.discoveryProgress.EmptyInstalledAt = at
+	}
+	return changed
 }
 
 func (p *Pool) startDiscoveryRead(epoch uint64) bool {
@@ -56,7 +75,7 @@ func (p *Pool) startDiscoveryRead(epoch uint64) bool {
 	return true
 }
 
-func (p *Pool) finishDiscoveryRead(epoch uint64, err error) bool {
+func (p *Pool) finishDiscoveryRead(epoch uint64, err error, onError func(string)) bool {
 	p.discoveryMu.Lock()
 	defer p.discoveryMu.Unlock()
 	if !p.discoveryGenerationCurrent(epoch) {
@@ -78,11 +97,16 @@ func (p *Pool) finishDiscoveryRead(epoch uint64, err error) bool {
 			var blocked *egress.BlockError
 			if progress.EgressGeneration != 0 && errors.As(err, &blocked) && blocked.Subsystem == egress.SubsystemDiscovery {
 				result = DiscoveryDenied
+			} else if errors.Is(err, errKubernetesDiscoveryPermission) {
+				result = DiscoveryPermissionDenied
 			}
 		}
 	}
 	progress.Outcome, progress.Refreshing = result, false
 	progress.FinishedAt = time.Now()
 	progress.RecoveredAt = time.Time{}
+	if onError != nil {
+		onError(p.name)
+	}
 	return true
 }

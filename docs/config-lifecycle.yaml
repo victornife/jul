@@ -82,12 +82,12 @@ subsystems:
   worker_threads: "The GOMAXPROCS cap applied to the process."
 
 counts:
-  schema_paths: 602
-  schema_leaves: 502
-  registry_entries: 502
+  schema_paths: 603
+  schema_leaves: 503
+  registry_entries: 503
   startup_consumed: 49
   by_class:
-    hot_reload: 440
+    hot_reload: 441
     restart_required: 49
     new_listener_only: 7
     ignored_deprecated: 4
@@ -1941,6 +1941,10 @@ fields:
     reason: "the per-pool discovery refresher is restarted with the pool on each successful reload"
     secret_digested: true
   - path: "upstreams.*.discovery.kubernetes.api_server"
+    class: hot_reload
+    subsystem: discovery
+    reason: "the per-pool discovery refresher is restarted with the pool on each successful reload"
+  - path: "upstreams.*.discovery.kubernetes.authoritative_empty"
     class: hot_reload
     subsystem: discovery
     reason: "the per-pool discovery refresher is restarted with the pool on each successful reload"

@@ -3494,6 +3494,14 @@
                       "kubernetes"
                     ]
                   },
+                  "authoritative_empty": {
+                    "description": "AuthoritativeEmpty withdraws serving membership and any configured seed when a complete, validated Kubernetes snapshot has no ready targets",
+                    "type": "boolean",
+                    "x-jul-capability": [
+                      "kubernetes"
+                    ],
+                    "x-jul-constraint": "true requires Kubernetes discovery"
+                  },
                   "ca_file": {
                     "description": "CAFile overrides the API server CA bundle (default: the mounted service-account CA)",
                     "type": "string",

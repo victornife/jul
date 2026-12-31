@@ -4,14 +4,16 @@
 package adminapi
 
 const (
-	DiagnosisQuestionDiscovery  = "discovery"
-	DiagnosisDiscoveryStatic    = "discovery.static"
-	DiagnosisDiscoveryPending   = "discovery.pending"
-	DiagnosisDiscoveryAccepted  = "discovery.accepted"
-	DiagnosisDiscoveryRecovered = "discovery.recovered"
-	DiagnosisDiscoveryFailed    = "discovery.refresh_failed"
-	DiagnosisDiscoveryEmpty     = "discovery.refresh_empty"
-	DiagnosisDiscoveryDenied    = "discovery.egress_denied"
+	DiagnosisQuestionDiscovery         = "discovery"
+	DiagnosisDiscoveryStatic           = "discovery.static"
+	DiagnosisDiscoveryPending          = "discovery.pending"
+	DiagnosisDiscoveryAccepted         = "discovery.accepted"
+	DiagnosisDiscoveryAcceptedEmpty    = "discovery.accepted_empty"
+	DiagnosisDiscoveryRecovered        = "discovery.recovered"
+	DiagnosisDiscoveryFailed           = "discovery.refresh_failed"
+	DiagnosisDiscoveryEmpty            = "discovery.refresh_empty"
+	DiagnosisDiscoveryDenied           = "discovery.egress_denied"
+	DiagnosisDiscoveryPermissionDenied = "discovery.permission_denied"
 )
 
 type DiagnosisDiscovery struct {
@@ -36,6 +38,7 @@ type DiagnosisDiscovery struct {
 type DiagnosisDiscoveryMembers struct {
 	Source           string                     `json:"source"`
 	Retained         bool                       `json:"retained"`
+	EmptyInstalledAt string                     `json:"empty_installed_at,omitempty"`
 	Total            int                        `json:"total"`
 	Truncated        bool                       `json:"truncated"`
 	Eligible         *int                       `json:"eligible,omitempty"`

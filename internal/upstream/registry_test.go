@@ -295,15 +295,17 @@ func TestRegistryPreflightSeedsDiscoveryPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("For: %v", err)
 	}
+	if got := backendEvents.Load(); got != 0 {
+		t.Fatalf("staged discovery changed serving backend telemetry: %d writes", got)
+	}
 	r.Commit()
 	defer r.CloseAll()
 
 	if got := len(p.Backends()); got != 2 {
 		t.Fatalf("preflight discovery seed backends = %d, want 2", got)
 	}
-	// One call from the preflight seed in For, plus one from Commit.
-	if got := backendEvents.Load(); got != 2 {
-		t.Fatalf("OnBackends called %d times, want 2", got)
+	if got := backendEvents.Load(); got != 1 {
+		t.Fatalf("OnBackends called %d times, want 1 at publication", got)
 	}
 
 	// Activate starts the periodic refresher. The pool already has backends,

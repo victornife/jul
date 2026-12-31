@@ -9,12 +9,14 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -31,6 +33,7 @@ const (
 
 const maxK8sDiscoveryPages = 100
 const maxK8sContinueBytes = 4096
+const maxK8sAuthoritativeTargets = 100_000
 
 // k8sDiscoverer resolves a Service's endpoints from the Kubernetes API server's
 // EndpointSlice REST endpoint over HTTPS. client-go is not linked in; only the
@@ -38,13 +41,14 @@ const maxK8sContinueBytes = 4096
 // lean. In a pod the API server URL and service-account credentials are read
 // from the standard in-cluster locations; config fields override them.
 type k8sDiscoverer struct {
-	client    *http.Client
-	url       string
-	token     string
-	tokenFile string
-	port      string // selected port name or number ("" = first port)
-	describe  string
-	log       *slog.Logger
+	client             *http.Client
+	url                string
+	token              string
+	tokenFile          string
+	port               string // selected port name or number ("" = first port)
+	authoritativeEmpty bool
+	describe           string
+	log                *slog.Logger
 }
 
 // SetLogger attaches a logger for detailed resolve diagnostics.
@@ -118,18 +122,20 @@ func newKubernetesDiscoverer(cfg config.DiscoveryConfig, dial DialFunc) (Discove
 				return http.ErrUseLastResponse
 			},
 		},
-		url:       endpoint,
-		token:     token,
-		tokenFile: tokenFile,
-		port:      strings.TrimSpace(k.Port),
-		describe:  "kubernetes:" + k.Namespace + "/" + k.Service,
+		url:                endpoint,
+		token:              token,
+		tokenFile:          tokenFile,
+		port:               strings.TrimSpace(k.Port),
+		authoritativeEmpty: k.AuthoritativeEmpty,
+		describe:           "kubernetes:" + k.Namespace + "/" + k.Service,
 	}, nil
 }
 
 // k8sPort is one port entry of an EndpointSlice.
 type k8sPort struct {
-	Name string `json:"name"`
-	Port int    `json:"port"`
+	Name     string `json:"name"`
+	Port     int    `json:"port"`
+	Protocol string `json:"protocol"`
 }
 
 // k8sEndpoint is one endpoint (set of addresses with a readiness condition).
@@ -148,14 +154,41 @@ type k8sEndpoint struct {
 
 // k8sEndpointSliceList is the subset of the EndpointSlice list response read.
 type k8sEndpointSliceList struct {
-	Metadata struct {
-		Continue string `json:"continue"`
+	Kind       string `json:"kind"`
+	APIVersion string `json:"apiVersion"`
+	Metadata   struct {
+		Continue           json.RawMessage `json:"continue"`
+		ResourceVersion    string          `json:"resourceVersion"`
+		RemainingItemCount *int64          `json:"remainingItemCount"`
 	} `json:"metadata"`
-	Items []struct {
-		Ports     []k8sPort     `json:"ports"`
-		Endpoints []k8sEndpoint `json:"endpoints"`
-	} `json:"items"`
+	Items []k8sEndpointSlice `json:"items"`
 }
+
+type k8sEndpointSlice struct {
+	AddressType string       `json:"addressType"`
+	Ports       []k8sPort    `json:"ports"`
+	Endpoints   k8sEndpoints `json:"endpoints"`
+}
+
+type k8sEndpoints struct {
+	items   []k8sEndpoint
+	present bool
+}
+
+func (e *k8sEndpoints) UnmarshalJSON(data []byte) error {
+	e.present = true
+	return json.Unmarshal(data, &e.items)
+}
+
+type k8sSnapshotValidation struct {
+	identities map[string]string
+	portName   *string
+}
+
+// In this mode Resolve validates the list envelope and all pages and rejects
+// invalid or ambiguous slices before a successful empty result can withdraw
+// membership. The legacy resolver does not claim that guarantee.
+func (d *k8sDiscoverer) acceptsEmptySnapshot() bool { return d.authoritativeEmpty }
 
 func (d *k8sDiscoverer) Resolve(ctx context.Context) ([]Target, error) {
 	endpoint, err := url.Parse(d.url)
@@ -164,13 +197,55 @@ func (d *k8sDiscoverer) Resolve(ctx context.Context) ([]Target, error) {
 	}
 	seen := make(map[string]bool)
 	var out []Target
+	var strict *k8sSnapshotValidation
+	if d.authoritativeEmpty {
+		strict = &k8sSnapshotValidation{identities: make(map[string]string)}
+	}
+	var version string
+	remaining := int64(-1)
 	for {
 		list, err := d.resolvePage(ctx, endpoint.String())
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, d.targetsFromList(list)...)
-		next := list.Metadata.Continue
+		var next string
+		if token := list.Metadata.Continue; len(token) != 0 {
+			if err := json.Unmarshal(token, &next); err != nil {
+				return nil, fmt.Errorf("kubernetes: malformed EndpointSlice continue token: %w", err)
+			}
+			if d.authoritativeEmpty && string(token) == "null" {
+				return nil, errors.New("kubernetes: null EndpointSlice continue token")
+			}
+		}
+		if d.authoritativeEmpty {
+			if list.Kind != "EndpointSliceList" || list.APIVersion != "discovery.k8s.io/v1" ||
+				list.Items == nil || list.Metadata.ResourceVersion == "" {
+				return nil, errors.New("kubernetes: missing EndpointSlice list envelope, items or resourceVersion")
+			}
+			if version != "" && version != list.Metadata.ResourceVersion {
+				return nil, errors.New("kubernetes: EndpointSlice resourceVersion changed during pagination")
+			}
+			version = list.Metadata.ResourceVersion
+			if remaining >= 0 {
+				remaining -= int64(len(list.Items))
+				if remaining < 0 {
+					return nil, errors.New("kubernetes: inconsistent EndpointSlice remainingItemCount")
+				}
+			}
+			if count := list.Metadata.RemainingItemCount; count != nil {
+				if *count < 0 || (remaining >= 0 && *count != remaining) {
+					return nil, errors.New("kubernetes: inconsistent EndpointSlice remainingItemCount")
+				}
+				remaining = *count
+			}
+			if next == "" && remaining > 0 {
+				return nil, errors.New("kubernetes: inconsistent EndpointSlice remainingItemCount")
+			}
+		}
+		out, err = d.appendTargets(out, list, strict)
+		if err != nil {
+			return nil, err
+		}
 		if next == "" {
 			break
 		}
@@ -227,6 +302,9 @@ func (d *k8sDiscoverer) resolvePage(ctx context.Context, endpoint string) (k8sEn
 		d.log.Warn("kubernetes resolve response", "url", d.url, "status", resp.Status)
 	}
 	if resp.StatusCode != http.StatusOK {
+		if d.authoritativeEmpty && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+			return list, fmt.Errorf("%w (HTTP %d)", errKubernetesDiscoveryPermission, resp.StatusCode)
+		}
 		return list, fmt.Errorf("kubernetes: unexpected status %s", resp.Status)
 	}
 	if err := decodeDiscoveryResponse(resp.Body, &list); err != nil {
@@ -284,35 +362,102 @@ func loadK8sCABundle(path string, explicit bool) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-func (d *k8sDiscoverer) targetsFromList(list k8sEndpointSliceList) []Target {
-	var out []Target
+func (d *k8sDiscoverer) appendTargets(out []Target, list k8sEndpointSliceList, strict *k8sSnapshotValidation) ([]Target, error) {
 	for i, slice := range list.Items {
-		port := d.selectPort(slice.Ports)
+		var port int
+		if strict != nil {
+			selected, err := d.validatedSlicePort(slice)
+			if err != nil {
+				return nil, fmt.Errorf("kubernetes: EndpointSlice %d: %w", i, err)
+			}
+			port = selected.Port
+			if port != 0 && d.port == "" {
+				if strict.portName == nil {
+					strict.portName = &selected.Name
+				} else if *strict.portName != selected.Name {
+					return nil, errors.New("kubernetes: EndpointSlices select different port names; configure a port")
+				}
+			}
+		} else {
+			port = d.selectPort(slice.Ports)
+		}
 		if d.log != nil {
-			d.log.Warn("kubernetes resolve slice", "index", i, "ports", len(slice.Ports), "selected_port", port, "endpoints", len(slice.Endpoints))
+			d.log.Warn("kubernetes resolve slice", "index", i, "ports", len(slice.Ports), "selected_port", port, "endpoints", len(slice.Endpoints.items))
 		}
 		if port == 0 {
 			continue
 		}
-		for _, ep := range slice.Endpoints {
-			// Skip endpoints explicitly marked not ready; a nil condition means
-			// readiness is unknown, which Kubernetes treats as ready.
-			if ep.Conditions.Ready != nil && !*ep.Conditions.Ready {
-				continue
+		portText := strconv.Itoa(port)
+		for _, ep := range slice.Endpoints.items {
+			if strict != nil && len(ep.Addresses) == 0 {
+				return nil, fmt.Errorf("kubernetes: EndpointSlice %d: endpoint has no addresses", i)
+			}
+			// Kubernetes treats unspecified readiness as ready.
+			ready := ep.Conditions.Ready == nil || *ep.Conditions.Ready
+			var id string
+			if ep.TargetRef != nil {
+				id = strings.TrimSpace(ep.TargetRef.UID)
 			}
 			for _, addr := range ep.Addresses {
-				if strings.TrimSpace(addr) == "" {
+				if strict != nil {
+					ip, err := netip.ParseAddr(addr)
+					if err != nil || ip.Zone() != "" ||
+						(slice.AddressType == "IPv4" && !ip.Is4()) || (slice.AddressType == "IPv6" && (!ip.Is6() || ip.Is4In6())) {
+						return nil, fmt.Errorf("kubernetes: EndpointSlice %d: malformed endpoint IP for its addressType", i)
+					}
+					addr = ip.String()
+				}
+				if !ready || strings.TrimSpace(addr) == "" {
 					continue
 				}
-				var id string
-				if ep.TargetRef != nil {
-					id = strings.TrimSpace(ep.TargetRef.UID)
+				address := net.JoinHostPort(addr, portText)
+				if strict != nil {
+					// Duplicate endpoints across slices are valid, but Jul
+					// cannot safely choose between conflicting identities.
+					if previous, ok := strict.identities[address]; ok {
+						if previous != id {
+							return nil, errors.New("kubernetes: conflicting endpoint identities at the same address")
+						}
+						continue
+					}
+					if len(strict.identities) == maxK8sAuthoritativeTargets {
+						return nil, fmt.Errorf("kubernetes: authoritative list exceeds %d ready targets", maxK8sAuthoritativeTargets)
+					}
+					strict.identities[address] = id
 				}
-				out = append(out, Target{Address: net.JoinHostPort(addr, strconv.Itoa(port)), ID: id})
+				out = append(out, Target{Address: address, ID: id})
 			}
 		}
 	}
-	return out
+	return out, nil
+}
+
+func (d *k8sDiscoverer) validatedSlicePort(slice k8sEndpointSlice) (k8sPort, error) {
+	if !slice.Endpoints.present || (slice.AddressType != "IPv4" && slice.AddressType != "IPv6") {
+		return k8sPort{}, errors.New("missing endpoints field or unsupported addressType (want IPv4 or IPv6)")
+	}
+	if len(slice.Endpoints.items) == 0 {
+		// Kubernetes serializes a placeholder slice's endpoints as [] or null.
+		return k8sPort{}, nil
+	}
+	var selected k8sPort
+	number, numberErr := strconv.Atoi(d.port)
+	for _, p := range slice.Ports {
+		if p.Protocol != "" && p.Protocol != "TCP" {
+			continue
+		}
+		if d.port != "" && (numberErr == nil && p.Port != number || numberErr != nil && p.Name != d.port) {
+			continue
+		}
+		if p.Port < 1 || p.Port > 65535 || selected.Port != 0 {
+			return k8sPort{}, errors.New("ambiguous or invalid TCP port selection")
+		}
+		selected = p
+	}
+	if selected.Port == 0 {
+		return k8sPort{}, errors.New("no matching TCP port")
+	}
+	return selected, nil
 }
 
 // selectPort picks the configured port (by name or number) from a slice's port

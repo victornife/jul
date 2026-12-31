@@ -73,6 +73,7 @@ func TestDiagnoseDiscoveryScopeAndEvidence(t *testing.T) {
 		{upstream.DiscoveryFailed, false, adminapi.DiagnosisDiscoveryFailed},
 		{upstream.DiscoveryEmpty, false, adminapi.DiagnosisDiscoveryEmpty},
 		{upstream.DiscoveryDenied, false, adminapi.DiagnosisDiscoveryDenied},
+		{upstream.DiscoveryPermissionDenied, false, adminapi.DiagnosisDiscoveryPermissionDenied},
 		{upstream.DiscoveryAccepted, false, adminapi.DiagnosisDiscoveryAccepted},
 		{upstream.DiscoveryAccepted, true, adminapi.DiagnosisDiscoveryRecovered},
 	} {
@@ -92,6 +93,22 @@ func TestDiagnoseDiscoveryScopeAndEvidence(t *testing.T) {
 			t.Fatalf("wrong independent membership result: %s", raw)
 		}
 	}
+	savedHealth := health
+	health.Total, health.Members = 0, nil
+	health.Discovery.Provider, health.Discovery.EmptyInstalledAt = "kubernetes", now
+	for _, outcome := range []upstream.DiscoveryOutcome{upstream.DiscoveryAcceptedEmpty, upstream.DiscoveryFailed} {
+		health.Discovery.Outcome = outcome
+		_, d, raw := diagnoseRequest(t, s, query, t.Context())
+		wantCode := adminapi.DiagnosisDiscoveryAcceptedEmpty
+		if outcome == upstream.DiscoveryFailed {
+			wantCode = adminapi.DiagnosisDiscoveryFailed
+		}
+		if m := d.Discovery.Membership; d.Code != wantCode || m.Total != 0 || m.Eligible == nil || *m.Eligible != 0 ||
+			m.EmptyInstalledAt != adminapi.Timestamp(now) || m.Retained != (outcome == upstream.DiscoveryFailed) {
+			t.Fatalf("wrong empty membership projection: %s", raw)
+		}
+	}
+	health = savedHealth
 	health.Discovery = upstream.DiscoveryProgress{Provider: "consul", Worker: 7, Refreshing: true, MemberSource: "previous_worker"}
 	health.Total = 3
 	_, pending, _ := diagnoseRequest(t, s, query, t.Context())

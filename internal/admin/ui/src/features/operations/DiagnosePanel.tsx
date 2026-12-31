@@ -715,6 +715,9 @@ function DiscoveryFinding({ finding }: { readonly finding: Diagnosis }) {
       {d.recovered_at ? <p>Recovered at {d.recovered_at}.</p> : null}
       {d.membership ? (
         <>
+          {d.membership.empty_installed_at && (
+            <p>Authoritative empty membership installed at {d.membership.empty_installed_at}.</p>
+          )}
           <p>
             Members: {d.membership.total} ({d.membership.source});{" "}
             {d.membership.retained ? "retained" : "not retained"};{" "}

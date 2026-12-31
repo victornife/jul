@@ -13,14 +13,14 @@ func TestDiscoveryFreshnessMetricUnknownAcceptedAndRetiredStates(t *testing.T) {
 	current := []DiscoveryFreshness{{Pool: "api"}}
 	m.SetDiscoveryFreshnessSource(func() []DiscoveryFreshness { return current })
 
-	assertSample := func(wantPresent bool, want float64) {
+	assertSample := func(name string, wantPresent bool, want float64) {
 		t.Helper()
 		families, err := m.Gather()
 		if err != nil {
 			t.Fatalf("Gather: %v", err)
 		}
 		for _, family := range families {
-			if family.GetName() != "jul_discovery_last_success_timestamp_seconds" {
+			if family.GetName() != name {
 				continue
 			}
 			if !wantPresent {
@@ -43,11 +43,16 @@ func TestDiscoveryFreshnessMetricUnknownAcceptedAndRetiredStates(t *testing.T) {
 		}
 	}
 
-	assertSample(true, 0)
+	const freshness = "jul_discovery_last_success_timestamp_seconds"
+	const installedEmpty = "jul_discovery_installed_empty"
+	assertSample(freshness, true, 0)
+	assertSample(installedEmpty, true, 0)
 	lastSuccess := time.Date(2026, 11, 25, 12, 0, 0, 500_000_000, time.UTC)
-	current = []DiscoveryFreshness{{Pool: "api", LastSuccess: lastSuccess}}
-	assertSample(true, float64(lastSuccess.UnixNano())/float64(time.Second))
+	current = []DiscoveryFreshness{{Pool: "api", LastSuccess: lastSuccess, InstalledEmpty: true}}
+	assertSample(freshness, true, float64(lastSuccess.UnixNano())/float64(time.Second))
+	assertSample(installedEmpty, true, 1)
 
 	current = nil
-	assertSample(false, 0)
+	assertSample(freshness, false, 0)
+	assertSample(installedEmpty, false, 0)
 }

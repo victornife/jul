@@ -96,20 +96,24 @@ func (s *Server) readDiscoveryDiagnosis(ctx context.Context, live server.LiveSna
 		if !p.RecoveredAt.IsZero() {
 			out.RecoveredAt = adminapi.Timestamp(p.RecoveredAt)
 		}
-		members.Retained = health.Total > 0 && (p.MemberSource == "previous_worker" ||
-			p.Outcome != "" && p.Outcome != upstream.DiscoveryAccepted)
+		members.Retained = (health.Total > 0 || !p.EmptyInstalledAt.IsZero()) &&
+			(p.MemberSource == "previous_worker" || p.Outcome != "" && !p.Outcome.Accepted())
 		switch p.Outcome {
 		case upstream.DiscoveryAccepted:
 			d.Code, d.Summary = adminapi.DiagnosisDiscoveryAccepted, "The worker accepted a non-empty refresh. Current member eligibility is reported separately."
 			if out.RecoveredAt != "" {
-				d.Code, d.Summary = adminapi.DiagnosisDiscoveryRecovered, "The worker accepted a non-empty refresh after a failed or empty result."
+				d.Code, d.Summary = adminapi.DiagnosisDiscoveryRecovered, "The worker recovered from a failed or non-authoritative empty refresh. Its latest accepted result contains targets."
 			}
+		case upstream.DiscoveryAcceptedEmpty:
+			d.Code, d.Summary = adminapi.DiagnosisDiscoveryAcceptedEmpty, "A complete Kubernetes refresh installed zero ready targets. New selections have no backend."
 		case upstream.DiscoveryEmpty:
 			d.Code, d.Summary = adminapi.DiagnosisDiscoveryEmpty, "The latest refresh returned no targets and did not replace serving membership."
 		case upstream.DiscoveryFailed:
 			d.Code, d.Summary = adminapi.DiagnosisDiscoveryFailed, "The latest refresh failed and did not replace serving membership."
 		case upstream.DiscoveryDenied:
 			d.Code, d.Summary = adminapi.DiagnosisDiscoveryDenied, "The installed discovery worker's guarded request was denied by egress policy."
+		case upstream.DiscoveryPermissionDenied:
+			d.Code, d.Summary = adminapi.DiagnosisDiscoveryPermissionDenied, "The Kubernetes API denied the list request. The worker did not replace serving membership."
 		default:
 			d.Code, d.Summary = adminapi.DiagnosisDiscoveryPending, "No refresh has finished for this installed worker."
 		}
@@ -140,6 +144,9 @@ func projectDiscoveryMembers(health upstream.PoolHealth) adminapi.DiagnosisDisco
 	out := adminapi.DiagnosisDiscoveryMembers{
 		Source: source, Total: health.Total, Truncated: health.Total > len(health.Members),
 		Sampled: make([]adminapi.DiagnosisDiscoveryMember, 0, len(health.Members)),
+	}
+	if !health.Discovery.EmptyInstalledAt.IsZero() {
+		out.EmptyInstalledAt = adminapi.Timestamp(health.Discovery.EmptyInstalledAt)
 	}
 	ordinary, probes := 0, 0
 	for _, m := range health.Members {

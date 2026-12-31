@@ -299,6 +299,7 @@ type K8sDiscoveryView struct {
 	Namespace             string `json:"namespace,omitempty"`
 	Service               string `json:"service,omitempty"`
 	Port                  string `json:"port,omitempty"`
+	AuthoritativeEmpty    bool   `json:"authoritative_empty,omitempty"`
 	APIServer             string `json:"api_server,omitempty"`
 	CAFile                string `json:"ca_file,omitempty"`
 	InsecureSkipTLSVerify bool   `json:"insecure_skip_tls_verify,omitempty"`

@@ -470,6 +470,7 @@ func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjecti
 					Namespace:             kd.Namespace,
 					Service:               kd.Service,
 					Port:                  kd.Port,
+					AuthoritativeEmpty:    kd.AuthoritativeEmpty,
 					APIServer:             kd.APIServer,
 					CAFile:                kd.CAFile,
 					InsecureSkipTLSVerify: kd.InsecureSkipTLSVerify,

@@ -199,16 +199,25 @@
     {
       "name": "jul_discovery_errors_total",
       "type": "counter",
-      "help": "Failed or empty service-discovery resolves, labeled by pool (last-good backends are kept).",
+      "help": "Failed or non-authoritative empty service-discovery resolves, labeled by pool (installed membership is kept).",
       "labels": [
         "pool"
       ],
       "state": "released_v1.32.0"
     },
     {
+      "name": "jul_discovery_installed_empty",
+      "type": "gauge",
+      "help": "Whether all serving schemes of this dynamic pool have authoritative empty membership installed.",
+      "labels": [
+        "pool"
+      ],
+      "state": "merged_release_pending"
+    },
+    {
       "name": "jul_discovery_last_success_timestamp_seconds",
       "type": "gauge",
-      "help": "Unix timestamp of the last non-empty result accepted by the current discovery worker; zero means unknown or never refreshed.",
+      "help": "Unix timestamp of the last result accepted by the current discovery worker; zero means unknown or never refreshed.",
       "labels": [
         "pool"
       ],

@@ -112,6 +112,9 @@ type Pool struct {
 	// checks in Y1-05, discovery refreshers in Y2-05).
 	done      chan struct{}
 	closeOnce sync.Once
+	// Serialize health-count publication with pool retirement. A draining
+	// attempt can still report its outcome but cannot write this live gauge.
+	healthMetricsMu sync.Mutex
 
 	// Discovery is an auxiliary Boundary-C worker whose policy generation can
 	// change while this backend pool stays alive for already-admitted requests.
@@ -325,6 +328,17 @@ func (p *Pool) HealthyCount() int {
 		}
 	}
 	return n
+}
+
+func (p *Pool) publishHealthyCount(hook func(string, int)) {
+	p.healthMetricsMu.Lock()
+	defer p.healthMetricsMu.Unlock()
+	select {
+	case <-p.done:
+		return
+	default:
+		hook(p.name, p.HealthyCount())
+	}
 }
 
 // Backends returns the current backend set (for inspection/representative URL).
@@ -607,7 +621,9 @@ func (p *Pool) replaceBackends(next []*Backend) bool {
 func (p *Pool) Close() {
 	p.closeOnce.Do(func() {
 		p.StopDiscovery()
+		p.healthMetricsMu.Lock()
 		close(p.done)
+		p.healthMetricsMu.Unlock()
 		p.admission.Retire()
 	})
 }
@@ -662,29 +678,34 @@ func (p *Pool) discoveryGenerationCurrent(epoch uint64) bool {
 // before StopDiscovery acquires the lock, or StopDiscovery advances the epoch
 // first and A is discarded. It can never pass the check under A and write after
 // B has fenced the worker.
-func (p *Pool) applyDiscoveryTargets(epoch uint64, targets []Target, acceptedAt time.Time) bool {
-	if p == nil {
-		return false
-	}
+func (p *Pool) applyDiscoveryTargets(epoch uint64, m discoveryMembership, acceptedAt time.Time, hooks DiscoveryHooks) bool {
 	p.discoveryMu.Lock()
 	defer p.discoveryMu.Unlock()
 	if p.discoveryEpoch.Load() != epoch {
 		return false
 	}
 	progress := &p.discoveryProgress
-	progress.Changed = p.updateTargets(targets)
-	if progress.Outcome != "" && progress.Outcome != DiscoveryAccepted {
+	progress.Changed = p.installDiscoveryMembership(m, "worker", acceptedAt)
+	if progress.Outcome != "" && !progress.Outcome.Accepted() {
 		progress.RecoveredAt = acceptedAt
 	}
 	progress.Outcome, progress.Refreshing = DiscoveryAccepted, false
+	if m.authoritativeEmpty {
+		progress.Outcome = DiscoveryAcceptedEmpty
+	}
 	progress.AcceptedAt, progress.FinishedAt = acceptedAt, acceptedAt
-	progress.MemberSource = "worker"
 	p.discoveryLastSuccess.Store(acceptedAt.UnixNano())
+	if hooks.OnBackends != nil {
+		hooks.OnBackends(p.name, len(m.targets))
+	}
+	if hooks.OnBackendsHealthy != nil {
+		p.publishHealthyCount(hooks.OnBackendsHealthy)
+	}
 	return true
 }
 
 // DiscoveryLastSuccess returns the current discovery worker's last accepted
-// non-empty result. The zero time means that worker has not accepted one.
+// result. The zero time means that worker has not accepted one.
 func (p *Pool) DiscoveryLastSuccess() time.Time {
 	if p == nil {
 		return time.Time{}

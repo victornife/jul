@@ -45,19 +45,50 @@ type Target struct {
 // source (DNS, Consul, Kubernetes). Resolve is called from a single per-pool
 // goroutine, so implementations need not be safe for concurrent use.
 type Discoverer interface {
-	// Resolve returns the current backend targets. A non-nil error (or an empty
-	// result) keeps the pool's last-good backend set in place.
+	// Resolve returns the current backend targets. Unless the provider has
+	// opted into authoritative empty results, errors and empty results both
+	// keep the last installed membership.
 	Resolve(ctx context.Context) ([]Target, error)
 	// Describe returns a short identifier for logs and diagnostics.
 	Describe() string
 }
 
-// DiscoveryHooks observe a pool's discovery refresher for metrics. Either field
-// may be nil.
+type discoveryMembership struct {
+	targets            []Target
+	authoritativeEmpty bool
+}
+
+func (m discoveryMembership) installable() bool {
+	return m.authoritativeEmpty || len(m.targets) != 0
+}
+
+func resolveDiscovery(ctx context.Context, d Discoverer) (discoveryMembership, error) {
+	ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
+	defer cancel()
+	targets, err := d.Resolve(ctx)
+	if err != nil {
+		return discoveryMembership{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return discoveryMembership{}, err
+	}
+	m := discoveryMembership{targets: targets}
+	if len(targets) == 0 {
+		if provider, ok := d.(interface{ acceptsEmptySnapshot() bool }); ok {
+			m.authoritativeEmpty = provider.acceptsEmptySnapshot()
+		}
+	}
+	return m, nil
+}
+
+// DiscoveryHooks observe a pool's discovery refresher for metrics. Hooks are
+// optional. Metric callbacks run under the worker's publication fence and must
+// not call back into discovery or the registry.
 type DiscoveryHooks struct {
-	// OnBackends is called with the new backend count after a successful resolve.
-	OnBackends func(pool string, n int)
-	// OnError is called after a failed or empty resolve.
+	// OnBackends and OnBackendsHealthy report the newly installed membership.
+	OnBackends        func(pool string, n int)
+	OnBackendsHealthy func(pool string, n int)
+	// OnError is called after a failed or non-authoritative empty resolve.
 	OnError func(pool string)
 	// Now overrides the accepted-result timestamp in deterministic tests.
 	Now func() time.Time
@@ -163,8 +194,7 @@ func (p *Pool) startDiscovery(d Discoverer, refresh time.Duration, hooks Discove
 
 // refreshOnce performs a single resolve and applies it via UpdateBackends, which
 // preserves the runtime state (in-flight count, passive cooldown) of surviving
-// backends. Errors and empty results are logged and skip the update (keep
-// last-good) so transient provider issues do not drop all backends at once.
+// backends. Errors and non-authoritative empty results skip the update.
 func (p *Pool) refreshOnce(workerCtx context.Context, epoch uint64, d Discoverer, hooks DiscoveryHooks, log *slog.Logger) {
 	if !p.startDiscoveryRead(epoch) {
 		return
@@ -172,10 +202,7 @@ func (p *Pool) refreshOnce(workerCtx context.Context, epoch uint64, d Discoverer
 	if log != nil {
 		log.Warn("discovery refresh starting", "upstream", p.name, "discoverer", d.Describe())
 	}
-	ctx, cancel := context.WithTimeout(workerCtx, discoveryTimeout)
-	defer cancel()
-
-	targets, err := d.Resolve(ctx)
+	membership, err := resolveDiscovery(workerCtx, d)
 	// A policy-generation change may cancel an in-flight provider request. Even
 	// if the provider ignores cancellation and returns later, its A-generation
 	// result must never overwrite the B-generation backend view.
@@ -183,14 +210,11 @@ func (p *Pool) refreshOnce(workerCtx context.Context, epoch uint64, d Discoverer
 		return
 	}
 	if log != nil {
-		log.Warn("discovery refresh completed", "upstream", p.name, "targets", len(targets), "error", err)
+		log.Warn("discovery refresh completed", "upstream", p.name, "targets", len(membership.targets), "error", err)
 	}
 	if err != nil {
-		if !p.finishDiscoveryRead(epoch, err) {
+		if !p.finishDiscoveryRead(epoch, err, hooks.OnError) {
 			return
-		}
-		if hooks.OnError != nil {
-			hooks.OnError(p.name)
 		}
 		if log != nil {
 			log.Warn("discovery resolve failed; keeping last-good backends",
@@ -198,12 +222,9 @@ func (p *Pool) refreshOnce(workerCtx context.Context, epoch uint64, d Discoverer
 		}
 		return
 	}
-	if len(targets) == 0 {
-		if !p.finishDiscoveryRead(epoch, nil) {
+	if !membership.installable() {
+		if !p.finishDiscoveryRead(epoch, nil, hooks.OnError) {
 			return
-		}
-		if hooks.OnError != nil {
-			hooks.OnError(p.name)
 		}
 		if log != nil {
 			log.Warn("discovery returned no targets; keeping last-good backends",
@@ -216,11 +237,8 @@ func (p *Pool) refreshOnce(workerCtx context.Context, epoch uint64, d Discoverer
 	if hooks.Now != nil {
 		acceptedAt = hooks.Now()
 	}
-	if !p.applyDiscoveryTargets(epoch, targets, acceptedAt) {
-		return
-	}
-	if hooks.OnBackends != nil {
-		hooks.OnBackends(p.name, len(targets))
+	if p.applyDiscoveryTargets(epoch, membership, acceptedAt, hooks) && membership.authoritativeEmpty && log != nil {
+		log.Info("discovery installed authoritative empty membership", "upstream", p.name, "discoverer", d.Describe())
 	}
 }
 

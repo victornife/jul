@@ -29,6 +29,9 @@ func renderDiscoveryFinding(w io.Writer, d adminapi.Diagnosis) {
 	}
 	if m := f.Membership; m != nil {
 		fmt.Fprintf(w, "  Members: %d (%s); retained: %t\n", m.Total, m.Source, m.Retained)
+		if m.EmptyInstalledAt != "" {
+			fmt.Fprintf(w, "  Authoritative empty membership installed at %s\n", m.EmptyInstalledAt)
+		}
 		if m.OrdinaryEligible != nil && m.ProbeEligible != nil {
 			fmt.Fprintf(w, "  Eligible: %d ordinary, %d recovery probe\n", *m.OrdinaryEligible, *m.ProbeEligible)
 		} else if m.Eligible != nil {

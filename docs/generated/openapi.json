@@ -10209,6 +10209,9 @@
                     "type": "integer",
                     "format": "int64"
                   },
+                  "empty_installed_at": {
+                    "type": "string"
+                  },
                   "ordinary_eligible": {
                     "type": "integer",
                     "format": "int64"
@@ -13594,6 +13597,9 @@
                       "properties": {
                         "api_server": {
                           "type": "string"
+                        },
+                        "authoritative_empty": {
+                          "type": "boolean"
                         },
                         "ca_file": {
                           "type": "string"

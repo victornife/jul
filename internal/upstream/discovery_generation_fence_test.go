@@ -6,6 +6,7 @@ package upstream
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +31,47 @@ type immediateDiscoverer struct{ targets []Target }
 
 func (d immediateDiscoverer) Resolve(context.Context) ([]Target, error) { return d.targets, nil }
 func (immediateDiscoverer) Describe() string                            { return "immediate" }
+
+type authoritativeEmptyDiscoverer struct{ immediateDiscoverer }
+
+func (authoritativeEmptyDiscoverer) acceptsEmptySnapshot() bool { return true }
+
+func TestLateAuthoritativeEmptyCannotWithdrawNewWorkerMembership(t *testing.T) {
+	p, err := NewPool(discoveryCfg("kubernetes", ""), "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	oldCtx, oldEpoch := p.beginDiscoveryGeneration("kubernetes", 11)
+	resolved, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var oldPublished atomic.Bool
+	go func() {
+		defer close(done)
+		p.refreshOnce(oldCtx, oldEpoch, authoritativeEmptyDiscoverer{}, DiscoveryHooks{
+			Now: func() time.Time {
+				close(resolved)
+				<-resume
+				return time.Now()
+			},
+			OnBackends: func(string, int) { oldPublished.Store(true) },
+		}, nil)
+	}()
+	defer close(resume)
+	select {
+	case <-resolved:
+	case <-time.After(time.Second):
+		t.Fatal("old result did not reach publication")
+	}
+	newCtx, newEpoch := p.beginDiscoveryGeneration("kubernetes", 12)
+	p.refreshOnce(newCtx, newEpoch, immediateDiscoverer{targets: []Target{{Address: "127.0.0.1:8081"}}}, DiscoveryHooks{}, nil)
+	// Advance the old goroutine all the way through its publication attempt.
+	resume <- struct{}{}
+	<-done
+	h, _ := p.Snapshot().ReadDiscoveryHealth(4)
+	if h.Total != 1 || h.Discovery.Outcome != DiscoveryAccepted || !h.Discovery.EmptyInstalledAt.IsZero() || oldPublished.Load() {
+		t.Fatalf("retired worker changed membership or telemetry: %+v", h)
+	}
+}
 
 func TestDiscoveryResultFromRetiredEgressGenerationCannotOverwriteNewGeneration(t *testing.T) {
 	p, err := NewPool(config.UpstreamConfig{

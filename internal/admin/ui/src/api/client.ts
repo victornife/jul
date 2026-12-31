@@ -1093,6 +1093,7 @@ export const AppProjectionSchema = z.object({
       api_server: z.string().optional(),
       ca_file: z.string().optional(),
       insecure_skip_tls_verify: z.boolean().optional(),
+      authoritative_empty: z.boolean().optional(),
       has_token: z.boolean().optional(),
     })
     .optional(),
@@ -3582,6 +3583,7 @@ export type DiscoveryPatch = {
     api_server?: string;
     ca_file?: string;
     insecure_skip_tls_verify?: boolean;
+    authoritative_empty?: boolean;
   };
 };
 
