@@ -9,6 +9,12 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ## [Unreleased]
 
+### Added
+
+- [`jul route-assert`](docs/cli.md#jul-route-assert) runs checked-in routing
+  expectations against explicit candidate TOML in CI without starting Jul
+  or resolving secrets (#878).
+
 ### Fixed
 
 - Flag unsupported NGINX upstream `backup` options in plain import diagnostics

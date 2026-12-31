@@ -359,13 +359,16 @@ func validateDiscovery(d *DiscoveryConfig, where string) []error {
 // rejection, or it is unusable and the emergency path disappears. `jul lint`
 // reports it as an error instead. Self-contradictory combinations are still
 // hard errors, and those come from backendtls.Validate.
-func validateBackendTLS(c *BackendTLSConfig, where string) []error {
+func validateBackendTLS(c *BackendTLSConfig, where string, checkFiles bool) []error {
 	if c == nil {
 		return nil
 	}
 	var errs []error
 	for _, err := range backendtls.Validate(c.Options()) {
 		errs = append(errs, fmt.Errorf("%s.%v", where, err))
+	}
+	if !checkFiles {
+		return errs
 	}
 	for _, f := range []struct {
 		field, path string

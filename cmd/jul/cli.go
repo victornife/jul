@@ -58,6 +58,8 @@ func dispatchSubcommand(args []string) (handled bool, code int) {
 		return true, cmdServe(args[1:])
 	case "check":
 		return true, cmdCheck(args[1:])
+	case "route-assert":
+		return true, cmdRouteAssert(args[1:])
 	case "healthcheck":
 		return true, cmdHealthcheck(args[1:])
 	case "import":

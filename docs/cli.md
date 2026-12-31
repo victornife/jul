@@ -139,6 +139,22 @@ guarantee.
 Exit codes: `0` checks passed, `1` validation/runtime check failed, `2` invalid
 flags or usage. Legacy `jul --check` remains supported.
 
+## `jul route-assert`
+
+Check route selection against an explicit unresolved TOML candidate and a local
+fixture suite. This never runs handlers, connects to a server, or resolves
+secrets. Use `listen` in a fixture case when more than one HTTP listener can
+take the request.
+
+```bash
+jul route-assert --config candidate.toml --fixtures assertions.toml --json
+```
+
+Exit `0` means all cases passed, `1` means a routing assertion did not match,
+and `2` means input was invalid or the result was indeterminate. See the
+[route assertions guide](route-assertions.md) for the fixture schema, JSON
+contract, file-owned CI example, and managed candidate export.
+
 ## `jul doctor`
 
 Runs deterministic, read-only checks for configuration, configured files and

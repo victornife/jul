@@ -21,7 +21,7 @@ import (
 
 // validateLocation checks a single location for a valid, unambiguous action and
 // that any referenced resources are well-formed.
-func validateLocation(loc LocationConfig, where string, upstreamNames map[string]int, plugins map[string]PluginConfig) []error {
+func validateLocation(loc LocationConfig, where string, upstreamNames map[string]int, plugins map[string]PluginConfig, checkFiles bool) []error {
 	var errs []error
 	errs = append(errs, validateLocationValues(loc, where)...)
 	errs = append(errs, validateMIME(loc.MIME, where)...)
@@ -92,7 +92,7 @@ func validateLocation(loc LocationConfig, where string, upstreamNames map[string
 	}
 
 	if loc.GRPCTranscode != nil {
-		errs = append(errs, validateGRPCTranscode(loc.GRPCTranscode, where+".grpc_transcode", upstreamNames)...)
+		errs = append(errs, validateGRPCTranscode(loc.GRPCTranscode, where+".grpc_transcode", upstreamNames, checkFiles)...)
 	}
 
 	// Handler plugin action must reference a "handler" plugin; per-location
@@ -210,7 +210,7 @@ func validateLocationCachePolicy(loc LocationConfig, where string) []error {
 // (descriptor_set file or use_reflection) must be configured. The descriptor
 // file's existence is checked here; parsing it (which needs the protobuf runtime
 // compiled in with the "grpc" tag) happens at handler build time.
-func validateGRPCTranscode(g *GRPCTranscodeConfig, where string, upstreamNames map[string]int) []error {
+func validateGRPCTranscode(g *GRPCTranscodeConfig, where string, upstreamNames map[string]int, checkFiles bool) []error {
 	if g == nil {
 		return nil
 	}
@@ -226,7 +226,7 @@ func validateGRPCTranscode(g *GRPCTranscodeConfig, where string, upstreamNames m
 	case g.DescriptorSet != "" && g.UseReflection:
 		errs = append(errs, fmt.Errorf("%s: descriptor_set and use_reflection are mutually exclusive", where))
 	}
-	if g.DescriptorSet != "" {
+	if g.DescriptorSet != "" && checkFiles {
 		if info, err := os.Stat(g.DescriptorSet); err != nil {
 			errs = append(errs, fmt.Errorf("%s: descriptor_set %q: %v", where, g.DescriptorSet, err))
 		} else if info.IsDir() {
@@ -296,7 +296,7 @@ func EffectivePluginMemoryPages(limit Size) (uint32, error) {
 // one module source (path or inline), a readable path when given, sane limits,
 // and that the fetch capability comes with an allowed-hosts allowlist. Whether
 // the "wasm" build tag is compiled in is reported when the plugin set is built.
-func validatePlugins(plugins map[string]PluginConfig) []error {
+func validatePlugins(plugins map[string]PluginConfig, checkFiles bool) []error {
 	var errs []error
 	for name, p := range plugins {
 		where := fmt.Sprintf("[plugins.%s]", name)
@@ -331,7 +331,7 @@ func validatePlugins(plugins map[string]PluginConfig) []error {
 		case !hasPath && !hasInline:
 			errs = append(errs, fmt.Errorf("%s: a module source is required (set path or inline)", where))
 		}
-		if hasPath {
+		if hasPath && checkFiles {
 			if info, err := os.Stat(p.Path); err != nil {
 				errs = append(errs, fmt.Errorf("%s: path %q: %v", where, p.Path, err))
 			} else if info.IsDir() {

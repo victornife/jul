@@ -240,7 +240,7 @@ func TestValidateClientAuth(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		errs := validateClientAuth(tc.ca, "test.ca")
+		errs := validateClientAuth(tc.ca, "test.ca", true)
 		if tc.wantErr {
 			if len(errs) == 0 {
 				t.Errorf("%s: expected error", tc.name)
