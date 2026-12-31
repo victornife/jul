@@ -389,6 +389,8 @@ jul completion fish > ~/.config/fish/completions/jul.fish    # installed
   and default.
 - Explore **[examples/](../examples/)** for runnable configs: JWT auth, gRPC
   transcoding, WASM plugins, ACME auto-HTTPS, and more.
+- Publishing apps that already run under Docker Compose? Follow the
+  **[Compose gateway example](../examples/compose-gateway/README.md)**.
 - Review **[Deployment](deployment.md)** to run Jul.IA as a systemd or Windows
   service.
 - Hit a snag? See **[Troubleshooting](troubleshooting.md)** for common first-run

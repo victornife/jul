@@ -314,6 +314,9 @@ docker run --rm \
 
 ### Deployment variants and operations
 
+- To publish apps that already run under Docker Compose behind one Jul
+  container, follow the
+  [Compose gateway example](../examples/compose-gateway/README.md).
 - For a **read-only** config, bind-mount your config file read-only:
   `-v /host/server.toml:/etc/jul/server.toml:ro` and skip the `jul-config`
   volume. Your file must enable `[admin]` for the `HEALTHCHECK` to pass, or

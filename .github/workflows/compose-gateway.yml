@@ -1,0 +1,51 @@
+name: Compose gateway example
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/compose-gateway.yml'
+      - 'examples/compose-gateway/**'
+      - 'Dockerfile'
+      - 'cmd/jul/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/compose-gateway.yml'
+      - 'examples/compose-gateway/**'
+      - 'Dockerfile'
+      - 'cmd/jul/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compose-gateway-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compose-gateway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Record Docker runtime
+        run: docker version && docker compose version
+      - name: Exercise the two-app topology
+        env:
+          # Same digest-pinned images through a mirror, avoiding Docker Hub rate limits.
+          JUL_DOCKERHUB_MIRROR: mirror.gcr.io
+        run: |
+          go_image=$(sed -n 's/^FROM \(golang:[^ ]*\).*/\1/p' Dockerfile | head -n1)
+          docker build \
+            --build-arg "BUILDKIT_SYNTAX=${JUL_DOCKERHUB_MIRROR}/docker/dockerfile:1" \
+            --build-context "${go_image}=docker-image://${JUL_DOCKERHUB_MIRROR}/library/${go_image}" \
+            -t jul-compose-gateway:ci .
+          JUL_SMOKE_IMAGE=jul-compose-gateway:ci examples/compose-gateway/smoke.sh

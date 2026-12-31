@@ -9,6 +9,12 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ## [Unreleased]
 
+### Added
+
+- Add a runnable Docker Compose example that publishes two existing apps through
+  one Jul gateway with TLS, loopback-only Console access and recreation checks
+  (#879).
+
 ### Fixed
 
 - Flag unsupported NGINX upstream `backup` options in plain import diagnostics
