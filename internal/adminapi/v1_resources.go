@@ -113,8 +113,8 @@ type UpstreamBackend struct {
 	Network string `json:"network"`
 	Weight  int    `json:"weight"`
 	// State is the runtime eligibility: available, circuit_open,
-	// circuit_half_open, health_unhealthy or at_capacity. It is empty when the
-	// runtime has not reported on this backend.
+	// circuit_half_open, health_unhealthy, at_capacity or maintenance. It is
+	// empty when the runtime has not reported on this backend.
 	State string `json:"state,omitempty"`
 	// InFlight is the current request count for this backend.
 	InFlight int64 `json:"in_flight"`

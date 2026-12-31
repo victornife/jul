@@ -938,7 +938,7 @@ func backendsToServers(backends []*Backend) []config.UpstreamServer {
 		if b.Network == NetworkUnix {
 			addr = "unix:" + addr
 		}
-		servers = append(servers, config.UpstreamServer{Address: addr, Weight: b.Weight()})
+		servers = append(servers, config.UpstreamServer{Address: addr, Weight: b.Weight(), Maintenance: b.Maintenance()})
 	}
 	return servers
 }

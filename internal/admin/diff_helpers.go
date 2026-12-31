@@ -1605,7 +1605,15 @@ func diffUpstreamFields(name string, b, a *config.UpstreamConfig, d *ConfigDiff)
 		if _, ok := bb[addr]; !ok {
 			d.add(DiffEntry{Kind: "upstream", Name: name, After: addr, Detail: "Add backend " + addr + " to " + name}, "upstream "+name+" backend "+addr)
 		} else if bb[addr] != ab[addr] {
-			d.mod(DiffEntry{Kind: "upstream", Name: name, Before: fmt.Sprintf("%s weight=%d", addr, bb[addr]), After: fmt.Sprintf("%s weight=%d", addr, ab[addr]), Detail: "Change weight of backend " + addr + " in " + name}, "upstream "+name+" backend "+addr)
+			detail := "Change weight of backend " + addr + " in " + name
+			if bb[addr].Maintenance != ab[addr].Maintenance {
+				if ab[addr].Maintenance {
+					detail = "Drain backend " + addr + " in " + name + " for maintenance"
+				} else {
+					detail = "Return backend " + addr + " in " + name + " to service"
+				}
+			}
+			d.mod(DiffEntry{Kind: "upstream", Name: name, Before: backendSummary(bb[addr]), After: backendSummary(ab[addr]), Detail: detail}, "upstream "+name+" backend "+addr)
 		}
 	}
 	for _, addr := range sortedKeys(bb) {
@@ -1762,16 +1770,23 @@ func diffDiscoveryFields(name string, b, a *config.DiscoveryConfig, d *ConfigDif
 	}
 }
 
-func backendSet(servers []config.UpstreamServer) map[string]int {
-	m := make(map[string]int, len(servers))
+func backendSet(servers []config.UpstreamServer) map[string]config.UpstreamServer {
+	m := make(map[string]config.UpstreamServer, len(servers))
 	for _, s := range servers {
-		w := s.Weight
-		if w == 0 {
-			w = 1
+		if s.Weight == 0 {
+			s.Weight = 1
 		}
-		m[s.Address] = w
+		m[s.Address] = s
 	}
 	return m
+}
+
+func backendSummary(s config.UpstreamServer) string {
+	out := fmt.Sprintf("%s weight=%d", s.Address, s.Weight)
+	if s.Maintenance {
+		out += " maintenance"
+	}
+	return out
 }
 
 func discoveryType(d *config.DiscoveryConfig) string {

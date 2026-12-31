@@ -11869,6 +11869,9 @@
               "eligible": {
                 "type": "boolean"
               },
+              "maintenance": {
+                "type": "boolean"
+              },
               "probe_direct_fail_since": {
                 "type": "string"
               },
@@ -13812,6 +13815,9 @@
                 "location_index": {
                   "type": "integer",
                   "format": "int64"
+                },
+                "maintenance": {
+                  "type": "boolean"
                 },
                 "match_ordinal": {
                   "type": "integer",

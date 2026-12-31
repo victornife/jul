@@ -1119,7 +1119,7 @@
     {
       "name": "jul_upstream_circuit_state",
       "type": "gauge",
-      "help": "Backends per circuit state, labeled by pool and state (available/circuit_open/circuit_half_open/health_unhealthy/at_capacity).",
+      "help": "Backends per circuit state, labeled by pool and state (available/circuit_open/circuit_half_open/health_unhealthy/at_capacity/maintenance).",
       "labels": [
         "pool",
         "state"

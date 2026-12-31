@@ -418,7 +418,7 @@ unassigned, and for anything that looks like an invented encoding.
 
 Every pool in configuration order, with each backend's configured `weight` and
 its live `state` (`available`, `circuit_open`, `circuit_half_open`,
-`health_unhealthy`, `at_capacity`) and `in_flight` count.
+`health_unhealthy`, `at_capacity`, `maintenance`) and `in_flight` count.
 
 The collection is built from the **configuration** and then enriched with
 runtime state joined by name, rather than being read out of the runtime's own

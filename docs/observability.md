@@ -285,7 +285,7 @@ or actual-memory measurement. See the
 | `jul_upstream_pending_requests` | Gauge | `pool` | Released `v2.0.0` | Requests currently waiting for an admission slot, labeled by pool. |
 | `jul_upstream_connections` | Gauge | `pool` | Released `v2.0.0` | Physical connections currently open to a pool's backends, labeled by pool. |
 | `jul_upstream_backends_eligible` | Gauge | `pool` | Released `v2.0.0` | Backends currently able to take a request, labeled by pool. |
-| `jul_upstream_circuit_state` | Gauge | `pool`, `state` | Released `v2.0.0` | Backends per circuit state, labeled by pool and state (available/circuit_open/circuit_half_open/health_unhealthy/at_capacity). |
+| `jul_upstream_circuit_state` | Gauge | `pool`, `state` | Released `v2.0.0` | Backends per circuit state, labeled by pool and state (available/circuit_open/circuit_half_open/health_unhealthy/at_capacity/maintenance). |
 | `jul_upstream_admission_rejected_total` | Counter | `pool`, `reason` | Released `v2.0.0` | Requests refused before reaching a backend, labeled by pool and bounded reason. |
 | `jul_upstream_retry_attempts_total` | Counter | `outcome`, `pool` | Released `v2.0.0` | Retry attempts, labeled by pool and the bounded outcome that ended the sequence. |
 | `jul_upstream_retry_budget_denied_total` | Counter | `pool` | Released `v2.0.0` | Retries suppressed because the pool's retry budget was spent, labeled by pool. |

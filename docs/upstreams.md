@@ -129,6 +129,7 @@ concurrency and full command with the results.
 - [Disabling verification](#disabling-verification)
 - [Where the policy may be declared](#where-the-policy-may-be-declared)
 - [Reload behaviour](#reload-behaviour)
+- [Member maintenance](#member-maintenance)
 - [Health checks and backend trust](#health-checks-and-backend-trust)
 
 ## Pool basics
@@ -934,6 +935,65 @@ lifecycle fingerprint digests the **contents** of `ca_file`, `client_cert` and
 configuration, is therefore detected correctly — even while the action remains a
 restart. Detection and action are separable, and getting detection right early
 costs nothing. See [reload-semantics.md](reload-semantics.md).
+
+## Member maintenance
+
+Add `maintenance` to one static member to take it out of rotation before you
+patch or restart it:
+
+```toml
+[[upstreams]]
+name = "app"
+servers = [
+  "10.0.0.11:8080 maintenance",
+  "10.0.0.12:8080",
+]
+```
+
+The table form is `{ address = "10.0.0.11:8080", maintenance = true }`.
+
+**Who writes it.** The intent lives in configuration, so it follows the
+configuration authority you already use. A file-owned node: edit the file and
+reload. A managed node: use **Apps → Drain / Resume** in the Console, or the
+`upstream_set_member_maintenance` patch operation, then review and apply:
+
+```json
+{ "op": "upstream_set_member_maintenance", "upstream": "app",
+  "address": "10.0.0.11:8080", "maintenance": true }
+```
+
+Because it is configuration, it survives restarts and unrelated reloads, and
+rolling back to an earlier revision restores that revision's intent.
+
+**Walkthrough.**
+
+1. Apply the drain. From that moment no new request, retry, queued request or
+   affinity key is sent to the member; hashed keys move to the remaining members
+   and return after you resume.
+2. Watch the member in **Apps**, `GET /api/v1/upstreams` or
+   `GET /api/v1/diagnose`: `state` is `maintenance` and `in_flight` counts the
+   exchanges admitted before the drain that are still running.
+3. When `in_flight` reaches `0`, stop or patch the instance.
+4. Remove `maintenance` (or choose **Resume**). The member keeps its identity,
+   in-flight accounting and circuit history. Resume does not override health
+   checks or an open circuit.
+
+**Limits.**
+
+- Jul never cuts an admitted exchange. Server-sent events, gRPC streams,
+  WebSocket and other upgraded connections count until they end, so a long-lived
+  one can keep `in_flight` above zero indefinitely. Close it at the application.
+- If every member is in maintenance, requests fail with the same gateway error as
+  a pool with no eligible backend. Jul never falls back to a drained member.
+- Change only the drain state while a drain is in progress. A change that also
+  rebuilds the pool, such as a new strategy or `backend_tls` policy, starts new
+  counters while earlier exchanges finish on the old pool.
+- Active health checks keep probing a drained member.
+- Static members only: it is rejected with `[upstreams.discovery]`, and the
+  drained address must be listed once in the pool.
+- Qualified for HTTP reverse-proxy pools. L4 `[[stream]]` drain is not yet
+  qualified.
+- The state is per Jul process. Drain each instance of a fleet separately.
 
 ## Health checks and backend trust
 

@@ -31,6 +31,7 @@ const BACKEND_STATE_LABEL: Record<BackendState, string> = {
   circuit_half_open: "circuit half-open — being probed for recovery",
   health_unhealthy: "unhealthy — active health checks are failing",
   at_capacity: "at capacity — max_active_per_backend reached",
+  maintenance: "maintenance — withdrawn by configuration; admitted requests may finish",
 };
 
 const BACKEND_STATE_COLOUR: Record<BackendState, string> = {
@@ -39,6 +40,7 @@ const BACKEND_STATE_COLOUR: Record<BackendState, string> = {
   circuit_half_open: "bg-jul-warning",
   health_unhealthy: "bg-jul-danger",
   at_capacity: "bg-jul-warning",
+  maintenance: "bg-jul-warning",
 };
 
 function HealthDot({ state }: { readonly state: BackendState | undefined }) {

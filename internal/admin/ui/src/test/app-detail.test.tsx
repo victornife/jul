@@ -157,6 +157,44 @@ describe("AppDetail one-operation handoff", () => {
     });
   });
 
+  it("drains a member through the same preview", async () => {
+    render(<AppDetail app={app()} onClose={() => undefined} />, { wrapper: Wrapper });
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Drain →" })[0] as HTMLButtonElement);
+    await waitFor(() => {
+      expect(requests[0]).toEqual([
+        {
+          op: "upstream_set_member_maintenance",
+          upstream: "api",
+          address: "10.0.0.1:8080",
+          maintenance: true,
+        },
+      ]);
+    });
+  });
+
+  it("offers resume for a member in maintenance", async () => {
+    const drained = app();
+    const backends = drained.backends.map((backend, index) =>
+      index === 0 ? { ...backend, state: "maintenance" as const } : backend,
+    );
+    render(<AppDetail app={{ ...drained, backends }} onClose={() => undefined} />, {
+      wrapper: Wrapper,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Resume →" }));
+    await waitFor(() => {
+      expect(requests[0]).toEqual([
+        {
+          op: "upstream_set_member_maintenance",
+          upstream: "api",
+          address: "10.0.0.1:8080",
+          maintenance: false,
+        },
+      ]);
+    });
+  });
+
   it("does not expose manual backend mutation for a discovery-owned pool", () => {
     render(
       <AppDetail

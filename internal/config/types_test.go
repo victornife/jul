@@ -5,6 +5,8 @@ package config
 
 import (
 	"bytes"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -152,6 +154,34 @@ func TestUpstreamServerMarshalTextWithWeight(t *testing.T) {
 	}
 	if string(b) != "127.0.0.1:3000 weight=5" {
 		t.Fatalf("marshal = %q, want 127.0.0.1:3000 weight=5", b)
+	}
+}
+
+func TestUpstreamServerMaintenanceOption(t *testing.T) {
+	var u UpstreamServer
+	if err := u.UnmarshalText([]byte("127.0.0.1:3000 maintenance weight=5")); err != nil {
+		t.Fatal(err)
+	}
+	if want := (UpstreamServer{Address: "127.0.0.1:3000", Weight: 5, Maintenance: true}); u != want {
+		t.Fatalf("parsed %+v, want %+v", u, want)
+	}
+	if b, _ := u.MarshalText(); string(b) != "127.0.0.1:3000 weight=5 maintenance" {
+		t.Fatalf("marshal = %q", b)
+	}
+
+	member := UpstreamServer{Address: "127.0.0.1:3000", Maintenance: true}
+	for name, tc := range map[string]struct {
+		up   UpstreamConfig
+		want string
+	}{
+		"static":    {up: UpstreamConfig{Servers: []UpstreamServer{member}}},
+		"discovery": {up: UpstreamConfig{Servers: []UpstreamServer{member}, Discovery: &DiscoveryConfig{Type: "dns"}}, want: "static members only"},
+		"duplicate": {up: UpstreamConfig{Servers: []UpstreamServer{member, {Address: member.Address}}}, want: "listed once"},
+	} {
+		got := errors.Join(validateUpstreamValues(tc.up, "upstreams[0]")...)
+		if (got == nil) != (tc.want == "") || (got != nil && !strings.Contains(got.Error(), tc.want)) {
+			t.Errorf("%s: error = %v, want %q", name, got, tc.want)
+		}
 	}
 }
 

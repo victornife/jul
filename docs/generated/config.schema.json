@@ -3853,6 +3853,10 @@
                       "description": "Address is the backend's host:port (or unix socket path)",
                       "type": "string"
                     },
+                    "maintenance": {
+                      "description": "Maintenance withdraws the member from new selections while its admitted exchanges finish",
+                      "type": "boolean"
+                    },
                     "weight": {
                       "description": "Weight biases backend selection under weighted-round-robin; higher values receive proportionally more requests",
                       "type": "integer",

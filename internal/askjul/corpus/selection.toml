@@ -801,6 +801,7 @@ prefix = "upstreams"
 split = ["Retry", "Admission and overload control"]
 exclude = [
   "Contents",
+  "Member maintenance",
   "Requests versus sockets",
   "Passive-health attribution",
   "Reload",

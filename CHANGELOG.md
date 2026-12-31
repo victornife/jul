@@ -9,6 +9,14 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ## [Unreleased]
 
+### Added
+
+- Put a static upstream member into maintenance with the `maintenance` member
+  option or **Apps → Drain** in the Console: it receives no new requests or
+  retries while admitted exchanges finish, and reports state `maintenance` with
+  its in-flight count. See
+  [member maintenance](docs/upstreams.md#member-maintenance) (#877).
+
 ### Fixed
 
 - Flag unsupported NGINX upstream `backup` options in plain import diagnostics

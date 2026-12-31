@@ -452,6 +452,7 @@ may have tripped it, or it may simply be full — and collapsing those into
 | `circuit_half_open` | amber | Recovering. A limited number of probe requests are allowed through to test it. |
 | `health_unhealthy` | red | Ejected by an active health check. |
 | `at_capacity` | amber | Healthy, but already at `max_active_per_backend`. |
+| `maintenance` | amber | Withdrawn by configuration ([member maintenance](upstreams.md#member-maintenance)). Outranks every other state. |
 | *(absent)* | grey | **Unknown** — no live status yet, e.g. the pool is configured but not routed. |
 
 Unknown is deliberately distinct from failing: a backend nobody has observed is

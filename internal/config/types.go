@@ -118,8 +118,8 @@ func (s Size) String() string {
 }
 
 // UnmarshalText lets an upstream server be written as a bare address string
-// ("127.0.0.1:3000") with an optional weight suffix
-// ("127.0.0.1:3000 weight=5"). Using TextUnmarshaler keeps decoding on the
+// ("127.0.0.1:3000") with optional suffixes
+// ("127.0.0.1:3000 weight=5 maintenance"). Using TextUnmarshaler keeps decoding on the
 // stable go-toml path (array-of-strings) rather than the unstable custom
 // unmarshaler interface.
 func (u *UpstreamServer) UnmarshalText(text []byte) error {
@@ -130,9 +130,13 @@ func (u *UpstreamServer) UnmarshalText(text []byte) error {
 	u.Address = fields[0]
 	u.Weight = 1
 	for _, f := range fields[1:] {
+		if f == "maintenance" {
+			u.Maintenance = true
+			continue
+		}
 		key, val, ok := strings.Cut(f, "=")
 		if !ok || key != "weight" {
-			return fmt.Errorf("invalid upstream server option %q (want weight=N)", f)
+			return fmt.Errorf("invalid upstream server option %q (want weight=N or maintenance)", f)
 		}
 		w, err := strconv.Atoi(val)
 		if err != nil || w < 1 {
@@ -144,11 +148,19 @@ func (u *UpstreamServer) UnmarshalText(text []byte) error {
 }
 
 // MarshalText implements encoding.TextMarshaler so an upstream server marshals
-// back to its bare-address form, appending "weight=N" only for non-default
-// weights.
+// back to its bare-address form, appending only non-default options.
 func (u UpstreamServer) MarshalText() ([]byte, error) {
+	return []byte(u.String()), nil
+}
+
+// String is the member's configuration spelling.
+func (u UpstreamServer) String() string {
+	out := u.Address
 	if u.Weight > 1 {
-		return []byte(fmt.Sprintf("%s weight=%d", u.Address, u.Weight)), nil
+		out += fmt.Sprintf(" weight=%d", u.Weight)
 	}
-	return []byte(u.Address), nil
+	if u.Maintenance {
+		out += " maintenance"
+	}
+	return out
 }

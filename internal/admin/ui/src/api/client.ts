@@ -1020,6 +1020,7 @@ export const BackendStateSchema = z.enum([
   "circuit_half_open",
   "health_unhealthy",
   "at_capacity",
+  "maintenance",
 ]);
 export type BackendState = z.infer<typeof BackendStateSchema>;
 
@@ -3402,6 +3403,12 @@ export type ConfigPatch =
   | { op: "route_rename"; listen: string; server_names: string[]; new_server_names: string[] }
   | { op: "upstream_add_backend"; upstream: string; address: string; weight?: number }
   | { op: "upstream_remove_backend"; upstream: string; address: string }
+  | {
+      op: "upstream_set_member_maintenance";
+      upstream: string;
+      address: string;
+      maintenance: boolean;
+    }
   | { op: "upstream_set_strategy"; upstream: string; strategy: string; hash?: HashPatch }
   | {
       op: "upstream_set_websocket_protocol";

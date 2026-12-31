@@ -894,6 +894,7 @@ func upstreamEntries() []Entry {
 		"upstreams.*.name",
 		"upstreams.*.servers.*.address",
 		"upstreams.*.servers.*.weight",
+		"upstreams.*.servers.*.maintenance",
 		"upstreams.*.strategy",
 	)
 	out = append(out, hot("upstreams.*.websocket_upstream_protocol", SubProxyPass, reasonHandlerRebuild))
