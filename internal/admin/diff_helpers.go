@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/lifecycle"
 )
 
 type serverWrapper struct {
@@ -1747,7 +1748,13 @@ func diffDiscoveryFields(name string, b, a *config.DiscoveryConfig, d *ConfigDif
 			d.mod(DiffEntry{Kind: "upstream", Name: name, Before: orNone(b.Kubernetes.Port), After: orNone(a.Kubernetes.Port), Detail: "Change Kubernetes port of " + name}, "upstream "+name+" k8s port")
 		}
 		if b.Kubernetes.AuthoritativeEmpty != a.Kubernetes.AuthoritativeEmpty {
-			d.mod(DiffEntry{Kind: "upstream", Name: name, Before: strconv.FormatBool(b.Kubernetes.AuthoritativeEmpty), After: strconv.FormatBool(a.Kubernetes.AuthoritativeEmpty), Detail: "Change whether Kubernetes can withdraw all backends of " + name}, "upstream "+name+" k8s authoritative empty")
+			d.mod(DiffEntry{
+				Kind: "upstream", Name: name,
+				Before: strconv.FormatBool(b.Kubernetes.AuthoritativeEmpty), After: strconv.FormatBool(a.Kubernetes.AuthoritativeEmpty),
+				Detail:         "Change whether Kubernetes can withdraw all backends of " + name,
+				LifecycleClass: lifecycle.HotReloadClass.String(),
+			}, "upstream "+name+" k8s authoritative empty")
+			d.cover("upstreams.*.discovery.kubernetes.authoritative_empty")
 		}
 		if b.Kubernetes.APIServer != a.Kubernetes.APIServer {
 			d.mod(DiffEntry{Kind: "upstream", Name: name, Before: orNone(b.Kubernetes.APIServer), After: orNone(a.Kubernetes.APIServer), Detail: "Change Kubernetes API server of " + name}, "upstream "+name+" k8s api_server")

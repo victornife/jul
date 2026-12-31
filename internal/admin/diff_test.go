@@ -508,6 +508,39 @@ func TestDiffUpstreamHealthAndDiscovery(t *testing.T) {
 	}
 }
 
+func TestDiffKubernetesWithdrawalPolicy(t *testing.T) {
+	configured := func(enabled bool) *config.Config {
+		return &config.Config{Upstreams: []config.UpstreamConfig{{
+			Name: "api",
+			Discovery: &config.DiscoveryConfig{
+				Type:       "kubernetes",
+				Kubernetes: &config.KubernetesDiscovery{Namespace: "workloads", Service: "api", AuthoritativeEmpty: enabled},
+			},
+		}}}
+	}
+	const detail = "Change whether Kubernetes can withdraw all backends of api"
+	for _, tc := range []struct {
+		old, new      bool
+		before, after string
+	}{
+		{false, true, "false", "true"},
+		{true, false, "true", "false"},
+	} {
+		d := diffConfigs(configured(tc.old), configured(tc.new))
+		if len(d.Modifications) != 1 {
+			t.Fatalf("want one withdrawal change, got %+v", d.Modifications)
+		}
+		change := d.Modifications[0]
+		if change.Detail != detail || change.Name != "api" || change.Before != tc.before || change.After != tc.after ||
+			change.LifecycleClass != lifecycle.HotReloadClass.String() {
+			t.Errorf("preview must explain the hot-reloadable withdrawal change for api: %+v", change)
+		}
+	}
+	if d := diffConfigs(configured(true), configured(true)); diffHas(d, detail) {
+		t.Errorf("unchanged withdrawal policy should not appear in the preview: %+v", d)
+	}
+}
+
 func TestDiffGlobalCacheCompressionRateLimit(t *testing.T) {
 	before := &config.Config{
 		Cache:       config.CacheConfig{Enabled: true, DefaultTTL: config.Duration(0)},
