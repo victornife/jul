@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +19,7 @@ import (
 
 	"jul/internal/buildcaps"
 	"jul/internal/config"
+	"jul/internal/middleware"
 	"jul/internal/router"
 )
 
@@ -108,7 +108,7 @@ func TestRouteAssertExamplesAgainstServingMatcher(t *testing.T) {
 					t.Fatal(err)
 				}
 				w := httptest.NewRecorder()
-				rt.For(cfg.Servers[0].Listen).ServeHTTP(w, req)
+				middleware.RequestID()(rt.For(cfg.Servers[0].Listen)).ServeHTTP(w, req)
 				servingID := w.Header().Get("X-Selected-Route")
 				actual := report.Cases[i].Actual
 				if actual == nil || actual.Matched != (w.Code == http.StatusNoContent) || actual.RouteID != servingID {
@@ -216,11 +216,6 @@ expect = { matched = false }
 }
 
 func TestRouteAssertOffline(t *testing.T) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
 	const envName, secret = "JUL_ROUTE_ASSERT_TEST_SECRET", "fixture-secret-canary-7991"
 	t.Setenv(envName, secret)
 	missing := filepath.Join(t.TempDir(), "not-present")
@@ -246,7 +241,7 @@ listen = %q
     ca_file = "${file:%s}"
     [servers.locations.auth.forward_auth]
     url = "https://auth.example.invalid/verify"
-`, envName, listener.Addr().String(), missing, missing, missing, filepath.ToSlash(missing))
+`, envName, "127.0.0.1:18081", missing, missing, missing, filepath.ToSlash(missing))
 	candidate := routeAssertTempFile(t, raw)
 	suite := strings.Replace(oneRouteAssertCase, `action = "return"`, `action = "proxy"`, 1)
 	fixtures := routeAssertTempFile(t, suite)
@@ -269,6 +264,12 @@ listen = %q
 	}
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Fatalf("candidate's referenced file was unexpectedly created: %v", err)
+	}
+	t.Setenv("JUL_ROUTE_ASSERT_TEST_AUTH_URL", "https://auth.example.invalid/verify")
+	unresolved := strings.Replace(raw, "https://auth.example.invalid/verify", "${env:JUL_ROUTE_ASSERT_TEST_AUTH_URL}", 1)
+	code, report, out := runRouteAssert(t, routeAssertTempFile(t, unresolved), fixtures)
+	if code != 2 || report.Category != "unavailable" || strings.Contains(out, "JUL_ROUTE_ASSERT_TEST_AUTH_URL") {
+		t.Fatalf("candidate needing runtime inputs: exit=%d, output=%s", code, out)
 	}
 }
 
@@ -444,5 +445,44 @@ listen = "127.0.0.1:8080"
 	}
 	if code != wantCode || len(report.Cases) != 1 || report.Cases[0].Category != want {
 		t.Fatalf("exit=%d report=%+v, want %s", code, report, want)
+	}
+}
+
+func TestRouteAssertGeneratedRequestIDIsIndeterminate(t *testing.T) {
+	candidate := routeAssertTempFile(t, `
+[[servers]]
+listen = "127.0.0.1:8080"
+  [[servers.locations]]
+  route_id = "item"
+  match = { type = "exact", path = "/item", headers = [{name = "x-request-id", op = "present"}] }
+  return = 204
+`)
+	code, report, _ := runRouteAssert(t, candidate, routeAssertTempFile(t, oneRouteAssertCase))
+	if code != 2 || len(report.Cases) != 1 || report.Cases[0].Category != "unavailable" {
+		t.Fatalf("generated request ID: exit=%d, report=%+v", code, report)
+	}
+	withID := oneRouteAssertCase + `headers = [{ name = "X-Request-ID", value = "fixed-request-id" }]` + "\n"
+	code, report, _ = runRouteAssert(t, candidate, routeAssertTempFile(t, withID))
+	if code != 0 || report.Category != "passed" {
+		t.Fatalf("fixed request ID: exit=%d, report=%+v", code, report)
+	}
+}
+
+func TestRouteAssertLiteralCGIPassIsNotNamedPool(t *testing.T) {
+	candidate := routeAssertTempFile(t, `
+[[upstreams]]
+name = "writer"
+servers = ["127.0.0.1:9000"]
+[[servers]]
+listen = "127.0.0.1:8080"
+  [[servers.locations]]
+  route_id = "item"
+  match = { type = "exact", path = "/item" }
+  fastcgi_pass = "writer "
+`)
+	fixtures := strings.Replace(oneRouteAssertCase, `action = "return"`, `action = "fastcgi", upstream = "writer"`, 1)
+	code, report, _ := runRouteAssert(t, candidate, routeAssertTempFile(t, fixtures))
+	if code != 1 || len(report.Cases) != 1 || report.Cases[0].Detail != "upstream differs" {
+		t.Fatalf("literal CGI pass should not select a named pool: exit=%d, report=%+v", code, report)
 	}
 }

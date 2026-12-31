@@ -50,3 +50,8 @@ server_names = ["*.example.test"]
   route_id = "article"
   match = { type = "regex", path = "^/article/[0-9]+$", methods = ["GET"] }
   return = 204
+
+  [[servers.locations]]
+  route_id = "refresh"
+  match = { type = "exact", path = "/cache", headers = [{ name = "Cache-Control", op = "exact", value = "no-cache" }] }
+  return = 204

@@ -12,10 +12,14 @@ absolute `path`. Use `raw_query` for the encoded query without the leading `?`.
 List `headers` as `{ name = "...", value = "..." }` entries; repeat an entry's
 name for multiple values. Supply `Host` separately through `host`. Jul applies
 the production router's host normalization, path cleanup, precedence and
-predicate rules. An omitted `listen` is accepted only when one HTTP listener
-can take the host. A listener's default server counts, even when another
+predicate rules on an HTTP/1.1 request parsed in memory. An omitted `listen` is
+accepted only when one HTTP listener can take the host. A listener's default
+server counts, even when another
 listener has an explicit `server_names` match. Set `listen` to the exact
 candidate address to disambiguate.
+If the selected server has an `X-Request-ID` predicate, supply exactly one
+valid request ID. Otherwise the server would generate an ID and the offline
+assertion reports `unavailable` rather than guessing.
 
 ```toml
 version = 1
@@ -40,7 +44,9 @@ expect = { matched = false }
 
 `expect.matched` is required. With `matched = true`, the optional `route_id`,
 `action`, and `upstream` fields narrow the assertion. `upstream = ""` requires
-no named pool. Jul never guesses a stable identity from a declaration index:
+no named pool; it does not pin the address of a direct target. Name a pool
+when the fixture needs to assert a target independently of the route identity.
+Jul never guesses a stable identity from a declaration index:
 an assertion on `route_id` is unavailable if the selected location has none.
 Supported configured actions are `static`, `proxy`, `grpc`, `grpc_transcode`,
 `fastcgi`, `uwsgi`, `redirect`, `return`, `deny`, and `plugin`.
@@ -55,6 +61,10 @@ name makes the candidate unavailable instead of treating the reference as a
 literal. An absent listener, a listener redirect that runs before route
 selection, a policy-only pacing refusal with no application selection, or a
 selected action that needs a missing gRPC or WASM build feature also cannot pass.
+If Jul cannot validate the unresolved document because runtime inputs are
+unavailable, the suite cannot pass offline. Check that candidate separately
+with the intended runtime prerequisites; the assertion command never expands
+its references.
 Route assertions do not verify TLS materials, middleware, authentication,
 backend health, response status, or readiness to deploy. Run
 [`jul check`](cli.md#jul-check) separately with the intended runtime

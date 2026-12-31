@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
@@ -22,6 +23,7 @@ import (
 
 	"jul/internal/buildcaps"
 	"jul/internal/config"
+	"jul/internal/middleware"
 	"jul/internal/router"
 )
 
@@ -162,6 +164,9 @@ func checkRouteAssertions(fs *flag.FlagSet, opts *routeAssertFlags, report *rout
 		return fail("unavailable", field+" uses an unresolved reference; routing inputs must be literal")
 	}
 	if err := config.ValidateStructure(cfg); err != nil {
+		if !config.IsResolved(cfg) {
+			return fail("unavailable", "structural validation could not certify the unresolved candidate; verify it separately with jul check")
+		}
 		return fail("invalid_candidate", "candidate fails structural validation before secret expansion; inspect it locally with jul lint")
 	}
 	rt, err := router.New(cfg, nil, nil, nil, nil)
@@ -230,21 +235,21 @@ func (c routeAssertCase) request() (*http.Request, error) {
 	if !strings.HasPrefix(c.Path, "/") || strings.ContainsAny(c.Path, "?# \t\r\n") {
 		return nil, errors.New("path must be an escaped absolute path without query or fragment")
 	}
-	u, err := url.ParseRequestURI(c.Path)
-	if err != nil {
-		return nil, errors.New("path is not a valid request path")
-	}
 	if _, err := url.ParseQuery(c.RawQuery); err != nil || strings.ContainsAny(c.RawQuery, "#\r\n") {
 		return nil, errors.New("raw_query must be a valid encoded query without a fragment")
 	}
-	u.RawQuery = c.RawQuery
-	h := make(http.Header)
+	target := c.Path
+	if c.RawQuery != "" {
+		target += "?" + c.RawQuery
+	}
+	var wire strings.Builder
+	fmt.Fprintf(&wire, "%s %s HTTP/1.1\r\nHost: %s\r\n", c.Method, target, c.Host)
 	for i, f := range c.Headers {
 		if !httpguts.ValidHeaderFieldName(f.Name) || strings.EqualFold(f.Name, "Host") ||
 			f.Value == nil || !httpguts.ValidHeaderFieldValue(*f.Value) {
 			return nil, fmt.Errorf("headers[%d]: expected a valid field name other than Host and a valid value", i)
 		}
-		h.Add(f.Name, strings.Trim(*f.Value, " \t"))
+		fmt.Fprintf(&wire, "%s: %s\r\n", f.Name, *f.Value)
 	}
 	if c.Expect.Matched == nil {
 		return nil, errors.New("expect.matched is required")
@@ -262,7 +267,12 @@ func (c routeAssertCase) request() (*http.Request, error) {
 		(c.Expect.Upstream != nil && config.ContainsSecretRef(*c.Expect.Upstream)) {
 		return nil, errors.New("expected identifiers must be literal")
 	}
-	return &http.Request{Method: c.Method, URL: u, Header: h, Host: c.Host}, nil
+	wire.WriteString("\r\n")
+	req, err := http.ReadRequest(bufio.NewReader(strings.NewReader(wire.String())))
+	if err != nil {
+		return nil, errors.New("fixture is not a valid HTTP/1.1 request")
+	}
+	return req, nil
 }
 
 func evaluateRouteAssertion(cfg *config.Config, rt *router.Router, tlsByListen map[string]bool, c routeAssertCase, req *http.Request) routeAssertCaseResult {
@@ -284,21 +294,28 @@ func evaluateRouteAssertion(cfg *config.Config, rt *router.Router, tlsByListen m
 	} else if useTLS {
 		req.TLS = &tls.ConnectionState{}
 	}
-	selection := rt.ExplainListener(listen, req.Host, req)
-	srv := &cfg.Servers[selection.ServerIndex]
+	serverIndex, locationIndex, policyOnly := rt.SelectListener(listen, req)
+	if serverIndex < 0 {
+		result.Category, result.Detail = "unavailable", "no HTTP server can accept the host on this listener"
+		return result
+	}
+	srv := &cfg.Servers[serverIndex]
 	if srv.RedirectHTTPS != 0 && req.TLS == nil {
 		result.Category, result.Detail = "unavailable", "listener redirects to HTTPS before selecting a route"
 		return result
 	}
-	selected, matched := selection.SelectedCandidate()
-	if !matched && selection.PacingRefusal != nil {
+	if !fixedRouteRequestID(req) && slices.ContainsFunc(srv.Locations, routeUsesRequestID) {
+		result.Category, result.Detail = "unavailable", "this server matches X-Request-ID; supply one valid fixture value instead of a generated ID"
+		return result
+	}
+	if policyOnly {
 		result.Category, result.Detail = "unavailable", "request selects a policy-only pacing refusal, not an application route"
 		return result
 	}
-	actual := &routeAssertActual{Matched: matched, Listen: listen, ServerIndex: selection.ServerIndex}
+	actual := &routeAssertActual{Matched: locationIndex >= 0, Listen: listen, ServerIndex: serverIndex}
 	result.Actual = actual
-	if matched {
-		loc := srv.Locations[selected.LocationIndex]
+	if actual.Matched {
+		loc := srv.Locations[locationIndex]
 		action, err := router.ActionOf(loc)
 		if err != nil {
 			result.Category, result.Detail = "unavailable", "selected location does not have a supported action"
@@ -313,9 +330,9 @@ func evaluateRouteAssertion(cfg *config.Config, rt *router.Router, tlsByListen m
 		if loc.RouteID != nil {
 			actual.RouteID = *loc.RouteID
 		}
-		actual.LocationIndex = &selected.LocationIndex
+		actual.LocationIndex = &locationIndex
 		actual.Action = action
-		actual.Upstream = config.ResolveLocationUpstreamName(cfg, loc)
+		actual.Upstream = assertedUpstream(cfg, loc)
 		caps := buildcaps.Compiled()
 		switch {
 		case (loc.GRPC || loc.GRPCTranscode != nil) && !caps.GRPC:
@@ -342,6 +359,37 @@ func evaluateRouteAssertion(cfg *config.Config, rt *router.Router, tlsByListen m
 		result.Category, result.Detail = "mismatch", "upstream differs"
 	}
 	return result
+}
+
+func fixedRouteRequestID(req *http.Request) bool {
+	values := req.Header.Values(middleware.HeaderRequestID)
+	return len(values) == 1 && middleware.ValidRequestID(values[0])
+}
+
+func routeUsesRequestID(loc config.LocationConfig) bool {
+	return slices.ContainsFunc(loc.Match.Headers, func(h config.HeaderMatch) bool {
+		return strings.EqualFold(strings.TrimSpace(h.Name), middleware.HeaderRequestID)
+	})
+}
+
+func assertedUpstream(cfg *config.Config, loc config.LocationConfig) string {
+	var name string
+	switch {
+	case loc.ProxyPass != "":
+		if u, err := url.Parse(loc.ProxyPass); err == nil {
+			name = u.Host
+		}
+	case loc.FastCGIPass != "":
+		name = loc.FastCGIPass
+	case loc.UWSGIPass != "":
+		name = loc.UWSGIPass
+	case loc.GRPCTranscode != nil:
+		name = loc.GRPCTranscode.Target
+	}
+	if slices.ContainsFunc(cfg.Upstreams, func(up config.UpstreamConfig) bool { return up.Name == name }) {
+		return name
+	}
+	return ""
 }
 
 func unresolvedRouteInput(cfg *config.Config) string {

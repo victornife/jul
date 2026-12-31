@@ -66,3 +66,11 @@ host = "kb.example.test"
 method = "HEAD"
 path = "/old/../article/%31"
 expect = { matched = true, route_id = "article", action = "return" }
+
+[[cases]]
+name = "http1-pragma-normalization"
+host = "kb.example.test"
+method = "GET"
+path = "/cache"
+headers = [{ name = "Pragma", value = "no-cache" }]
+expect = { matched = true, route_id = "refresh", action = "return" }
