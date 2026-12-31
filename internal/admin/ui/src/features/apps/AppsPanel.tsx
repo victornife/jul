@@ -66,6 +66,7 @@ function BackendRow({ backend }: { readonly backend: BackendProjection }) {
         <div className="flex items-center gap-2">
           <HealthDot state={backend.state} />
           <span className="font-mono text-sm text-jul-text">{backend.address}</span>
+          {backend.backup && <span className="text-xs text-jul-muted">standby</span>}
         </div>
       </td>
       <td className="px-4 py-2 text-sm text-jul-muted">{backend.weight}</td>

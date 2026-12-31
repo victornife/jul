@@ -1606,6 +1606,12 @@ func diffUpstreamFields(name string, b, a *config.UpstreamConfig, d *ConfigDiff)
 			d.add(DiffEntry{Kind: "upstream", Name: name, After: addr, Detail: "Add backend " + addr + " to " + name}, "upstream "+name+" backend "+addr)
 		} else if bb[addr] != ab[addr] {
 			detail := "Change weight of backend " + addr + " in " + name
+			if bb[addr].Backup != ab[addr].Backup {
+				detail = "Promote backend " + addr + " in " + name + " to primary"
+				if ab[addr].Backup {
+					detail = "Make backend " + addr + " in " + name + " a standby"
+				}
+			}
 			if bb[addr].Maintenance != ab[addr].Maintenance {
 				if ab[addr].Maintenance {
 					detail = "Drain backend " + addr + " in " + name + " for maintenance"
@@ -1783,6 +1789,9 @@ func backendSet(servers []config.UpstreamServer) map[string]config.UpstreamServe
 
 func backendSummary(s config.UpstreamServer) string {
 	out := fmt.Sprintf("%s weight=%d", s.Address, s.Weight)
+	if s.Backup {
+		out += " backup"
+	}
 	if s.Maintenance {
 		out += " maintenance"
 	}

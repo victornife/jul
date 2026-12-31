@@ -417,7 +417,7 @@ remains authoritative. See [Build-tag degradation](#build-tag-degradation).
 | Response cache, Rate limiting, Compression | `/traffic` |
 | Access control (auth), Web application firewall | `/security` |
 | TLS, Automatic HTTPS (ACME), Mutual TLS | `/tls` |
-| Upstream pools, Member maintenance, Active health checks, Service discovery, Consistent-hash affinity | `/apps` |
+| Upstream pools, Member maintenance, Standby members, Active health checks, Service discovery, Consistent-hash affinity | `/apps` |
 | WASM plugins | `/plugins` |
 | L4 stream proxy | `/streams` |
 | gRPC transcoding | `/transcode` |
@@ -457,6 +457,9 @@ may have tripped it, or it may simply be full — and collapsing those into
 
 Unknown is deliberately distinct from failing: a backend nobody has observed is
 not the same as one observed to be down.
+
+A [standby member](upstreams.md#primary-and-standby-members) is labelled
+`standby`, and the App detail of a pool that has one shows its serving group.
 
 Each pool also carries a `verdict` — `healthy`, `degraded`, `down`, or
 `unknown` — rolled up from its backends. It is computed by the server rather

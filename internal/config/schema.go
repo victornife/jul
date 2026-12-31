@@ -1418,6 +1418,9 @@ type UpstreamServer struct {
 	// Maintenance withdraws the member from new selections while its admitted
 	// exchanges finish. It is operator intent, independent of health.
 	Maintenance bool `toml:"maintenance"`
+	// Backup makes the member a standby: it is selected only when no primary
+	// (non-backup) member is eligible.
+	Backup bool `toml:"backup"`
 }
 
 // TLSConfig configures TLS for a server block.

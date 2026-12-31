@@ -11,6 +11,8 @@ package admin
 type PoolResilience struct {
 	Name   string `json:"name"`
 	Scheme string `json:"scheme,omitempty"`
+	// ServingGroup is primary, standby or none; empty without standby members.
+	ServingGroup string `json:"serving_group,omitempty"`
 
 	// Verdict is the pool rolled up to one word, computed here so the Console
 	// and any API client cannot disagree during an incident.
@@ -75,6 +77,8 @@ type BackendResilience struct {
 	// Fails is the consecutive-failure count against circuit_max_fails. It is
 	// what distinguishes a backend about to trip from one merely unlucky.
 	Fails int `json:"fails"`
+	// Backup marks a standby member.
+	Backup bool `json:"backup,omitempty"`
 	// OpenUntil is when the cooldown ends, RFC 3339. Absent unless the circuit
 	// is open.
 	OpenUntil string `json:"open_until,omitempty"`

@@ -835,6 +835,8 @@ type PoolStatus struct {
 	// strategy.
 	Hash     *HashStatus
 	Backends []BackendStatus
+	// ServingGroup is empty unless the pool declares standby members.
+	ServingGroup string
 }
 
 // BackendStatus is a point-in-time view of one backend within a pool.
@@ -848,6 +850,7 @@ type BackendStatus struct {
 	// for opposite operator responses.
 	State    BackendState
 	Inflight int64
+	Backup   bool
 }
 
 // Snapshot returns the current live pools and their backend health, sorted by
@@ -874,8 +877,10 @@ func (r *Registry) Snapshot() []PoolStatus {
 				Weight:   b.Weight(),
 				State:    effectiveState(b, perBackend),
 				Inflight: b.Inflight(),
+				Backup:   b.Backup(),
 			})
 		}
+		ps.ServingGroup = ServingGroup(e.pool.Backends())
 		out = append(out, ps)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -938,7 +943,7 @@ func backendsToServers(backends []*Backend) []config.UpstreamServer {
 		if b.Network == NetworkUnix {
 			addr = "unix:" + addr
 		}
-		servers = append(servers, config.UpstreamServer{Address: addr, Weight: b.Weight(), Maintenance: b.Maintenance()})
+		servers = append(servers, config.UpstreamServer{Address: addr, Weight: b.Weight(), Maintenance: b.Maintenance(), Backup: b.Backup()})
 	}
 	return servers
 }

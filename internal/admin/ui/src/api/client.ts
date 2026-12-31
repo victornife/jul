@@ -1032,6 +1032,7 @@ export const BackendProjectionSchema = z.object({
   // shows as unknown rather than guessing.
   state: BackendStateSchema.optional(),
   inflight: z.number().optional(),
+  backup: z.boolean().optional(),
 });
 export type BackendProjection = z.infer<typeof BackendProjectionSchema>;
 
@@ -1063,6 +1064,8 @@ export const AppProjectionSchema = z.object({
   health_check_interval: z.string().optional(),
   discovery_target: z.string().optional(),
   serving_discovery: z.object({ last_success: z.string().optional() }).optional(),
+  // Present only for a pool with standby members.
+  serving_group: z.enum(["primary", "standby", "none"]).optional(),
   routes_using: z.array(z.string()).optional(),
   warnings: z.array(z.string()).optional(),
   // Guided App-editor seed fields. Non-secret health-check and discovery

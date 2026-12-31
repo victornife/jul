@@ -3853,6 +3853,10 @@
                       "description": "Address is the backend's host:port (or unix socket path)",
                       "type": "string"
                     },
+                    "backup": {
+                      "description": "Backup makes the member a standby: it is selected only when no primary (non-backup) member is eligible",
+                      "type": "boolean"
+                    },
                     "maintenance": {
                       "description": "Maintenance withdraws the member from new selections while its admitted exchanges finish",
                       "type": "boolean"

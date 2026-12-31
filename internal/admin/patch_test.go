@@ -468,6 +468,26 @@ func TestDiffNamesMemberDrain(t *testing.T) {
 	}
 }
 
+func TestDiffNamesMemberRoleChange(t *testing.T) {
+	primary, standby := patchTestConfig(), patchTestConfig()
+	standby.Upstreams[0].Servers[0].Backup = true
+	for _, tc := range []struct {
+		before, after *config.Config
+		want          string
+	}{
+		{primary, standby, "Make backend "},
+		{standby, primary, "Promote backend "},
+	} {
+		var got []string
+		for _, entry := range DiffConfigs(tc.before, tc.after).Modifications {
+			got = append(got, entry.Detail)
+		}
+		if !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, tc.want) }) {
+			t.Errorf("diff details = %q, want %q", got, tc.want)
+		}
+	}
+}
+
 func TestApplyPatchUpstreamSetStrategy(t *testing.T) {
 	c := patchTestConfig()
 	if _, err := applyPatch(c, patchRequest{Op: "upstream_set_strategy", Upstream: "pool", Strategy: "least_conn"}); err != nil {

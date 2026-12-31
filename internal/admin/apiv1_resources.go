@@ -205,6 +205,7 @@ func (s *Server) v1Upstreams(c *config.Config) []adminapi.Upstream {
 		}
 		if l, ok := live[up.Name]; ok {
 			entry.Strategy = orDefault(l.Strategy, entry.Strategy)
+			entry.ServingGroup = l.ServingGroup
 		}
 		byAddress := map[string]BackendStatus{}
 		for _, b := range live[up.Name].Backends {
@@ -213,7 +214,7 @@ func (s *Server) v1Upstreams(c *config.Config) []adminapi.Upstream {
 		for j := range up.Servers {
 			srv := &up.Servers[j]
 			network, address := configuredBackendIdentity(srv.Address)
-			b := adminapi.UpstreamBackend{Address: srv.Address, Network: network, Weight: srv.Weight}
+			b := adminapi.UpstreamBackend{Address: srv.Address, Network: network, Weight: srv.Weight, Backup: srv.Backup}
 			if l, ok := byAddress[backendProjectionKey(network, address)]; ok {
 				b.State = l.State
 				b.InFlight = l.Inflight

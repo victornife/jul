@@ -480,6 +480,7 @@ func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjecti
 		}
 		livePool := live[up.Name]
 		ap.ServingDiscovery = livePool.ServingDiscovery
+		ap.ServingGroup = livePool.ServingGroup
 		liveMap := make(map[string]BackendStatus, len(livePool.Backends))
 		for _, b := range livePool.Backends {
 			liveMap[backendProjectionKey(b.Network, b.Address)] = b
@@ -489,7 +490,7 @@ func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjecti
 			network, address := configuredBackendIdentity(b.Address)
 			key := backendProjectionKey(network, address)
 			seen[key] = true
-			bp := BackendProjection{Address: b.Address, Network: network, Weight: b.Weight}
+			bp := BackendProjection{Address: b.Address, Network: network, Weight: b.Weight, Backup: b.Backup}
 			if lb, ok := liveMap[key]; ok {
 				bp.State = lb.State
 				bp.Inflight = lb.Inflight

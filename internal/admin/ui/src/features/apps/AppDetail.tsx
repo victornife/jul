@@ -198,6 +198,7 @@ function BackendRow({
         <div className="flex items-center gap-2">
           <HealthState state={backend.state} />
           <span className="font-mono text-sm text-jul-text">{backend.address}</span>
+          {backend.backup && <span className="text-xs text-jul-muted">standby</span>}
         </div>
       </td>
       <td className="px-3 py-2 text-sm text-jul-muted">{backend.weight}</td>
@@ -440,6 +441,12 @@ function AppDangerZone({ app }: { readonly app: AppProjection }) {
   );
 }
 
+const SERVING_GROUP_LABEL = {
+  primary: "primary members",
+  standby: "standby — no primary is eligible",
+  none: "none — no member is eligible",
+} as const;
+
 export interface AppDetailProps {
   readonly app: AppProjection;
   readonly onClose: () => void;
@@ -556,6 +563,9 @@ export function AppDetail({ app, onClose }: AppDetailProps) {
             </>
           )}
           <Row label="Backends" value={backendsValue} />
+          {app.serving_group && (
+            <Row label="Serving group" value={SERVING_GROUP_LABEL[app.serving_group]} />
+          )}
           <Row
             label="Health checks"
             value={

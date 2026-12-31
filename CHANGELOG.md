@@ -11,6 +11,11 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Keep static upstream members idle as standbys with the `backup` member option:
+  they are selected only when no primary is eligible, and the pool reports which
+  group is serving. See
+  [primary and standby members](docs/upstreams.md#primary-and-standby-members)
+  (#886).
 - Put a static upstream member into maintenance with the `maintenance` member
   option or **Apps → Drain** in the Console: it receives no new requests or
   retries while admitted exchanges finish, and reports state `maintenance` with

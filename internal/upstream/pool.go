@@ -222,6 +222,7 @@ func buildBackends(servers []config.UpstreamServer, scheme string, cp circuitPar
 func newBackend(s config.UpstreamServer, scheme string, cp circuitParams) *Backend {
 	b := newBackendFor(s.Address, s.Weight, "", scheme, cp)
 	b.maintenance.Store(s.Maintenance)
+	b.backup.Store(s.Backup)
 	return b
 }
 
@@ -623,7 +624,8 @@ func (p *Pool) replaceBackends(next []*Backend) bool {
 
 	// Resumes are applied before withdrawals, so a reload that swaps which
 	// member is in maintenance never leaves both withdrawn in between.
-	var withdraw []*Backend
+	// Promotions precede demotions for the same reason.
+	var withdraw, demote []*Backend
 	for i, b := range next {
 		k := keyFor(b)
 		matches := prev[k]
@@ -632,18 +634,26 @@ func (p *Pool) replaceBackends(next []*Backend) bool {
 			continue
 		}
 		existing := matches[0]
-		changed = changed || existing.Weight() != b.Weight() || existing.Maintenance() != b.Maintenance()
+		changed = changed || existing.Weight() != b.Weight() || existing.Maintenance() != b.Maintenance() || existing.Backup() != b.Backup()
 		existing.setWeight(b.Weight())
 		if b.Maintenance() {
 			withdraw = append(withdraw, existing)
 		} else {
 			existing.maintenance.Store(false)
 		}
+		if b.Backup() {
+			demote = append(demote, existing)
+		} else {
+			existing.backup.Store(false)
+		}
 		next[i] = existing
 		prev[k] = matches[1:]
 	}
 	for _, b := range withdraw {
 		b.maintenance.Store(true)
+	}
+	for _, b := range demote {
+		b.backup.Store(true)
 	}
 	p.applyCircuitHook(next)
 	p.backends.Store(&next)

@@ -1,0 +1,20 @@
+# Primary and standby members: 127.0.0.1:9002 receives requests only while no
+# primary is eligible. See docs/upstreams.md#primary-and-standby-members.
+
+[[servers]]
+listen = ":8080"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  proxy_pass = "http://app"
+
+[[upstreams]]
+name = "app"
+servers = [
+  "127.0.0.1:9001",
+  "127.0.0.1:9002 backup",
+]
+
+[upstreams.health_check]
+enabled = true
+path = "/healthz"

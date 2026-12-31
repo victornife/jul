@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -188,6 +189,15 @@ func validateUpstreamValues(c UpstreamConfig, where string) []error {
 		if server.Maintenance && addresses[server.Address] > 1 {
 			errs = append(errs, fmt.Errorf("%s.servers[%d]: maintenance needs a member address that is listed once", where, i))
 		}
+		if server.Backup && discoveryEnabled(c.Discovery) {
+			errs = append(errs, fmt.Errorf("%s.servers[%d]: backup is supported for static members only, not with [upstreams.discovery]", where, i))
+		}
+		if server.Backup && addresses[server.Address] > 1 {
+			errs = append(errs, fmt.Errorf("%s.servers[%d]: backup needs a member address that is listed once", where, i))
+		}
+	}
+	if len(c.Servers) > 0 && !slices.ContainsFunc(c.Servers, func(s UpstreamServer) bool { return !s.Backup }) {
+		errs = append(errs, fmt.Errorf("%s.servers: at least one member must not be backup", where))
 	}
 	return errs
 }

@@ -255,6 +255,20 @@ describe("AppDetail one-operation handoff", () => {
     expect(screen.getByTitle("Cannot remove the last backend")).toBeInTheDocument();
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
+
+  it("marks standby members and names the group serving traffic", () => {
+    const backends = [
+      { address: "10.0.0.1:8080", weight: 1 },
+      { address: "10.0.0.2:8080", weight: 1, backup: true },
+    ];
+    render(
+      <AppDetail app={app({ backends, serving_group: "standby" })} onClose={() => undefined} />,
+      { wrapper: Wrapper },
+    );
+
+    expect(screen.getByText("standby")).toBeInTheDocument();
+    expect(screen.getByText("standby — no primary is eligible")).toBeInTheDocument();
+  });
 });
 
 describe("AppDetail WebSocket protocol", () => {
