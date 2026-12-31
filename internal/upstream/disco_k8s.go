@@ -436,8 +436,8 @@ func (d *k8sDiscoverer) validatedSlicePort(slice k8sEndpointSlice) (k8sPort, err
 	if !slice.Endpoints.present || (slice.AddressType != "IPv4" && slice.AddressType != "IPv6") {
 		return k8sPort{}, errors.New("missing endpoints field or unsupported addressType (want IPv4 or IPv6)")
 	}
-	if len(slice.Endpoints.items) == 0 {
-		// Kubernetes serializes a placeholder slice's endpoints as [] or null.
+	if len(slice.Endpoints.items) == 0 && len(slice.Ports) == 0 {
+		// Kubernetes serializes a placeholder slice's endpoints and ports as [] or null.
 		return k8sPort{}, nil
 	}
 	var selected k8sPort

@@ -55,7 +55,24 @@ func (p *Pool) seedDiscoveryTargets(m discoveryMembership) {
 	p.installDiscoveryMembership(m, "preflight", time.Now())
 }
 
+func (p *Pool) discoveryInstallCount() uint64 {
+	p.discoveryMu.Lock()
+	defer p.discoveryMu.Unlock()
+	return p.discoveryInstalls
+}
+
+// seedUnlessSuperseded installs a preflight result only if nothing else was
+// installed since the preflight began.
+func (p *Pool) seedUnlessSuperseded(m discoveryMembership, since uint64) {
+	p.discoveryMu.Lock()
+	defer p.discoveryMu.Unlock()
+	if p.discoveryInstalls == since {
+		p.installDiscoveryMembership(m, "preflight", time.Now())
+	}
+}
+
 func (p *Pool) installDiscoveryMembership(m discoveryMembership, source string, at time.Time) bool {
+	p.discoveryInstalls++
 	changed := p.updateTargets(m.targets)
 	p.discoveryProgress.MemberSource = source
 	p.discoveryProgress.EmptyInstalledAt = time.Time{}

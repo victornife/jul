@@ -147,6 +147,7 @@ type poolEntry struct {
 	egressGen         uint64
 	replaceDiscovery  bool
 	pendingMembership discoveryMembership
+	preflightSince    uint64 // pool's install count when the preflight began
 }
 
 // upstreamMeta captures the fields that determine a pool's identity. When any of
@@ -334,6 +335,7 @@ func (r *Registry) For(ctx context.Context, up config.UpstreamConfig, scheme str
 			entry.egressGen = r.stagedEgressID
 			entry.replaceDiscovery = true
 
+			entry.preflightSince = e.pool.discoveryInstallCount()
 			membership, resolveErr := resolveDiscovery(ctx, d)
 			if membership.installable() {
 				entry.pendingMembership = membership
@@ -485,7 +487,8 @@ func (r *Registry) Commit() {
 		if e.reused && e.replaceDiscovery {
 			e.pool.StopDiscovery()
 			if e.pendingMembership.installable() {
-				e.pool.seedDiscoveryTargets(e.pendingMembership)
+				// The old worker is stopped, so the count can no longer move.
+				e.pool.seedUnlessSuperseded(e.pendingMembership, e.preflightSince)
 			}
 		} else if e.reused && !e.discovery {
 			e.pool.UpdateBackends(e.pending)
@@ -515,6 +518,13 @@ func (r *Registry) Commit() {
 		}
 	}
 	r.live = r.staged
+	serving := make(map[*poolMetricGate][]*Pool, len(r.live))
+	for _, e := range r.live {
+		serving[e.pool.metricGate] = append(serving[e.pool.metricGate], e.pool)
+	}
+	for gate, pools := range serving {
+		gate.serving.Store(&pools)
+	}
 	type retiredGate struct {
 		name string
 		gate *poolMetricGate
@@ -546,12 +556,12 @@ func (r *Registry) Commit() {
 	defer r.mu.Unlock()
 	// Serialize reseeding with refreshes of reused discovery pools, so a
 	// reload cannot overwrite a freshly published membership count.
-	for key, e := range r.live {
+	for _, e := range r.live {
 		if e.discovery {
 			e.pool.discoveryMu.Lock()
 		}
 		if r.opts.OnBackends != nil {
-			r.opts.OnBackends(key.name, len(e.pool.Backends()))
+			e.pool.metricGate.publish(e.pool, r.opts.OnBackends, backendCount)
 		}
 		if r.opts.OnBackendsHealthy != nil {
 			e.pool.publishHealthyCount(r.opts.OnBackendsHealthy)

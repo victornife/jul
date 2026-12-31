@@ -37,7 +37,28 @@ const dialFailureLogInterval = 10 * time.Second
 type poolMetricGate struct {
 	mu      sync.RWMutex
 	retired bool
+
+	// The gauges are labeled by name alone while each scheme has its own pool.
+	// publishMu serializes reading the live pools with writing the gauge.
+	publishMu sync.Mutex
+	serving   atomic.Pointer[[]*Pool]
 }
+
+// publish reports the largest count across p and the live pools sharing its
+// name, so one scheme cannot report zero while another still has members.
+func (g *poolMetricGate) publish(p *Pool, hook func(string, int), count func(*Pool) int) {
+	g.publishMu.Lock()
+	defer g.publishMu.Unlock()
+	n := count(p)
+	if serving := g.serving.Load(); serving != nil {
+		for _, sibling := range *serving {
+			n = max(n, count(sibling))
+		}
+	}
+	hook(p.name, n)
+}
+
+func backendCount(p *Pool) int { return len(p.Backends()) }
 
 func (g *poolMetricGate) retire() {
 	if g == nil {
@@ -126,6 +147,9 @@ type Pool struct {
 	discoveryCancel      context.CancelFunc
 	discoveryLastSuccess atomic.Int64
 	discoveryProgress    DiscoveryProgress
+	// discoveryInstalls counts installed discovery results, so a reload can
+	// tell whether its preflight result has been superseded. Under discoveryMu.
+	discoveryInstalls uint64
 
 	// admission bounds the pool's in-flight logical work and owns the resolved
 	// resilience policy. It is created with the pool and never replaced, which is
@@ -337,7 +361,7 @@ func (p *Pool) publishHealthyCount(hook func(string, int)) {
 	case <-p.done:
 		return
 	default:
-		hook(p.name, p.HealthyCount())
+		p.metricGate.publish(p, hook, (*Pool).HealthyCount)
 	}
 }
 
@@ -696,7 +720,7 @@ func (p *Pool) applyDiscoveryTargets(epoch uint64, m discoveryMembership, accept
 	progress.AcceptedAt, progress.FinishedAt = acceptedAt, acceptedAt
 	p.discoveryLastSuccess.Store(acceptedAt.UnixNano())
 	if hooks.OnBackends != nil {
-		hooks.OnBackends(p.name, len(m.targets))
+		p.metricGate.publish(p, hooks.OnBackends, backendCount)
 	}
 	if hooks.OnBackendsHealthy != nil {
 		p.publishHealthyCount(hooks.OnBackendsHealthy)

@@ -167,8 +167,11 @@ func TestRegistryDiscoveryFreshnessAcrossServingSchemes(t *testing.T) {
 	fake := &fakeDiscoverer{}
 	fake.set(targets, nil)
 	d := authoritativeEmptyDiscoverer{fake}
+	members, healthy := -1, -1
 	r := NewRegistry(RegistryOptions{
-		NewDiscoverer: func(config.DiscoveryConfig, DialFunc) (Discoverer, error) { return d, nil },
+		NewDiscoverer:     func(config.DiscoveryConfig, DialFunc) (Discoverer, error) { return d, nil },
+		OnBackends:        func(_ string, n int) { members = n },
+		OnBackendsHealthy: func(_ string, n int) { healthy = n },
 	})
 	defer r.CloseAll()
 
@@ -188,7 +191,10 @@ func TestRegistryDiscoveryFreshnessAcrossServingSchemes(t *testing.T) {
 	first := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	now := first
 	errs := 0
-	hooks := DiscoveryHooks{Now: func() time.Time { return now }, OnError: func(string) { errs++ }}
+	hooks := DiscoveryHooks{
+		Now: func() time.Time { return now }, OnError: func(string) { errs++ },
+		OnBackends: r.opts.OnBackends, OnBackendsHealthy: r.opts.OnBackendsHealthy,
+	}
 	check := func(at time.Time, empty bool) {
 		t.Helper()
 		got := r.DiscoveryFreshness()
@@ -200,9 +206,15 @@ func TestRegistryDiscoveryFreshnessAcrossServingSchemes(t *testing.T) {
 	fake.set(nil, nil)
 	httpPool.refreshOnce(httpCtx, httpEpoch, d, hooks, nil)
 	check(time.Time{}, false)
+	if members != 1 || healthy != 1 {
+		t.Fatalf("gauges = %d/%d while https still has a member", members, healthy)
+	}
 	now = first.Add(time.Minute)
 	httpsPool.refreshOnce(httpsCtx, httpsEpoch, d, hooks, nil)
 	check(first, true)
+	if members != 0 || healthy != 0 {
+		t.Fatalf("gauges = %d/%d after both schemes withdrew", members, healthy)
+	}
 	if len(httpPool.Backends()) != 0 || len(httpsPool.Backends()) != 0 || errs != 0 {
 		t.Fatal("accepted empty results should withdraw both origins without counting a discovery failure")
 	}

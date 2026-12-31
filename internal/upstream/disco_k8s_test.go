@@ -57,6 +57,7 @@ func TestK8sAuthoritativeEmptyRequiresCompleteSnapshot(t *testing.T) {
 		{name: "null items", first: page("1", "", "null"), wantErr: true},
 		{name: "null continuation", first: strings.Replace(page("1", "", "[]"), `"continue":""`, `"continue":null`, 1), wantErr: true},
 		{name: "unresolved page count", first: strings.Replace(page("1", "", "[]"), `"continue":""`, `"remainingItemCount":1`, 1), wantErr: true},
+		{name: "empty slice with invalid port", first: page("1", "", `[{"addressType":"IPv4","ports":[{"name":"http","port":99999}],"endpoints":[]}]`), wantErr: true},
 		{name: "missing endpoints", first: page("1", "", `[{"addressType":"IPv4"}]`), wantErr: true},
 		{name: "unready endpoint without addresses", first: page("1", "", "["+strings.Replace(unready, `"10.1.0.1"`, ``, 1)+"]"), wantErr: true},
 		{name: "unready endpoint with invalid address", first: page("1", "", "["+strings.Replace(unready, `"10.1.0.1"`, `"bad"`, 1)+"]"), wantErr: true},
