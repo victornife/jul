@@ -32,7 +32,7 @@ type immediateDiscoverer struct{ targets []Target }
 func (d immediateDiscoverer) Resolve(context.Context) ([]Target, error) { return d.targets, nil }
 func (immediateDiscoverer) Describe() string                            { return "immediate" }
 
-type authoritativeEmptyDiscoverer struct{ immediateDiscoverer }
+type authoritativeEmptyDiscoverer struct{ Discoverer }
 
 func (authoritativeEmptyDiscoverer) acceptsEmptySnapshot() bool { return true }
 
@@ -47,7 +47,7 @@ func TestLateAuthoritativeEmptyCannotWithdrawNewWorkerMembership(t *testing.T) {
 	var oldPublished atomic.Bool
 	go func() {
 		defer close(done)
-		p.refreshOnce(oldCtx, oldEpoch, authoritativeEmptyDiscoverer{}, DiscoveryHooks{
+		p.refreshOnce(oldCtx, oldEpoch, authoritativeEmptyDiscoverer{immediateDiscoverer{}}, DiscoveryHooks{
 			Now: func() time.Time {
 				close(resolved)
 				<-resume

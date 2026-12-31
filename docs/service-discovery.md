@@ -54,10 +54,10 @@ adds no third-party dependency.
   runtime state (in-flight count, passive-failure cooldown), new ones are added,
   removed ones drop out. Active health checks automatically begin probing
   newly-discovered backends.
-- **Keep last-good.** Failed resolves are logged, counted, and skipped.
-  Zero-target results also retain membership by default. Kubernetes has an
-  [explicit opt-in](#authoritative-empty-membership) to install a validated empty
-  result; the other providers do not infer withdrawal from an empty answer.
+- **Keep last-good.** A failed resolve, or one that returns *zero* targets by
+  default, is logged, counted, and skipped: the pool keeps its previous backend
+  set. Only an [opted-in Kubernetes pool](#authoritative-empty-membership) can
+  install a validated empty result.
 - **Bounded provider replies.** Consul and Kubernetes responses above 16 MiB,
   including replies with a valid JSON prefix, fail the refresh. Kubernetes
   refreshes also stop after 100 EndpointSlice pages; a continuation token over
@@ -258,7 +258,7 @@ condition is treated as ready (matching Kubernetes semantics). The refresher
 polls the EndpointSlice list endpoint; its service account needs the `list`
 verb on `endpointslices` in the namespace. It does not open a Kubernetes watch.
 
-### Authoritative empty membership
+## Authoritative empty membership
 
 Set `authoritative_empty = true` in `[upstreams.discovery.kubernetes]` on a
 named HTTP reverse-proxy pool to honor scale-to-zero and readiness withdrawal

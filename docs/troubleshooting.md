@@ -237,35 +237,34 @@ Kubernetes EndpointSlices, or DNS. The Consul and Kubernetes providers require
 the matching build tag (`consul`, `kubernetes`); DNS discovery is core. See
 [service-discovery.md](service-discovery.md).
 
-### The backend pool is empty / proxy requests return `503`
+### The backend pool is empty / all requests return `503`
 
-Run `jul diagnose --question discovery --pool <name>`. If
-`membership.empty_installed_at` is set, Kubernetes withdrew all backends.
-Check readiness or scale and wait for an accepted snapshot with ready members.
-Otherwise the pool may have started without a usable seed or provider result.
-Check:
+The pool may have started without usable instances or a prior good set.
+An [opted-in Kubernetes pool](service-discovery.md#authoritative-empty-membership)
+can also have installed an empty set. When Diagnose reports
+`membership.empty_installed_at`, check readiness or scale.
+For other empty pools, check:
 
 - The provider is reachable from the server. If an `[egress]` allow-list is
   enabled, a discovery `address`/`api_server` that is not allow-listed is refused
   at dial time — see [egress.md](egress.md).
 - **Consul:** the `service` name is registered and, when `passing_only = true`,
   at least one instance is passing its health check.
-- **Kubernetes:** check `namespace`/`service`, ready endpoints, and the
-  service account's `list` permission for `endpointslices`. A `403` means the
-  API denied that list request.
+- **Kubernetes:** check `namespace`/`service`, `ready` endpoints, and the
+  configured identity's `list` permission for `endpointslices`. For a mounted
+  token, check the Role and RoleBinding when the API returns `403`.
 
 ### Backends do not update after a change in the provider
 
-Check the discovery `refresh` interval. Failed or non-authoritative empty
-polls keep the installed set. An [opted-in Kubernetes pool](service-discovery.md#authoritative-empty-membership)
-installs a validated zero-ready list: Diagnose reports `discovery.accepted_empty`
-and `jul_discovery_installed_empty` becomes `1`.
+Discovery polls on an interval; check `refresh` on the discovery block.
+Failed or non-authoritative empty resolves keep the installed set. The next
+accepted result updates membership, including an opted-in withdrawal.
 
 ### Metrics to watch
 
 - `jul_upstream_backends{pool}` — current backend count discovery sees.
 - `jul_discovery_errors_total{pool}` — failed or non-authoritative empty resolves (installed membership kept).
-- `jul_discovery_installed_empty{pool}` — distinguishes an installed, authoritative Kubernetes withdrawal from a pool that has never discovered a backend.
+- `jul_discovery_installed_empty{pool}` — an authoritative empty set is installed.
 - `jul_discovery_last_success_timestamp_seconds{pool}` — timestamp of the last result accepted by the current worker; zero means no accepted result yet.
 - `jul_upstream_backends_healthy{pool}` — of those, how many pass active health checks.
 

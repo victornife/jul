@@ -161,6 +161,70 @@ func TestRegistryDiscoveryFreshnessOmitsStaticAndReplacedPools(t *testing.T) {
 	}
 }
 
+func TestRegistryDiscoveryFreshnessAcrossServingSchemes(t *testing.T) {
+	discovery := discoveryCfg("kubernetes", "")
+	targets := []Target{{Address: "10.0.0.1:80"}}
+	fake := &fakeDiscoverer{}
+	fake.set(targets, nil)
+	d := authoritativeEmptyDiscoverer{fake}
+	r := NewRegistry(RegistryOptions{
+		NewDiscoverer: func(config.DiscoveryConfig, DialFunc) (Discoverer, error) { return d, nil },
+	})
+	defer r.CloseAll()
+
+	r.Begin()
+	httpPool, err := r.For(t.Context(), discovery, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpsPool, err := r.For(t.Context(), discovery, "https")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Commit()
+
+	httpCtx, httpEpoch := httpPool.beginDiscoveryGeneration("kubernetes", 1)
+	httpsCtx, httpsEpoch := httpsPool.beginDiscoveryGeneration("kubernetes", 1)
+	first := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	now := first
+	errs := 0
+	hooks := DiscoveryHooks{Now: func() time.Time { return now }, OnError: func(string) { errs++ }}
+	check := func(at time.Time, empty bool) {
+		t.Helper()
+		got := r.DiscoveryFreshness()
+		if len(got) != 1 || got[0].Name != discovery.Name || !got[0].LastSuccess.Equal(at) || got[0].InstalledEmpty != empty {
+			t.Fatalf("freshness = %+v, want one pool at %v, installed empty %t", got, at, empty)
+		}
+	}
+
+	fake.set(nil, nil)
+	httpPool.refreshOnce(httpCtx, httpEpoch, d, hooks, nil)
+	check(time.Time{}, false)
+	now = first.Add(time.Minute)
+	httpsPool.refreshOnce(httpsCtx, httpsEpoch, d, hooks, nil)
+	check(first, true)
+	if len(httpPool.Backends()) != 0 || len(httpsPool.Backends()) != 0 || errs != 0 {
+		t.Fatal("accepted empty results should withdraw both origins without counting a discovery failure")
+	}
+
+	fake.set(nil, errKubernetesDiscoveryPermission)
+	httpPool.refreshOnce(httpCtx, httpEpoch, d, hooks, nil)
+	check(first, true)
+	h, _ := httpPool.Snapshot().ReadDiscoveryHealth(4)
+	if h.Discovery.Outcome != DiscoveryPermissionDenied || !h.Discovery.EmptyInstalledAt.Equal(first) || errs != 1 {
+		t.Fatalf("permission denial lost withdrawal evidence: health = %+v, errors = %d", h, errs)
+	}
+
+	fake.set(targets, nil)
+	now = first.Add(2 * time.Minute)
+	httpPool.refreshOnce(httpCtx, httpEpoch, d, hooks, nil)
+	check(first.Add(time.Minute), false)
+	h, _ = httpPool.Snapshot().ReadDiscoveryHealth(4)
+	if h.Total != 1 || !h.Discovery.RecoveredAt.Equal(now) || !h.Discovery.EmptyInstalledAt.IsZero() {
+		t.Fatalf("accepted targets did not restore membership: %+v", h)
+	}
+}
+
 func TestRegistryReplacesPoolOnStrategyChange(t *testing.T) {
 	r := NewRegistry(RegistryOptions{})
 
