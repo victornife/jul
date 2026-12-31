@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -299,6 +300,7 @@ func TestRouteAssertInvalidInput(t *testing.T) {
 	for _, tc := range []struct{ name, raw string }{
 		{"unknown-field", strings.Replace(oneRouteAssertCase, "method =", "methd =", 1)},
 		{"unknown-version", strings.Replace(oneRouteAssertCase, "version = 1", "version = 2", 1)},
+		{"invalid-name", strings.Replace(oneRouteAssertCase, `name = "read"`, `name = "not an identifier"`, 1)},
 		{"missing-match", strings.Replace(oneRouteAssertCase, "matched = true, ", "", 1)},
 		{"missing-host", strings.Replace(oneRouteAssertCase, `host = "example.test"`, "", 1)},
 		{"unsupported-method", strings.Replace(oneRouteAssertCase, `method = "HEAD"`, `method = "CONNECT"`, 1)},
@@ -465,6 +467,46 @@ listen = "127.0.0.1:8080"
 	code, report, _ = runRouteAssert(t, candidate, routeAssertTempFile(t, withID))
 	if code != 0 || report.Category != "passed" {
 		t.Fatalf("fixed request ID: exit=%d, report=%+v", code, report)
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("closed") }
+
+func TestRouteAssertUnwritableResultsIsNotAPass(t *testing.T) {
+	oldOut, oldErr := stdout, stderr
+	var errOut strings.Builder
+	stdout, stderr = failingWriter{}, &errOut
+	t.Cleanup(func() { stdout, stderr = oldOut, oldErr })
+	args := []string{"--config", filepath.Join(routeAssertExamples, "jul.toml"),
+		"--fixtures", filepath.Join(routeAssertExamples, "assertions.toml")}
+	for _, format := range [][]string{nil, {"--json"}} {
+		errOut.Reset()
+		if code := cmdRouteAssert(append(format, args...)); code != 2 || !strings.Contains(errOut.String(), "could not write results") {
+			t.Errorf("%v: exit=%d stderr=%q", format, code, errOut.String())
+		}
+	}
+}
+
+func TestRouteAssertGRPCTranscodeUpstream(t *testing.T) {
+	candidate := routeAssertTempFile(t, `
+[[upstreams]]
+name = "greeter"
+servers = ["127.0.0.1:9000"]
+[[servers]]
+listen = "127.0.0.1:8080"
+  [[servers.locations]]
+  route_id = "item"
+  match = { type = "exact", path = "/item" }
+  [servers.locations.grpc_transcode]
+  target = "greeter"
+  use_reflection = true
+`)
+	fixtures := strings.Replace(oneRouteAssertCase, `action = "return"`, `action = "grpc_transcode", upstream = "greeter"`, 1)
+	_, report, _ := runRouteAssert(t, candidate, routeAssertTempFile(t, fixtures))
+	if len(report.Cases) != 1 || report.Cases[0].Actual == nil || report.Cases[0].Actual.Upstream != "greeter" {
+		t.Fatalf("report=%+v", report)
 	}
 }
 
