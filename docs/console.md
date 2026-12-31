@@ -417,7 +417,7 @@ remains authoritative. See [Build-tag degradation](#build-tag-degradation).
 | Response cache, Rate limiting, Compression | `/traffic` |
 | Access control (auth), Web application firewall | `/security` |
 | TLS, Automatic HTTPS (ACME), Mutual TLS | `/tls` |
-| Upstream pools, Active health checks, Service discovery, Consistent-hash affinity | `/apps` |
+| Upstream pools, Member maintenance, Active health checks, Service discovery, Consistent-hash affinity | `/apps` |
 | WASM plugins | `/plugins` |
 | L4 stream proxy | `/streams` |
 | gRPC transcoding | `/transcode` |

@@ -292,8 +292,19 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 	affinityKeys := map[string]bool{}
 	discoveryKinds := map[string]bool{}
 	kubernetesEmptyPools := 0
+	drainedMembers, drainedPools := 0, 0
 	for i := range c.Upstreams {
 		up := &c.Upstreams[i]
+		drained := 0
+		for _, server := range up.Servers {
+			if server.Maintenance {
+				drained++
+			}
+		}
+		if drained > 0 {
+			drainedMembers += drained
+			drainedPools++
+		}
 		if up.Resilience != nil {
 			if len(up.Resilience.RetryOn) > 0 {
 				outcomeRetryPools++
@@ -552,6 +563,11 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		uploadDetail += "; pacing activity unavailable"
 	}
 
+	drainDetail := ""
+	if drainedMembers > 0 {
+		drainDetail = countUnit(drainedMembers, "member") + " in " + countUnit(drainedPools, "pool")
+	}
+
 	return []FeatureStatus{
 		{Group: "Protocols", Name: "MCP HTTPS listener", Active: s.deps.MCPRunning != nil && s.deps.MCPRunning()},
 		{Group: "Operations", Name: "Configuration diagnosis", Active: c.Admin.Enabled, Detail: "Native route, request, reload and client-facing TLS diagnosis via CLI, API and Console; route auth uses a stable route ID and observability:read; configured-source comparison requires diagnose:disk; an explicit local handshake requires diagnose:tls-check"},
@@ -591,6 +607,7 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		{Group: "Protocols", Name: "L4 stream proxy", Active: len(c.Streams) > 0, Detail: countDetailIf(len(c.Streams), "listener")},
 
 		{Group: "Upstreams", Name: "Upstream pools", Active: len(c.Upstreams) > 0, Detail: countDetailIf(len(c.Upstreams), "pool")},
+		{Group: "Upstreams", Name: "Member maintenance", Active: drainedMembers > 0, Detail: drainDetail},
 		{Group: "Upstreams", Name: "Active health checks", Active: healthPools > 0, Detail: countDetailIf(healthPools, "pool")},
 		{Group: "Upstreams", Name: "Health probe headers / Host", Active: healthRequestPools > 0, Detail: countDetailIf(healthRequestPools, "pool")},
 		{Group: "Upstreams", Name: "WebSocket upstream HTTP/3", Active: s.deps.HTTP3Compiled && websocketH3Upstreams > 0, Detail: websocketH3UpstreamDetail(s.deps.HTTP3Compiled, websocketH3Upstreams)},
