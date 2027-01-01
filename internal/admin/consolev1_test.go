@@ -363,7 +363,7 @@ func TestStatusAPI(t *testing.T) {
 			},
 		}, {
 			Name:     "sessions",
-			Servers:  []config.UpstreamServer{{Address: "127.0.0.1:9001", Maintenance: true}, {Address: "127.0.0.1:9002"}},
+			Servers:  []config.UpstreamServer{{Address: "127.0.0.1:9001", Maintenance: true}, {Address: "127.0.0.1:9002"}, {Address: "127.0.0.1:9003", Backup: true}},
 			Strategy: "consistent_hash",
 			Hash:     &config.HashConfig{Key: "cookie", Name: "sid"},
 		}, {
@@ -448,6 +448,9 @@ func TestStatusAPI(t *testing.T) {
 	}
 	if got := statusRows["Member maintenance"]; !got.Active || got.Detail != "1 member in 1 pool" {
 		t.Errorf("member maintenance status = %+v, want one drained member", got)
+	}
+	if got := statusRows["Standby members"]; !got.Active || got.Detail != "1 member in 1 pool" {
+		t.Errorf("standby members status = %+v, want one standby member", got)
 	}
 	wantInactive := []string{"FastCGI / uWSGI", "gRPC passthrough", "L4 stream proxy", "WASM plugins", "Secret references", "Web application firewall (WAF)"}
 	for _, name := range wantInactive {

@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -134,10 +135,49 @@ type Backend struct {
 	// backend. It lives on the shared Backend so every handler generation,
 	// including frozen snapshots, observes it.
 	maintenance atomic.Bool
+
+	// backup marks a standby member, selected only when no primary is eligible.
+	// Like maintenance it is shared by every generation that holds the backend.
+	backup atomic.Bool
 }
 
 // Maintenance reports whether the operator has withdrawn this backend.
 func (b *Backend) Maintenance() bool { return b.maintenance.Load() }
+
+// Backup reports whether this backend is a standby member.
+func (b *Backend) Backup() bool { return b.backup.Load() }
+
+// Serving groups reported for a pool that declares standby members.
+const (
+	ServingPrimary = "primary"
+	ServingStandby = "standby"
+	ServingNone    = "none"
+)
+
+// ServingGroup reports which group new selections draw from, or "" when no
+// member is a standby. Capacity is deliberately ignored: saturated primaries
+// keep serving rather than spilling to standby.
+func ServingGroup(backends []*Backend) string {
+	var hasBackup, standbyUsable bool
+	now := time.Now().UnixNano()
+	for _, b := range backends {
+		if !b.backup.Load() {
+			continue
+		}
+		hasBackup = true
+		standbyUsable = standbyUsable || b.available(now)
+	}
+	switch {
+	case !hasBackup:
+		return ""
+	case slices.ContainsFunc(backends, func(b *Backend) bool { return !b.backup.Load() && b.available(now) }):
+		return ServingPrimary
+	case standbyUsable:
+		return ServingStandby
+	default:
+		return ServingNone
+	}
+}
 
 // affinityCandidate is this backend as rendezvous ranking sees it. Weight is
 // read live because a discovery weight change is applied in place.

@@ -31,6 +31,7 @@ type UpstreamStatus struct {
 	Strategy         string                `json:"strategy"`
 	Backends         []BackendStatus       `json:"backends"`
 	ServingDiscovery *DiscoveryObservation `json:"serving_discovery,omitempty"`
+	ServingGroup     string                `json:"serving_group,omitempty"`
 }
 
 // DiscoveryObservation reports the last accepted result for a serving dynamic
@@ -50,6 +51,7 @@ type BackendStatus struct {
 	// ejected backend from one whose circuit is open.
 	State    string `json:"state"`
 	Inflight int64  `json:"inflight"`
+	Backup   bool   `json:"backup,omitempty"`
 }
 
 // CertStatus is the console view of one configured certificate. It never

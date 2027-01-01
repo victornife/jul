@@ -130,6 +130,7 @@ concurrency and full command with the results.
 - [Where the policy may be declared](#where-the-policy-may-be-declared)
 - [Reload behaviour](#reload-behaviour)
 - [Member maintenance](#member-maintenance)
+- [Primary and standby members](#primary-and-standby-members)
 - [Health checks and backend trust](#health-checks-and-backend-trust)
 
 ## Pool basics
@@ -999,6 +1000,72 @@ rolling back to an earlier revision restores that revision's intent.
   on pools also used by L4 `[[stream]]`, FastCGI, uWSGI or gRPC transcoding;
   those consumers are outside this tranche.
 - The state is per Jul process. Drain each instance of a fleet separately.
+
+## Primary and standby members
+
+Add `backup` to a static member to keep it idle while any primary can serve:
+
+```toml
+[[upstreams]]
+name = "app"
+servers = [
+  "10.0.0.11:8080",
+  "10.0.0.12:8080",
+  "10.0.0.20:8080 backup",
+]
+
+[upstreams.health_check]
+enabled = true
+path = "/healthz"
+```
+
+The table form is `{ address = "10.0.0.20:8080", backup = true }`. Every member
+without the option is a primary, and a pool needs at least one.
+
+**Selection.**
+
+- Primaries receive all new selections while at least one is *eligible*: not in
+  maintenance, passing its active health check and admitted by its circuit.
+- With no eligible primary, standby members receive them. With no eligible
+  member at all, requests fail with the usual gateway error.
+- The pool's `strategy`, including `consistent_hash`, applies inside whichever
+  group is serving. Affinity keys move to standby on failover and return to
+  their primary on failback.
+- **Saturation is not failure.** Primaries that are all at
+  `max_active_per_backend` answer as a full pool does; requests do not spill to
+  standby.
+- A retry that the policy already permits may use a standby once every eligible
+  primary has been tried.
+- A recovering primary takes its half-open probes; while those slots are in use,
+  other requests continue on standby.
+
+**Failover and failback** are automatic and affect new selections only.
+Admitted requests, streams and upgraded connections finish where they started.
+Without a health check, a dead primary is detected by live-traffic failures, so
+some requests can fail before the circuit opens. A member that keeps passing and
+failing moves traffic each time; tune `healthy_threshold`,
+`unhealthy_threshold` and `fail_timeout` if that happens.
+
+**Observing it.** Members report `backup`, and a pool that has standby members
+reports `serving_group` as `primary`, `standby` or `none` in
+`GET /api/v1/upstreams` and **Apps**. For a name shared by multiple serving
+schemes, the name-scoped view reports the most degraded group; inspect each
+scheme in the resilience API for its own state. Diagnose and eligibility
+counts exclude standby members while a primary group is serving, even when
+the primaries are at capacity. A partial Diagnose membership view cannot
+establish standby eligibility. Individual health and circuit state remain
+independent of group selection.
+
+**Changing roles.** Adding or removing `backup` applies on reload and keeps the
+member's identity, in-flight accounting and circuit history. It combines with
+`maintenance`.
+
+**Limits.** Static members only: `backup` is rejected with
+`[upstreams.discovery]`, and the address must be listed once. Groups are two
+levels only, without priorities or weighted splitting between them. The pool's
+`backend_tls` policy applies to both. Qualified for HTTP reverse-proxy pools;
+configuration rejects these roles on pools also used by L4 `[[stream]]`,
+FastCGI, uWSGI or gRPC transcoding. Dedicated gRPC qualification is separate.
 
 ## Health checks and backend trust
 

@@ -66,6 +66,7 @@ function BackendRow({ backend }: { readonly backend: BackendProjection }) {
         <div className="flex items-center gap-2">
           <HealthDot state={backend.state} />
           <span className="font-mono text-sm text-jul-text">{backend.address}</span>
+          {backend.backup && <span className="text-xs text-jul-muted">standby</span>}
         </div>
       </td>
       <td className="px-4 py-2 text-sm text-jul-muted">{backend.weight}</td>
@@ -116,7 +117,9 @@ function AppCard({ app, onOpen }: { readonly app: AppProjection; readonly onOpen
         <span className="ml-auto text-xs text-jul-muted">
           {totalCount === 0
             ? "no backends"
-            : known === 0
+            : app.serving_group
+              ? `Serving group: ${app.serving_group} · ${app.verdict ?? "unknown"}`
+              : known === 0
               ? `${String(totalCount)} backends · state unknown`
               : `${String(availableCount)}/${String(totalCount)} available${notAvailableCount > 0 ? ` · ${String(notAvailableCount)} out of rotation` : ""}`}
         </span>

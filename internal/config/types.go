@@ -134,9 +134,13 @@ func (u *UpstreamServer) UnmarshalText(text []byte) error {
 			u.Maintenance = true
 			continue
 		}
+		if f == "backup" {
+			u.Backup = true
+			continue
+		}
 		key, val, ok := strings.Cut(f, "=")
 		if !ok || key != "weight" {
-			return fmt.Errorf("invalid upstream server option %q (want weight=N or maintenance)", f)
+			return fmt.Errorf("invalid upstream server option %q (want weight=N, backup or maintenance)", f)
 		}
 		w, err := strconv.Atoi(val)
 		if err != nil || w < 1 {
@@ -158,6 +162,9 @@ func (u UpstreamServer) String() string {
 	out := u.Address
 	if u.Weight > 1 {
 		out += fmt.Sprintf(" weight=%d", u.Weight)
+	}
+	if u.Backup {
+		out += " backup"
 	}
 	if u.Maintenance {
 		out += " maintenance"

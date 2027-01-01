@@ -33,6 +33,7 @@ const FEATURE_NAME_ROUTES: Record<string, FeatureRoute> = {
   "Web application firewall (WAF)": { route: "/security", label: "Configure WAF" },
   "Upstream pools": { route: "/apps", label: "Manage Apps" },
   "Member maintenance": { route: "/apps", label: "Manage Apps" },
+  "Standby members": { route: "/apps", label: "View Apps" },
   "Active health checks": { route: "/apps", label: "Manage Apps" },
   "Service discovery": { route: "/apps", label: "Manage Apps" },
   "WASM plugins": { route: "/plugins", label: "Manage Plugins" },

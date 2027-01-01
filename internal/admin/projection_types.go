@@ -259,6 +259,7 @@ type AppProjection struct {
 	HealthCheckIntvl       string                `json:"health_check_interval,omitempty"`
 	DiscoveryTarget        string                `json:"discovery_target,omitempty"`
 	ServingDiscovery       *DiscoveryObservation `json:"serving_discovery,omitempty"`
+	ServingGroup           string                `json:"serving_group,omitempty"`
 	RoutesUsing            []string              `json:"routes_using,omitempty"`
 	Warnings               []string              `json:"warnings,omitempty"`
 
@@ -323,6 +324,7 @@ type BackendProjection struct {
 	State string `json:"state,omitempty"`
 	// Inflight is nil when unobserved, distinct from an observed zero.
 	Inflight *int64 `json:"inflight,omitempty"`
+	Backup   bool   `json:"backup,omitempty"`
 }
 
 // TLSProjection is certificate/TLS state for the TLS & Certificates panel.

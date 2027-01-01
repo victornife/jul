@@ -419,6 +419,8 @@ unassigned, and for anything that looks like an invented encoding.
 Every pool in configuration order, with each backend's configured `weight` and
 its live `state` (`available`, `circuit_open`, `circuit_half_open`,
 `health_unhealthy`, `at_capacity`, `maintenance`) and `in_flight` count.
+[Standby members](upstreams.md#primary-and-standby-members) add `backup`, and
+their pool adds `serving_group` (`primary`, `standby` or `none`).
 
 The collection is built from the **configuration** and then enriched with
 runtime state joined by name, rather than being read out of the runtime's own

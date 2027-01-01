@@ -185,6 +185,36 @@ func TestUpstreamServerMaintenanceOption(t *testing.T) {
 	}
 }
 
+func TestUpstreamServerBackupOption(t *testing.T) {
+	var u UpstreamServer
+	if err := u.UnmarshalText([]byte("127.0.0.1:3000 backup maintenance weight=5")); err != nil {
+		t.Fatal(err)
+	}
+	if want := (UpstreamServer{Address: "127.0.0.1:3000", Weight: 5, Maintenance: true, Backup: true}); u != want {
+		t.Fatalf("parsed %+v, want %+v", u, want)
+	}
+	if b, _ := u.MarshalText(); string(b) != "127.0.0.1:3000 weight=5 backup maintenance" {
+		t.Fatalf("marshal = %q", b)
+	}
+
+	primary := UpstreamServer{Address: "127.0.0.1:3000"}
+	standby := UpstreamServer{Address: "127.0.0.1:3001", Backup: true}
+	for name, tc := range map[string]struct {
+		up   UpstreamConfig
+		want string
+	}{
+		"static":     {up: UpstreamConfig{Servers: []UpstreamServer{primary, standby}}},
+		"discovery":  {up: UpstreamConfig{Servers: []UpstreamServer{primary, standby}, Discovery: &DiscoveryConfig{Type: "dns"}}, want: "static members only"},
+		"duplicate":  {up: UpstreamConfig{Servers: []UpstreamServer{standby, {Address: standby.Address}}}, want: "listed once"},
+		"no primary": {up: UpstreamConfig{Servers: []UpstreamServer{standby}}, want: "must not be backup"},
+	} {
+		got := errors.Join(validateUpstreamValues(tc.up, "upstreams[0]")...)
+		if (got == nil) != (tc.want == "") || (got != nil && !strings.Contains(got.Error(), tc.want)) {
+			t.Errorf("%s: error = %v, want %q", name, got, tc.want)
+		}
+	}
+}
+
 func TestUpstreamServerRoundTrip(t *testing.T) {
 	cases := []string{
 		"127.0.0.1:3000",
@@ -208,7 +238,7 @@ func TestUpstreamServerRoundTrip(t *testing.T) {
 }
 
 func TestMemberIntentRejectsUnqualifiedConsumers(t *testing.T) {
-	for _, role := range []string{"maintenance", ""} {
+	for _, role := range []string{"maintenance", "backup", ""} {
 		for _, tc := range []struct{ name, consumer string }{
 			{"HTTP", `[[servers]]
 listen = "127.0.0.1:8080"

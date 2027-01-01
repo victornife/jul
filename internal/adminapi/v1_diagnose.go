@@ -582,6 +582,7 @@ type DiagnosisMemberHealth struct {
 	Circuit              string `json:"circuit"`
 	AtCapacity           bool   `json:"at_capacity"`
 	Maintenance          bool   `json:"maintenance,omitempty"`
+	Backup               bool   `json:"backup,omitempty"`
 	Eligible             bool   `json:"eligible"`
 }
 

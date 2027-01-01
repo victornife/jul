@@ -27,6 +27,7 @@ type MemberHealth struct {
 	Circuit              BackendState
 	AtCapacity           bool
 	Maintenance          bool
+	Backup               bool
 	Eligible             bool
 	probePolicy          [sha256.Size]byte
 	directHTTP           bool
@@ -111,6 +112,9 @@ func (s *PoolSnapshot) readHealth(limit int, discovery bool) (PoolHealth, func()
 		PendingRequests: p.admission.Pending(), MaxPendingRequests: int64(policy.MaxPendingRequests()),
 	}
 	capacity := policy.MaxActivePerBackend()
+	// Saturation does not relinquish the primary tier. A partial member
+	// observation cannot establish that standby is eligible.
+	primaryEligible := len(members) > cap(out.Members)
 	for _, b := range members[:cap(out.Members)] {
 		active := b.ActiveHealthy()
 		probe := b.lastProbe.Load()
@@ -134,8 +138,18 @@ func (s *PoolSnapshot) readHealth(limit int, discovery bool) (PoolHealth, func()
 		}
 		m.AtCapacity = capacity > 0 && b.Inflight() >= capacity
 		m.Maintenance = b.Maintenance()
-		m.Eligible = !m.Maintenance && active && circuit.eligible && !m.AtCapacity
+		m.Backup = b.Backup()
+		tierEligible := !m.Maintenance && active && circuit.eligible
+		primaryEligible = primaryEligible || (!m.Backup && tierEligible)
+		m.Eligible = tierEligible && !m.AtCapacity
 		out.Members = append(out.Members, m)
+	}
+	if primaryEligible {
+		for i := range out.Members {
+			if out.Members[i].Backup {
+				out.Members[i].Eligible = false
+			}
+		}
 	}
 	return out, current
 }
@@ -305,6 +319,9 @@ func (p *Pool) candidates(ctx context.Context) []*Backend {
 // request. That is what keeps "exactly N probes" true under contention instead
 // of merely likely. For a hashed key the same removal makes the retry land on
 // the key's next-ranked backend.
+//
+// Primaries and standbys are separate tiers. Standbys are considered only when
+// no primary remains selectable; saturated primaries do not spill over.
 func selectBackend(backends []*Backend, bal Balancer, perBackend int64, excluded map[BackendIdentity]struct{}, key affinity.Key) (Attempt, error) {
 	now := time.Now().UnixNano()
 	var stackAvail [32]*Backend
@@ -315,45 +332,47 @@ func selectBackend(backends []*Backend, bal Balancer, perBackend int64, excluded
 		avail = make([]*Backend, 0, len(backends))
 	}
 	saturated := false
-	for _, b := range backends {
-		if !b.available(now) {
-			continue
-		}
-		if len(excluded) > 0 {
-			if _, ok := excluded[b.Identity()]; ok {
+	for _, standby := range [2]bool{false, true} {
+		for _, b := range backends {
+			if b.backup.Load() != standby || !b.available(now) {
 				continue
 			}
-		}
-		if perBackend > 0 && b.inflight.Load() >= perBackend {
-			saturated = true
-			continue
-		}
-		avail = append(avail, b)
-	}
-
-	for len(avail) > 0 {
-		b := pickFor(bal, avail, key)
-		if b == nil {
-			break
-		}
-		if at, ok := b.admit(); ok {
-			// Count the request before rechecking intent: a status reader that
-			// sees maintenance and then zero in flight cannot miss this one.
-			b.acquire()
-			if !b.maintenance.Load() {
-				return at, nil
+			if len(excluded) > 0 {
+				if _, ok := excluded[b.Identity()]; ok {
+					continue
+				}
 			}
-			b.Release()
-			b.circuit.releaseProbe(at.adm)
+			if perBackend > 0 && b.inflight.Load() >= perBackend {
+				saturated = true
+				continue
+			}
+			avail = append(avail, b)
 		}
-		// The claim lost the race. Drop this backend and let the balancer
-		// choose again from what is left; bounded by len(avail) because each
-		// iteration removes one candidate.
-		avail = removeBackend(avail, b)
-	}
 
-	if saturated {
-		return Attempt{}, ErrBackendAtCapacity
+		for len(avail) > 0 {
+			b := pickFor(bal, avail, key)
+			if b == nil {
+				break
+			}
+			if at, ok := b.admit(); ok {
+				// Count the request before rechecking intent: a status reader that
+				// sees maintenance and then zero in flight cannot miss this one.
+				b.acquire()
+				if !b.maintenance.Load() {
+					return at, nil
+				}
+				b.Release()
+				b.circuit.releaseProbe(at.adm)
+			}
+			// The claim lost the race. Drop this backend and let the balancer
+			// choose again from what is left; bounded by len(avail) because each
+			// iteration removes one candidate.
+			avail = removeBackend(avail, b)
+		}
+		if saturated {
+			return Attempt{}, ErrBackendAtCapacity
+		}
+		avail = avail[:0]
 	}
 	return Attempt{}, ErrNoAvailableBackend
 }

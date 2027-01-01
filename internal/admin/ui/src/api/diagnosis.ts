@@ -153,6 +153,7 @@ export const DiagnosisEvidenceSchema = z.object({
       circuit: z.string(),
       at_capacity: z.boolean(),
       maintenance: z.boolean().optional(),
+      backup: z.boolean().optional(),
       eligible: z.boolean(),
       probe_passed: z.boolean().optional(),
       probe_http_status: z.number().optional(),

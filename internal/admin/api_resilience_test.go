@@ -129,8 +129,8 @@ func TestResilienceBaseVerdictMatchesTheAppsProjection(t *testing.T) {
 	states := []string{"available", "circuit_open", "circuit_half_open", "health_unhealthy", "at_capacity", ""}
 	for _, a := range states {
 		for _, b := range states {
-			viaApps := poolVerdict([]BackendProjection{{Address: "1", State: a}, {Address: "2", State: b}})
-			viaResilience := poolVerdictFromStates([]BackendResilience{{Address: "1", State: a}, {Address: "2", State: b}})
+			viaApps := poolVerdict([]BackendProjection{{Address: "1", State: a}, {Address: "2", State: b}}, "")
+			viaResilience := poolVerdictFromStates([]BackendResilience{{Address: "1", State: a}, {Address: "2", State: b}}, "")
 			if viaApps != viaResilience {
 				t.Errorf("states (%q,%q): /api/apps says %q, /resilience says %q", a, b, viaApps, viaResilience)
 			}
@@ -282,5 +282,31 @@ func TestResilienceRejectsANonGETMethod(t *testing.T) {
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("status = %d, want 405", rec.Code)
+	}
+}
+
+// The two operator surfaces must not count an idle standby as serving capacity.
+func TestServingGroupVerdict(t *testing.T) {
+	for _, tc := range []struct{ name, primary, backup, group, want string }{
+		{"normal", "available", "available", "primary", "healthy"},
+		{"saturated primary", "at_capacity", "available", "primary", "down"},
+		{"unobserved primary", "", "available", "primary", "unknown"},
+		{"unobserved standby", "health_unhealthy", "", "standby", "unknown"},
+		{"standby unhealthy", "available", "health_unhealthy", "primary", "degraded"},
+		{"failover", "health_unhealthy", "available", "standby", "degraded"},
+		{"standby saturated", "health_unhealthy", "at_capacity", "standby", "down"},
+		{"no usable tier", "maintenance", "circuit_open", "none", "down"},
+		{"configured but not observed", "", "", "", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			apps := []BackendProjection{{State: tc.primary}, {State: tc.backup, Backup: true}}
+			resilience := []BackendResilience{{State: tc.primary}, {State: tc.backup, Backup: true}}
+			if got := poolVerdict(apps, tc.group); got != tc.want {
+				t.Errorf("Apps verdict=%q want %q", got, tc.want)
+			}
+			if got := poolVerdictFromStates(resilience, tc.group); got != tc.want {
+				t.Errorf("resilience verdict=%q want %q", got, tc.want)
+			}
+		})
 	}
 }

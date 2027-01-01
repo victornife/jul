@@ -501,13 +501,14 @@ func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjecti
 		}
 		livePool := live[up.Name]
 		ap.ServingDiscovery = livePool.ServingDiscovery
+		ap.ServingGroup = livePool.ServingGroup
 		liveMap := indexLiveBackends(livePool.Backends)
 		seen := make(map[string]bool, len(up.Servers))
 		for _, b := range up.Servers {
 			network, address := configuredBackendIdentity(b.Address)
 			key := backendProjectionKey(network, address)
 			seen[key] = true
-			bp := BackendProjection{Address: b.Address, Network: network, Weight: b.Weight}
+			bp := BackendProjection{Address: b.Address, Network: network, Weight: b.Weight, Backup: b.Backup}
 			if lb, ok := liveMap[key]; ok {
 				bp.State = lb.State
 				bp.Inflight = &lb.Inflight
@@ -530,7 +531,7 @@ func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjecti
 			bp.Inflight = &b.Inflight
 			ap.Backends = append(ap.Backends, bp)
 		}
-		ap.Verdict = poolVerdict(ap.Backends)
+		ap.Verdict = poolVerdict(ap.Backends, ap.ServingGroup)
 		ap.Warnings = appWarnings(up)
 		out = append(out, ap)
 	}
@@ -1248,17 +1249,27 @@ const BackendStateAvailable = "available"
 // cannot disagree during an incident (ADR 0014). "unknown" is distinct from
 // "down": a pool with no live state has not been observed, which is not the
 // same as having been observed to be failing.
-func poolVerdict(backends []BackendProjection) string {
+func poolVerdict(backends []BackendProjection, servingGroup string) string {
+	// A live "none" is an observed absence of a serving tier.
+	if servingGroup == "none" {
+		return "down"
+	}
 	if len(backends) == 0 {
 		return "unknown"
 	}
-	known, available := 0, 0
+	known, available, unavailable := 0, 0, 0
 	for _, b := range backends {
 		if b.State == "" {
 			continue
 		}
-		known++
-		if b.State == BackendStateAvailable {
+		// Readiness of an idle tier is not ordinary serving capacity.
+		inServingTier := (servingGroup != "primary" || !b.Backup) && (servingGroup != "standby" || b.Backup)
+		if inServingTier {
+			known++
+		}
+		if b.State != BackendStateAvailable {
+			unavailable++
+		} else if inServingTier {
 			available++
 		}
 	}
@@ -1267,7 +1278,7 @@ func poolVerdict(backends []BackendProjection) string {
 		return "unknown"
 	case available == 0:
 		return "down"
-	case available < known:
+	case unavailable > 0 || servingGroup == "standby":
 		return "degraded"
 	default:
 		return "healthy"

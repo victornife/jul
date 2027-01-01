@@ -11863,6 +11863,9 @@
               "backend": {
                 "type": "string"
               },
+              "backup": {
+                "type": "boolean"
+              },
               "circuit": {
                 "type": "string"
               },
@@ -18905,6 +18908,9 @@
           "name": {
             "type": "string"
           },
+          "serving_group": {
+            "type": "string"
+          },
           "strategy": {
             "type": "string"
           }
@@ -18920,6 +18926,9 @@
         "properties": {
           "address": {
             "type": "string"
+          },
+          "backup": {
+            "type": "boolean"
           },
           "in_flight": {
             "type": "integer",

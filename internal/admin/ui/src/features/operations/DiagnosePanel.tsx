@@ -174,6 +174,7 @@ function EvidenceLine({
         {member.eligible ? "eligible" : "excluded"}
         {member.at_capacity ? " (at capacity)" : ""}
         {member.maintenance ? " (maintenance)" : ""}
+        {member.backup ? " (standby)" : ""}
         {member.probe_passed !== undefined
           ? `; last probe ${member.probe_passed ? "passed" : "failed"} at ${ev.time ?? "unknown time"}`
           : ""}
