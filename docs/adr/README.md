@@ -55,6 +55,7 @@ it. ADRs are amended rather than rewritten; superseded reasoning stays visible.
 | [0035](0035-ask-jul-release-bound-help-and-provider-consent.md) | Ask Jul release-bound help and provider consent | Accepted retrospectively — opt-in source build, qualification open | 2026-12-30 |
 | [0036](0036-native-diagnosis-evidence-and-selective-proposals.md) | Native diagnosis evidence and selective proposals | Accepted retrospectively — scoped to supported questions and recipes | 2026-12-30 |
 | [0037](0037-mcp-read-only-operator-boundary.md) | Jul MCP read-only operator boundary | Accepted retrospectively — opt-in source build | 2026-12-30 |
+| [0038](0038-dynamic-http-upstream-fallback.md) | Dynamic HTTP upstream fallback | Proposed | 2027-01-01 |
 
 ## Reading order
 
