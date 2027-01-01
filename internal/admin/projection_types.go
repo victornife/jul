@@ -320,8 +320,9 @@ type BackendProjection struct {
 	// replaces a *bool, which had three values for five states and had to
 	// conflate "the health checker ejected it" with "its circuit is open" — two
 	// conditions calling for opposite operator responses.
-	State    string `json:"state,omitempty"`
-	Inflight int64  `json:"inflight,omitempty"`
+	State string `json:"state,omitempty"`
+	// Inflight is nil when unobserved, distinct from an observed zero.
+	Inflight *int64 `json:"inflight,omitempty"`
 }
 
 // TLSProjection is certificate/TLS state for the TLS & Certificates panel.

@@ -180,6 +180,38 @@ func validateDiscoveryConsumers(c *Config) []error {
 	return errs
 }
 
+// validateMemberIntentConsumers rejects member intent on unqualified protocols.
+func validateMemberIntentConsumers(c *Config) []error {
+	httpOnly := make(map[string]bool)
+	for _, up := range c.Upstreams {
+		for _, member := range up.Servers {
+			if member.Maintenance {
+				httpOnly[up.Name] = true
+				break
+			}
+		}
+	}
+	if len(httpOnly) == 0 {
+		return nil
+	}
+	var errs []error
+	for i, st := range c.Streams {
+		for _, target := range streamTargets(st) {
+			if httpOnly[target] {
+				errs = append(errs, fmt.Errorf("stream[%d]: upstream %q enables member maintenance, which is only supported for HTTP reverse-proxy pools", i, target))
+			}
+		}
+	}
+	for i, srv := range c.Servers {
+		for j, loc := range srv.Locations {
+			if httpOnly[loc.FastCGIPass] || httpOnly[loc.UWSGIPass] || loc.GRPCTranscode != nil && httpOnly[loc.GRPCTranscode.Target] {
+				errs = append(errs, fmt.Errorf("servers[%d].locations[%d]: member maintenance is not supported on an upstream used by FastCGI, uWSGI or gRPC transcoding", i, j))
+			}
+		}
+	}
+	return errs
+}
+
 // validateStreamTrustedProxies checks the trusted-proxy set that governs an
 // inbound PROXY header.
 //

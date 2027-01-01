@@ -401,6 +401,27 @@ func backendProjectionKey(network, address string) string {
 	return network + "\x00" + address
 }
 
+// indexLiveBackends combines the same configured member across serving schemes.
+// Drain completion is per member: a zero from one scheme must not hide work
+// on another. Divergent states are unknown in this name-scoped view.
+func indexLiveBackends(backends []BackendStatus) map[string]BackendStatus {
+	out := make(map[string]BackendStatus, len(backends))
+	for _, b := range backends {
+		key := backendProjectionKey(b.Network, b.Address)
+		if prev, ok := out[key]; ok {
+			b.Inflight += prev.Inflight
+			if b.State != prev.State {
+				b.State = ""
+			}
+			if b.Weight != prev.Weight {
+				b.Weight = 0
+			}
+		}
+		out[key] = b
+	}
+	return out
+}
+
 func configuredBackendIdentity(raw string) (network, address string) {
 	if strings.HasPrefix(raw, "unix:") {
 		return "unix", strings.TrimPrefix(raw, "unix:")
@@ -480,10 +501,7 @@ func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjecti
 		}
 		livePool := live[up.Name]
 		ap.ServingDiscovery = livePool.ServingDiscovery
-		liveMap := make(map[string]BackendStatus, len(livePool.Backends))
-		for _, b := range livePool.Backends {
-			liveMap[backendProjectionKey(b.Network, b.Address)] = b
-		}
+		liveMap := indexLiveBackends(livePool.Backends)
 		seen := make(map[string]bool, len(up.Servers))
 		for _, b := range up.Servers {
 			network, address := configuredBackendIdentity(b.Address)
@@ -492,7 +510,7 @@ func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjecti
 			bp := BackendProjection{Address: b.Address, Network: network, Weight: b.Weight}
 			if lb, ok := liveMap[key]; ok {
 				bp.State = lb.State
-				bp.Inflight = lb.Inflight
+				bp.Inflight = &lb.Inflight
 			}
 			ap.Backends = append(ap.Backends, bp)
 		}
@@ -509,7 +527,7 @@ func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjecti
 			}
 			bp := BackendProjection{Address: b.Address, Network: network, Weight: b.Weight}
 			bp.State = b.State
-			bp.Inflight = b.Inflight
+			bp.Inflight = &b.Inflight
 			ap.Backends = append(ap.Backends, bp)
 		}
 		ap.Verdict = poolVerdict(ap.Backends)

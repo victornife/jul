@@ -129,7 +129,15 @@ type Backend struct {
 	// its hash, fixed at construction because network and address are.
 	affinityID  string
 	affinitySum uint64
+
+	// maintenance is published operator intent: no new selection may use this
+	// backend. It lives on the shared Backend so every handler generation,
+	// including frozen snapshots, observes it.
+	maintenance atomic.Bool
 }
+
+// Maintenance reports whether the operator has withdrawn this backend.
+func (b *Backend) Maintenance() bool { return b.maintenance.Load() }
 
 // affinityCandidate is this backend as rendezvous ranking sees it. Weight is
 // read live because a discovery weight change is applied in place.
@@ -177,14 +185,14 @@ func (b *Backend) Identity() BackendIdentity {
 // otherwise Jul would probe with real user requests a backend it already knows
 // is down.
 func (b *Backend) available(int64) bool {
-	return b.activeHealthy.Load() && b.circuit.eligible()
+	return !b.maintenance.Load() && b.activeHealthy.Load() && b.circuit.eligible()
 }
 
 // admit claims the right to send one request to this backend, returning the
 // generation that authorised it. An invalid Attempt means the circuit refused,
 // which happens when the probe allowance was taken between the filter and here.
 func (b *Backend) admit() (Attempt, bool) {
-	if !b.activeHealthy.Load() {
+	if b.maintenance.Load() || !b.activeHealthy.Load() {
 		return Attempt{}, false
 	}
 	adm := b.circuit.admit()
@@ -194,10 +202,13 @@ func (b *Backend) admit() (Attempt, bool) {
 	return Attempt{Backend: b, adm: adm}, true
 }
 
-// State reports why this backend can or cannot take traffic. Active health
-// outranks circuit state, and capacity is evaluated by the caller that knows
-// the per-backend limit.
+// State reports why this backend can or cannot take traffic. Maintenance
+// outranks active health, which outranks circuit state; capacity is evaluated
+// by the caller that knows the per-backend limit.
 func (b *Backend) State() BackendState {
+	if b.maintenance.Load() {
+		return StateMaintenance
+	}
 	if !b.activeHealthy.Load() {
 		return StateHealthUnhealthy
 	}
@@ -213,7 +224,11 @@ func (b *Backend) State() BackendState {
 // operator restoring a health check needs to know what it will find underneath.
 func (b *Backend) CircuitStatus() CircuitStatus {
 	st := b.circuit.status()
-	if !b.activeHealthy.Load() {
+	if b.maintenance.Load() {
+		st.State = StateMaintenance
+		st.OpenUntil = time.Time{}
+		st.ProbesRemaining = 0
+	} else if !b.activeHealthy.Load() {
 		st.State = StateHealthUnhealthy
 		st.OpenUntil = time.Time{}
 		st.ProbesRemaining = 0

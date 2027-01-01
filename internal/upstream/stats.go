@@ -64,6 +64,7 @@ func BackendStates() []BackendState {
 		StateCircuitHalfOpen,
 		StateHealthUnhealthy,
 		StateAtCapacity,
+		StateMaintenance,
 	}
 }
 

@@ -82,12 +82,12 @@ subsystems:
   worker_threads: "The GOMAXPROCS cap applied to the process."
 
 counts:
-  schema_paths: 603
-  schema_leaves: 503
-  registry_entries: 503
+  schema_paths: 604
+  schema_leaves: 504
+  registry_entries: 504
   startup_consumed: 49
   by_class:
-    hot_reload: 441
+    hot_reload: 442
     restart_required: 49
     new_listener_only: 7
     ignored_deprecated: 4
@@ -2123,6 +2123,10 @@ fields:
     subsystem: resilience
     reason: "the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent"
   - path: "upstreams.*.servers.*.address"
+    class: hot_reload
+    subsystem: upstream
+    reason: "the upstream registry stages and swaps pools on each successful reload"
+  - path: "upstreams.*.servers.*.maintenance"
     class: hot_reload
     subsystem: upstream
     reason: "the upstream registry stages and swaps pools on each successful reload"

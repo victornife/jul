@@ -76,7 +76,7 @@ func TestAppsProjectionJoinsUnixBackendByNetworkAndNormalizedAddress(t *testing.
 		t.Fatalf("apps = %+v", apps)
 	}
 	got := apps[0].Backends[0]
-	if got.Address != "unix:/tmp/local-app.sock" || got.Network != "unix" || got.State != "available" || got.Inflight != 3 {
+	if got.Address != "unix:/tmp/local-app.sock" || got.Network != "unix" || got.State != "available" || (got.Inflight == nil || *got.Inflight != 3) {
 		t.Fatalf("Unix backend projection = %+v", got)
 	}
 }
@@ -102,7 +102,7 @@ func TestAppsProjectionIncludesLiveOnlyBackendAndDefaultsLegacyNetworkToTCP(t *t
 		t.Fatalf("apps = %+v", apps)
 	}
 	got := apps[0].Backends[1]
-	if got.Address != "127.0.0.1:8081" || got.Network != "tcp" || got.Weight != 3 || got.State != "unavailable" || got.Inflight != 2 {
+	if got.Address != "127.0.0.1:8081" || got.Network != "tcp" || got.Weight != 3 || got.State != "unavailable" || (got.Inflight == nil || *got.Inflight != 2) {
 		t.Fatalf("live-only backend projection = %+v", got)
 	}
 }

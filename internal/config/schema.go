@@ -1415,6 +1415,9 @@ type HealthCheckConfig struct {
 type UpstreamServer struct {
 	Address string `toml:"address"`
 	Weight  int    `toml:"weight"`
+	// Maintenance withdraws the member from new selections while its admitted
+	// exchanges finish. It is operator intent, independent of health.
+	Maintenance bool `toml:"maintenance"`
 }
 
 // TLSConfig configures TLS for a server block.

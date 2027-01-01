@@ -33,6 +33,9 @@ const (
 	// StateAtCapacity means max_active_per_backend is reached. It is the only
 	// state that is about load rather than health.
 	StateAtCapacity BackendState = "at_capacity"
+	// StateMaintenance means the operator withdrew it in configuration. It
+	// outranks every other state because no evidence returns it to rotation.
+	StateMaintenance BackendState = "maintenance"
 )
 
 // circuitPhase is the internal state; BackendState is what operators see.

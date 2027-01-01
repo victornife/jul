@@ -26,6 +26,7 @@ type MemberHealth struct {
 	Active               string
 	Circuit              BackendState
 	AtCapacity           bool
+	Maintenance          bool
 	Eligible             bool
 	probePolicy          [sha256.Size]byte
 	directHTTP           bool
@@ -132,7 +133,8 @@ func (s *PoolSnapshot) readHealth(limit int, discovery bool) (PoolHealth, func()
 			}
 		}
 		m.AtCapacity = capacity > 0 && b.Inflight() >= capacity
-		m.Eligible = active && circuit.eligible && !m.AtCapacity
+		m.Maintenance = b.Maintenance()
+		m.Eligible = !m.Maintenance && active && circuit.eligible && !m.AtCapacity
 		out.Members = append(out.Members, m)
 	}
 	return out, current
@@ -335,8 +337,14 @@ func selectBackend(backends []*Backend, bal Balancer, perBackend int64, excluded
 			break
 		}
 		if at, ok := b.admit(); ok {
+			// Count the request before rechecking intent: a status reader that
+			// sees maintenance and then zero in flight cannot miss this one.
 			b.acquire()
-			return at, nil
+			if !b.maintenance.Load() {
+				return at, nil
+			}
+			b.Release()
+			b.circuit.releaseProbe(at.adm)
 		}
 		// The claim lost the race. Drop this backend and let the balancer
 		// choose again from what is left; bounded by len(avail) because each

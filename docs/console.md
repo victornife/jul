@@ -417,7 +417,7 @@ remains authoritative. See [Build-tag degradation](#build-tag-degradation).
 | Response cache, Rate limiting, Compression | `/traffic` |
 | Access control (auth), Web application firewall | `/security` |
 | TLS, Automatic HTTPS (ACME), Mutual TLS | `/tls` |
-| Upstream pools, Active health checks, Service discovery, Consistent-hash affinity | `/apps` |
+| Upstream pools, Member maintenance, Active health checks, Service discovery, Consistent-hash affinity | `/apps` |
 | WASM plugins | `/plugins` |
 | L4 stream proxy | `/streams` |
 | gRPC transcoding | `/transcode` |
@@ -452,6 +452,7 @@ may have tripped it, or it may simply be full — and collapsing those into
 | `circuit_half_open` | amber | Recovering. A limited number of probe requests are allowed through to test it. |
 | `health_unhealthy` | red | Ejected by an active health check. |
 | `at_capacity` | amber | Healthy, but already at `max_active_per_backend`. |
+| `maintenance` | amber | Withdrawn by configuration ([member maintenance](upstreams.md#member-maintenance)). Outranks every other state. |
 | *(absent)* | grey | **Unknown** — no live status yet, e.g. the pool is configured but not routed. |
 
 Unknown is deliberately distinct from failing: a backend nobody has observed is

@@ -21,7 +21,7 @@ it. Conceptual explanations, operating guidance and examples stay in
 > may pass `jul check` while `jul lint` reports an error-severity finding —
 > lint policy is never converted into structural invalidity.
 
-Coverage: 503 configurable leaves.
+Coverage: 504 configurable leaves.
 
 ## `admin.audit_log_file` {#admin-audit_log_file}
 
@@ -6459,6 +6459,17 @@ Address is the backend's host:port (or unix socket path).
 | | |
 | --- | --- |
 | Type | `string` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `upstream` |
+| Why | the upstream registry stages and swaps pools on each successful reload |
+
+## `upstreams.*.servers.*.maintenance` {#upstreams-x-servers-x-maintenance}
+
+Maintenance withdraws the member from new selections while its admitted exchanges finish.
+
+| | |
+| --- | --- |
+| Type | `bool` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `upstream` |
 | Why | the upstream registry stages and swaps pools on each successful reload |

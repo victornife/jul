@@ -363,6 +363,7 @@ func TestStatusAPI(t *testing.T) {
 			},
 		}, {
 			Name:     "sessions",
+			Servers:  []config.UpstreamServer{{Address: "127.0.0.1:9001", Maintenance: true}, {Address: "127.0.0.1:9002"}},
 			Strategy: "consistent_hash",
 			Hash:     &config.HashConfig{Key: "cookie", Name: "sid"},
 		}, {
@@ -444,6 +445,9 @@ func TestStatusAPI(t *testing.T) {
 		!strings.Contains(got, "diagnose:disk") || !strings.Contains(got, "diagnose:tls-check") ||
 		!strings.Contains(got, "route auth uses a stable route ID and observability:read") {
 		t.Errorf("configuration diagnosis status detail = %q", got)
+	}
+	if got := statusRows["Member maintenance"]; !got.Active || got.Detail != "1 member in 1 pool" {
+		t.Errorf("member maintenance status = %+v, want one drained member", got)
 	}
 	wantInactive := []string{"FastCGI / uWSGI", "gRPC passthrough", "L4 stream proxy", "WASM plugins", "Secret references", "Web application firewall (WAF)"}
 	for _, name := range wantInactive {

@@ -220,7 +220,9 @@ func buildBackends(servers []config.UpstreamServer, scheme string, cp circuitPar
 // unix-socket address produces a backend with no URL: there is nothing
 // meaningful to put in one, and consumers read Network and Address instead.
 func newBackend(s config.UpstreamServer, scheme string, cp circuitParams) *Backend {
-	return newBackendFor(s.Address, s.Weight, "", scheme, cp)
+	b := newBackendFor(s.Address, s.Weight, "", scheme, cp)
+	b.maintenance.Store(s.Maintenance)
+	return b
 }
 
 // newBackendFor builds one backend from its resolved parts. id is the
@@ -619,6 +621,9 @@ func (p *Pool) replaceBackends(next []*Backend) bool {
 		prev[key] = append(prev[key], b)
 	}
 
+	// Resumes are applied before withdrawals, so a reload that swaps which
+	// member is in maintenance never leaves both withdrawn in between.
+	var withdraw []*Backend
 	for i, b := range next {
 		k := keyFor(b)
 		matches := prev[k]
@@ -627,10 +632,18 @@ func (p *Pool) replaceBackends(next []*Backend) bool {
 			continue
 		}
 		existing := matches[0]
-		changed = changed || existing.Weight() != b.Weight()
+		changed = changed || existing.Weight() != b.Weight() || existing.Maintenance() != b.Maintenance()
 		existing.setWeight(b.Weight())
+		if b.Maintenance() {
+			withdraw = append(withdraw, existing)
+		} else {
+			existing.maintenance.Store(false)
+		}
 		next[i] = existing
 		prev[k] = matches[1:]
+	}
+	for _, b := range withdraw {
+		b.maintenance.Store(true)
 	}
 	p.applyCircuitHook(next)
 	p.backends.Store(&next)
