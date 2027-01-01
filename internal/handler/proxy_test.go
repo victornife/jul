@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"jul/internal/agenttraffic"
@@ -54,12 +56,13 @@ func TestProxyFallbackRefusalIsAttributedToTheSelectedPool(t *testing.T) {
 		},
 		"reserve": {
 			Name: "reserve", Servers: []config.UpstreamServer{{Address: address}},
-			Resilience: &config.ResilienceConfig{MaxActiveRequests: 1, MaxPendingRequests: 1},
+			Resilience: &config.ResilienceConfig{MaxActiveRequests: 1, MaxPendingRequests: 1, MaxActivePerBackend: 1, MaxFails: 2},
 		},
 	}
 	reg.Begin()
+	var dialFailures []string
 	h, err := NewProxy(t.Context(), config.ServerConfig{}, config.LocationConfig{ProxyPass: "http://primary"}, ups, reg, logger, func(reason string) {
-		t.Errorf("admission refusal counted as dial failure: %s", reason)
+		dialFailures = append(dialFailures, reason)
 	})
 	if err != nil {
 		reg.Abort()
@@ -99,6 +102,9 @@ func TestProxyFallbackRefusalIsAttributedToTheSelectedPool(t *testing.T) {
 		t.Fatalf("fallback refusal has wrong owner: %+v", observation)
 	}
 	before := logs.String()
+	if strings.Contains(before, "proxy upstream error") {
+		t.Errorf("overload emitted an upstream error: %s", before)
+	}
 	cancel()
 	select {
 	case <-done:
@@ -157,6 +163,33 @@ func TestProxyFallbackRefusalIsAttributedToTheSelectedPool(t *testing.T) {
 			checkCancellation(t, rec, obs, 0)
 		})
 	}
+
+	held, err := proxy.fallback.pool.Pick()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, observation = middleware.WithHTTPObservation(httptest.NewRequest(http.MethodGet, "http://jul.test/", nil))
+	rec = httptest.NewRecorder()
+	logged.ServeHTTP(rec, req)
+	proxy.fallback.pool.Release(held.Backend)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "" ||
+		observation.Pool != "reserve" || observation.Outcome(rec.Code) != middleware.HTTPPoolAdmissionRefused ||
+		access.UpstreamReason != string(upstream.ReasonBackendAtCapacity) || access.Upstream.Total != 0 ||
+		access.Upstream.NotAttempted != middleware.UpstreamNotAttemptedAdmission ||
+		hits.Load() != 0 || proxy.fallback.admission.Active() != 0 || logs.String() != before || len(dialFailures) != 0 {
+		t.Errorf("member capacity refusal: status=%d headers=%v outcome=%v pool=%q access=%+v dial=%v logs=%q",
+			rec.Code, rec.Header(), observation.Outcome(rec.Code), observation.Pool, access.Upstream, dialFailures, logs.String())
+	}
+
+	proxy.fallback.roundTripper.base = websocketRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("test peer refused connection")}
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://jul.test/", nil))
+	if rec.Code != http.StatusBadGateway || len(dialFailures) != 1 ||
+		!strings.Contains(strings.TrimPrefix(logs.String(), before), "proxy dial failed") {
+		t.Fatalf("genuine dial failure lost its heartbeat: status=%d dial=%v logs=%q", rec.Code, dialFailures, logs.String())
+	}
 }
 
 type fallbackCancelTracer struct {
@@ -169,6 +202,85 @@ func (t fallbackCancelTracer) Start(ctx context.Context, name string) (context.C
 		t.cancel()
 	}
 	return t.Tracer.Start(ctx, name)
+}
+
+type fallbackDeadlineContext struct {
+	context.Context
+	onDeadline func()
+}
+
+func (c fallbackDeadlineContext) Deadline() (time.Time, bool) {
+	c.onDeadline()
+	return c.Context.Deadline()
+}
+
+func TestProxyFallbackRetryDeadlineBeforeFirstAttempt(t *testing.T) {
+	reg := upstream.NewRegistry(upstream.RegistryOptions{})
+	defer reg.CloseAll()
+	reg.Begin()
+	var logs bytes.Buffer
+	h, err := NewProxy(t.Context(), config.ServerConfig{}, config.LocationConfig{ProxyPass: "http://primary"}, map[string]config.UpstreamConfig{
+		"primary": {Name: "primary", FallbackUpstream: "reserve", Discovery: &config.DiscoveryConfig{Type: "dns", Target: "127.0.0.1:1"}},
+		"reserve": {Name: "reserve", Servers: []config.UpstreamServer{{Address: "127.0.0.1:1"}},
+			Resilience: &config.ResilienceConfig{RetryDeadline: config.Duration(time.Second), MaxActiveRequests: 1}},
+	}, reg, slog.New(slog.NewTextHandler(&logs, nil)), func(reason string) {
+		t.Errorf("pre-attempt deadline counted as dial failure: %s", reason)
+	})
+	if err != nil {
+		reg.Abort()
+		t.Fatal(err)
+	}
+	proxy := h.(*proxyHandler)
+	defer proxy.Close()
+	reg.Commit()
+	proxy.pool.StopDiscovery()
+	proxy.pool.UpdateTargets(nil)
+	for _, inboundDeadline := range []bool{false, true} {
+		name, want := "retry deadline", upstream.ReasonRetryDeadlineExhausted
+		if inboundDeadline {
+			name, want = "client deadline", upstream.ReasonClientDeadline
+		}
+		t.Run(name, func(t *testing.T) {
+			logs.Reset()
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				if inboundDeadline {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+					defer cancel()
+				}
+				var afterClaim bool
+				advance := sync.OnceFunc(func() { time.Sleep(2 * time.Second) })
+				// The retry timer's absolute deadline has been computed when
+				// it checks the parent deadline. Advance the virtual clock there.
+				in := fallbackDeadlineContext{Context: ctx, onDeadline: func() {
+					if afterClaim {
+						advance()
+					}
+				}}
+				previous := tracing.Active()
+				tracing.Set(fallbackCancelTracer{Tracer: previous, cancel: func() {
+					afterClaim = true
+					if inboundDeadline {
+						time.Sleep(3 * time.Second)
+					}
+				}})
+				defer tracing.Set(nil)
+				req, obs := middleware.WithHTTPObservation(httptest.NewRequestWithContext(in, http.MethodGet, "http://jul.test/", nil))
+				rec := httptest.NewRecorder()
+				var access middleware.AccessRecord
+				middleware.AccessLog(sinkFunc(func(r middleware.AccessRecord) { access = r }))(h).ServeHTTP(rec, req)
+				if rec.Code != http.StatusGatewayTimeout || obs.Outcome(rec.Code) != middleware.HTTPPoolAdmissionRefused ||
+					obs.Pool != "reserve" || access.UpstreamReason != string(want) || access.Upstream.Total != 0 ||
+					access.Upstream.NotAttempted != middleware.UpstreamNotAttemptedAdmission ||
+					access.Upstream.Responder != "" || proxy.fallback.admission.Active() != 0 ||
+					proxy.fallback.pool.Backends()[0].Inflight() != 0 || strings.Contains(logs.String(), "proxy upstream error") {
+					t.Fatalf("pre-attempt timeout: status=%d pool=%q outcome=%v reason=%q attempts=%+v logs=%q",
+						rec.Code, obs.Pool, obs.Outcome(rec.Code), access.UpstreamReason, access.Upstream, logs.String())
+				}
+			})
+		})
+	}
 }
 
 func TestProxyFallbackPreservesPoolLocalRetryAndReplay(t *testing.T) {

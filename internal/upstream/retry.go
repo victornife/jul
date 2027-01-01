@@ -572,7 +572,7 @@ func (p *Pool) do(ctx context.Context, rr RetryRequest, owner *DispatchAdmission
 			}
 			stop := stopForExpiredContext(ctx, deadline)
 			p.observeRetryAttempts(retriesMade, stop)
-			return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+			return stop, errForExpiredContext(ctx, deadline, lastErr)
 		}
 		var b Attempt
 		var err error
@@ -581,7 +581,7 @@ func (p *Pool) do(ctx context.Context, rr RetryRequest, owner *DispatchAdmission
 			if err := deadline.Err(); err != nil {
 				p.ReleaseProbe(b)
 				p.Release(b.Backend)
-				return stopForExpiredContext(ctx, deadline), err
+				return stopForExpiredContext(ctx, deadline), errForExpiredContext(ctx, deadline, nil)
 			}
 		} else if owner != nil {
 			b, err = owner.pair.pickRetry(deadline, owner, rr.Key, tried)
@@ -595,7 +595,7 @@ func (p *Pool) do(ctx context.Context, rr RetryRequest, owner *DispatchAdmission
 			if n > 1 && deadline.Err() != nil {
 				stop := stopForExpiredContext(ctx, deadline)
 				p.observeRetryAttempts(retriesMade, stop)
-				return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+				return stop, errForExpiredContext(ctx, deadline, lastErr)
 			}
 			p.observeRetryAttempts(retriesMade, StopNoBackend)
 			if lastErr != nil {
@@ -619,7 +619,7 @@ func (p *Pool) do(ctx context.Context, rr RetryRequest, owner *DispatchAdmission
 				}
 				stop := stopForExpiredContext(ctx, deadline)
 				p.observeRetryAttempts(retriesMade, stop)
-				return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+				return stop, errForExpiredContext(ctx, deadline, lastErr)
 			}
 			retriesMade++
 		} else {
@@ -696,7 +696,7 @@ func (p *Pool) do(ctx context.Context, rr RetryRequest, owner *DispatchAdmission
 				pendingRefund()
 				stop := stopForExpiredContext(ctx, deadline)
 				p.observeRetryAttempts(retriesMade, stop)
-				return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+				return stop, errForExpiredContext(ctx, deadline, lastErr)
 			}
 
 			if rr.OnRetry != nil {
@@ -713,7 +713,7 @@ func (p *Pool) do(ctx context.Context, rr RetryRequest, owner *DispatchAdmission
 					pendingRefund()
 					stop := stopForExpiredContext(ctx, deadline)
 					p.observeRetryAttempts(retriesMade, stop)
-					return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+					return stop, errForExpiredContext(ctx, deadline, lastErr)
 				case <-timer.C:
 				}
 			}
@@ -766,7 +766,7 @@ func (p *Pool) do(ctx context.Context, rr RetryRequest, owner *DispatchAdmission
 			pendingRefund()
 			stop := stopForExpiredContext(ctx, deadline)
 			p.observeRetryAttempts(retriesMade, stop)
-			return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+			return stop, errForExpiredContext(ctx, deadline, lastErr)
 		}
 
 		if rr.OnRetry != nil {
@@ -783,7 +783,7 @@ func (p *Pool) do(ctx context.Context, rr RetryRequest, owner *DispatchAdmission
 				pendingRefund()
 				stop := stopForExpiredContext(ctx, deadline)
 				p.observeRetryAttempts(retriesMade, stop)
-				return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+				return stop, errForExpiredContext(ctx, deadline, lastErr)
 			case <-timer.C:
 			}
 		}
@@ -837,7 +837,7 @@ func backoffWithinBudgets(
 	return delay, stop
 }
 
-func errForExpiredBackoff(inbound, deadline context.Context, lastErr error) error {
+func errForExpiredContext(inbound, deadline context.Context, lastErr error) error {
 	if lastErr != nil {
 		return lastErr
 	}

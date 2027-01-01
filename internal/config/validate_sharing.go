@@ -1080,10 +1080,44 @@ func ResolveAuthUpstreamName(c *Config, rawURL string) string {
 	return ""
 }
 
+func lookupSharingUpstream(c *Config, name string) *UpstreamConfig {
+	if c != nil && name != "" {
+		for i := range c.Upstreams {
+			if c.Upstreams[i].Name == name {
+				return &c.Upstreams[i]
+			}
+		}
+	}
+	return nil
+}
+
+func locationTargetUpstreams(c *Config, loc LocationConfig) (names [2]string) {
+	names[0] = ResolveLocationUpstreamName(c, loc)
+	if primary := lookupSharingUpstream(c, names[0]); primary != nil {
+		names[1] = primary.FallbackUpstream
+	}
+	return names
+}
+
+// LocationTargetUpstreamsEqual compares the action's primary and fallback
+// dependencies by role and delegates comparison of each pool's access inputs.
+func LocationTargetUpstreamsEqual(before, after *Config, bLoc, aLoc LocationConfig, equal func(UpstreamConfig, UpstreamConfig) bool) bool {
+	bNames, aNames := locationTargetUpstreams(before, bLoc), locationTargetUpstreams(after, aLoc)
+	if bNames != aNames {
+		return false
+	}
+	for _, name := range aNames {
+		b, a := lookupSharingUpstream(before, name), lookupSharingUpstream(after, name)
+		if (b == nil) != (a == nil) || (b != nil && !equal(*b, *a)) {
+			return false
+		}
+	}
+	return true
+}
+
 // ResolveLocationDependencyUpstreams returns the sorted, deduplicated set of
-// upstream pool names that loc depends on across its action target
-// (proxy_pass, grpc_transcode.target, uwsgi_pass, fastcgi_pass) and its
-// authentication subrequests (auth.forward_auth.url, auth.jwt.jwks_url).
+// upstream pools used by loc's action (including a static HTTP fallback) and
+// by its authentication subrequests (auth.forward_auth.url, auth.jwt.jwks_url).
 func ResolveLocationDependencyUpstreams(c *Config, loc LocationConfig) []string {
 	var names []string
 	add := func(name string) {
@@ -1091,7 +1125,9 @@ func ResolveLocationDependencyUpstreams(c *Config, loc LocationConfig) []string 
 			names = append(names, name)
 		}
 	}
-	add(ResolveLocationUpstreamName(c, loc))
+	for _, name := range locationTargetUpstreams(c, loc) {
+		add(name)
+	}
 	if loc.Auth != nil {
 		if loc.Auth.ForwardAuth != nil {
 			add(ResolveAuthUpstreamName(c, loc.Auth.ForwardAuth.URL))

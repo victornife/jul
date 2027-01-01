@@ -261,12 +261,13 @@ func canonicalWrittenAccessInputs(rawCfg *config.Config, srvIdx, locIdx int, loc
 		for _, upName := range upNames {
 			if up := findUpstreamByName(rawCfg, upName); up != nil {
 				referencedUpstreams[upName] = config.UpstreamConfig{
-					Name:       up.Name,
-					Strategy:   up.Strategy,
-					Hash:       up.Hash,
-					BackendTLS: up.BackendTLS,
-					Servers:    up.Servers,
-					Discovery:  up.Discovery,
+					Name:             up.Name,
+					Strategy:         up.Strategy,
+					Hash:             up.Hash,
+					BackendTLS:       up.BackendTLS,
+					Servers:          up.Servers,
+					Discovery:        up.Discovery,
+					FallbackUpstream: up.FallbackUpstream,
 				}
 			}
 		}

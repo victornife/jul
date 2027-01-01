@@ -93,6 +93,11 @@ decision cannot discard an otherwise relayable origin response if no
 eligible peer remains. An API snapshot omits fallback state for a replacement
 pair until the handler handoff makes it live.
 
+Paired admission refusals are attributed to the selected pool without counting
+as dial failures or consuming its dial-log heartbeat. This includes exhaustion
+of member capacity and expiry before the first origin attempt; the latter keeps
+client deadline and Jul retry deadline reasons distinct.
+
 ### Discovery, trust and configuration authority
 
 Use installed membership, not uncommitted provider responses, to determine
@@ -108,8 +113,10 @@ gateway-generated response. Configuring it authorizes forwarding the
 route's normal method, headers (including any forwarded authorization or
 cookies), body and client metadata. The fallback's responses are relayed
 truthfully; a maintenance origin should return its own `503` rather than
-report successful work. Operators must approve credentials, data exposure
-and residency for both origins. Use verified TLS for remote fallback;
+report successful work. Paired WebSocket Extended CONNECT relays final HTTP
+refusals as responses, without accepting invalid successful handshakes or
+forwarding hop-by-hop and tunnel negotiation headers. Operators must approve
+credentials, data exposure and residency for both origins. Use verified TLS for remote fallback;
 plaintext provides neither confidentiality nor peer authentication and is
 only for explicitly trusted isolated networks. Keep both pools' trust
 material and transports separate; reject disabled TLS verification on the
@@ -121,6 +128,10 @@ Reject cache-enabled routes in the initial contract: an application result
 and a maintenance representation must not share a cache key by accident.
 Use versioned managed publication or edit the file-owned configuration;
 status is observation, not an independent runtime override.
+Application-sharing preview, written postconditions and publish-time retirement
+include the fallback relation and the reserve's destination inputs. Configuring
+or changing those inputs is an uncertain target change, not a live discovery or
+health transition.
 
 ## Consequences and alternatives
 

@@ -1423,22 +1423,7 @@ func entryTargetAndUpstreamEqual(before, after *config.Config, bLoc, aLoc config
 		!backendTLSConfigsEqual(bLoc.BackendTLS, aLoc.BackendTLS) {
 		return false
 	}
-	bUp := config.ResolveLocationUpstreamName(before, bLoc)
-	aUp := config.ResolveLocationUpstreamName(after, aLoc)
-	if bUp != aUp {
-		return false
-	}
-	if aUp != "" {
-		bu := findUpstreamByName(before, aUp)
-		au := findUpstreamByName(after, aUp)
-		if (bu == nil) != (au == nil) {
-			return false
-		}
-		if bu != nil && au != nil && !upstreamsAccessEqual(*bu, *au) {
-			return false
-		}
-	}
-	return true
+	return config.LocationTargetUpstreamsEqual(before, after, bLoc, aLoc, upstreamsAccessEqual)
 }
 
 func findUpstreamByName(c *config.Config, name string) *config.UpstreamConfig {

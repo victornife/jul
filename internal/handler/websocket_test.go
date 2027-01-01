@@ -18,10 +18,13 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
+	"jul/internal/config"
 	"jul/internal/downloadbudget"
 	"jul/internal/middleware"
+	"jul/internal/upstream"
 	"jul/internal/websocketx"
 )
 
@@ -140,6 +143,130 @@ func TestExtendedWebSocketRejectsHandshakeFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProxyFallbackExtendedConnectRefusal(t *testing.T) {
+	refusalHeaders := http.Header{
+		"Retry-After":            {"30"},
+		"Content-Length":         {"11"},
+		"Connection":             {"Upgrade, X-Hop"},
+		"Upgrade":                {"websocket"},
+		"X-Hop":                  {"discard"},
+		"X-From-Reserve":         {"yes"},
+		"Sec-Websocket-Accept":   {"invalid"},
+		"Sec-Websocket-Protocol": {"chat"},
+	}
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 1 || r.Method != http.MethodGet || r.Header.Get("Sec-WebSocket-Key") == "" {
+			t.Errorf("expected an HTTP/1 WebSocket attempt, got %s %s %v", r.Proto, r.Method, r.Header)
+		}
+		for name, values := range refusalHeaders.Clone() {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, "maintenance")
+	}))
+	defer origin.Close()
+	reg := upstream.NewRegistry(upstream.RegistryOptions{})
+	defer reg.CloseAll()
+	reg.Begin()
+	var logs bytes.Buffer
+	h, err := NewProxy(t.Context(), config.ServerConfig{}, config.LocationConfig{ProxyPass: "http://primary"}, map[string]config.UpstreamConfig{
+		"primary": {Name: "primary", FallbackUpstream: "reserve", Discovery: &config.DiscoveryConfig{Type: "dns", Target: "127.0.0.1:1"}},
+		"reserve": {Name: "reserve", Servers: []config.UpstreamServer{{Address: strings.TrimPrefix(origin.URL, "http://")}},
+			Resilience: &config.ResilienceConfig{RetryOn: []string{"http_503"}, RetryAttempts: 2}},
+	}, reg, slog.New(slog.NewTextHandler(&logs, nil)), nil)
+	if err != nil {
+		reg.Abort()
+		t.Fatal(err)
+	}
+	proxy := h.(*proxyHandler)
+	defer proxy.Close()
+	reg.Commit()
+	proxy.pool.StopDiscovery()
+	proxy.pool.UpdateTargets(nil)
+	realTransport := proxy.fallback.roundTripper.base
+
+	for _, test := range []struct {
+		name     string
+		proto    int
+		status   int
+		broken   bool
+		wantCode int
+	}{
+		{"H2 refusal", 2, 503, false, 503},
+		{"H3 refusal", 3, 503, false, 503},
+		{"truncated refusal", 2, 503, true, 503},
+		{"non-upgrade success", 2, 200, false, 502},
+		{"invalid upgrade", 3, 101, false, 502},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logs.Reset()
+			body := &websocketRefusalBody{Reader: strings.NewReader("maintenance")}
+			if test.broken {
+				body.Reader = iotest.ErrReader(io.ErrUnexpectedEOF)
+			}
+			useRealTransport := test.status == 503 && !test.broken
+			proxy.fallback.roundTripper.base = realTransport
+			if !useRealTransport {
+				proxy.fallback.roundTripper.base = websocketRoundTripFunc(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: test.status, Body: body, Header: refusalHeaders.Clone()}, nil
+				})
+			}
+			r := extendedWebSocketTestRequest()
+			if test.proto == 3 {
+				r.Proto, r.ProtoMajor = "HTTP/3.0", 3
+			}
+			if test.broken {
+				r = r.WithContext(context.WithValue(r.Context(), http.ServerContextKey, &http.Server{}))
+			}
+			r = r.WithContext(middleware.WithUpstreamReason(r.Context()))
+			w := httptest.NewRecorder()
+			var abort any
+			func() {
+				defer func() { abort = recover() }()
+				h.ServeHTTP(w, r)
+			}()
+			attempts := middleware.UpstreamAttemptsFrom(r.Context())
+			if w.Code != test.wantCode || (!useRealTransport && body.closed != 1) || attempts.Total != 1 ||
+				proxy.fallback.admission.Active() != 0 || proxy.fallback.pool.Backends()[0].Inflight() != 0 {
+				t.Errorf("status=%d closes=%d attempts=%+v; want status=%d, single attempt and close, and no owned slots",
+					w.Code, body.closed, attempts, test.wantCode)
+			}
+			if test.wantCode != 503 {
+				if attempts.Responder != "" || w.Header().Get("Retry-After") != "" || abort != nil {
+					t.Errorf("invalid negotiation was attributed to upstream: %+v headers=%v abort=%v", attempts, w.Header(), abort)
+				}
+				return
+			}
+			if attempts.Responder == "" || w.Header().Get("Retry-After") != "30" ||
+				w.Header().Get("X-From-Reserve") != "yes" || w.Header().Get("Content-Length") != "11" {
+				t.Errorf("ordinary refusal lost headers or upstream attribution: %v attempts=%+v", w.Header(), attempts)
+			}
+			for _, name := range []string{"Connection", "Upgrade", "X-Hop", "Sec-WebSocket-Accept", "Sec-WebSocket-Protocol"} {
+				if w.Header().Get(name) != "" {
+					t.Errorf("ordinary refusal leaked %s: %v", name, w.Header())
+				}
+			}
+			if test.broken {
+				if abort != http.ErrAbortHandler || !strings.Contains(logs.String(), "unexpected EOF") {
+					t.Errorf("truncated response was not reported and aborted: abort=%v logs=%q", abort, logs.String())
+				}
+			} else if w.Body.String() != "maintenance" || abort != nil {
+				t.Errorf("response body=%q abort=%v; want maintenance body and no abort", w.Body, abort)
+			}
+		})
+	}
+}
+
+type websocketRefusalBody struct {
+	io.Reader
+	closed int
+}
+
+func (b *websocketRefusalBody) Close() error {
+	b.closed++
+	return nil
 }
 
 type websocketControlWriter struct {
@@ -564,7 +691,7 @@ func TestCopyWebSocketResponseHeadersRemovesHandshakeAndHopHeaders(t *testing.T)
 	source.Add("X-Allowed", "one")
 	source.Add("X-Allowed", "two")
 	destination := make(http.Header)
-	copyWebSocketResponseHeaders(destination, source)
+	copyWebSocketResponseHeaders(destination, source, true)
 	if got := destination.Values("X-Allowed"); len(got) != 2 || got[0] != "one" || got[1] != "two" {
 		t.Fatalf("end-to-end headers = %v", destination)
 	}

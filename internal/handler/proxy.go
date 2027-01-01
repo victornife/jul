@@ -197,7 +197,7 @@ func buildPoolProxy(ctx context.Context, loc config.LocationConfig, upstreams ma
 				}
 				err = failure.error
 			}
-			if log != nil {
+			if log != nil && (failure == nil || failure.outcome != middleware.HTTPPoolAdmissionRefused) {
 				// A dial/connect-shaped failure was already counted (and, if new,
 				// logged once) per attempt inside RoundTrip. This request-level line
 				// adds request context (path, status, request_id) an operator greps
@@ -832,7 +832,7 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 	}
 	if err != nil {
 		span.RecordError(err)
-		if admission.Pool != nil && attempts == 0 && errors.Is(err, context.Canceled) {
+		if admission.Pool != nil && attempts == 0 && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 			return nil, fallbackDispatchFailure(req.Context(), req.URL.Scheme, err, nil)
 		}
 		outcome := middleware.HTTPOutcomeUnknown

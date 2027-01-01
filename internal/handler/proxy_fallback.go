@@ -55,7 +55,8 @@ func fallbackDispatchFailure(ctx context.Context, scheme string, err error, dial
 		}
 		middleware.RecordUpstreamNotAttempted(ctx, middleware.UpstreamNotAttemptedNoBackend)
 		return &httpProxyFailure{error: err, outcome: middleware.HTTPNoEligibleBackend}
-	case errors.Is(err, upstream.ErrOverloaded), errors.Is(err, upstream.ErrRetired), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+	case errors.Is(err, upstream.ErrOverloaded), errors.Is(err, upstream.ErrRetired), errors.Is(err, upstream.ErrBackendAtCapacity),
+		errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		middleware.RecordUpstreamNotAttempted(ctx, middleware.UpstreamNotAttemptedAdmission)
 		return &httpProxyFailure{error: err, outcome: middleware.HTTPPoolAdmissionRefused}
 	default:

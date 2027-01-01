@@ -1783,38 +1783,12 @@ func publishTargetAndUpstreamEqual(before, after *config.Config, bLoc, aLoc conf
 		!reflect.DeepEqual(bLoc.BackendTLS, aLoc.BackendTLS) {
 		return false
 	}
-	bUp := config.ResolveLocationUpstreamName(before, bLoc)
-	aUp := config.ResolveLocationUpstreamName(after, aLoc)
-	if bUp != aUp {
-		return false
-	}
-	if aUp != "" {
-		var bu, au *config.UpstreamConfig
-		for i := range before.Upstreams {
-			if before.Upstreams[i].Name == aUp {
-				bu = &before.Upstreams[i]
-				break
-			}
-		}
-		for i := range after.Upstreams {
-			if after.Upstreams[i].Name == aUp {
-				au = &after.Upstreams[i]
-				break
-			}
-		}
-		if (bu == nil) != (au == nil) {
-			return false
-		}
-		if bu != nil && au != nil {
-			if bu.Strategy != au.Strategy || !reflect.DeepEqual(bu.Hash, au.Hash) ||
-				!reflect.DeepEqual(bu.BackendTLS, au.BackendTLS) ||
-				!slices.Equal(bu.Servers, au.Servers) ||
-				!reflect.DeepEqual(bu.Discovery, au.Discovery) {
-				return false
-			}
-		}
-	}
-	return true
+	return config.LocationTargetUpstreamsEqual(before, after, bLoc, aLoc, func(b, a config.UpstreamConfig) bool {
+		return b.Strategy == a.Strategy && reflect.DeepEqual(b.Hash, a.Hash) &&
+			reflect.DeepEqual(b.BackendTLS, a.BackendTLS) &&
+			slices.Equal(b.Servers, a.Servers) &&
+			reflect.DeepEqual(b.Discovery, a.Discovery)
+	})
 }
 
 // Keep unused bytes import satisfied if needed by future helpers.

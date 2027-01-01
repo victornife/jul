@@ -1102,8 +1102,13 @@ The selection is for **new requests**, not a handoff of active exchanges.
 
 Capacity exhaustion does not release an otherwise eligible pool. An application
 error, denied retry or non-replayable request does not switch pools. Any
-permitted retry stays in the pool that admitted the request. The fixed guard
-uses monotonic time, resets its recovery window when ordinary primary
+permitted retry stays in the pool that admitted the request. On paired routes,
+an HTTP/2 or HTTP/3 WebSocket Extended CONNECT client receives the selected
+origin's non-success final response, including an origin `Retry-After` and
+body. A refusal never opens a tunnel: an invalid success or `101` handshake
+still yields a Jul `502`.
+
+The fixed guard uses monotonic time, resets its recovery window when ordinary primary
 eligibility is lost and does not send extra probes. It survives reloads that
 reuse the same pair; removing or replacing the pair or restarting the process
 discards it. Existing connections to the fallback do not move when primary
@@ -1113,6 +1118,10 @@ in-flight request eligible to retry. An attempt already claimed is not
 interrupted. Requests from an older configuration cannot use newly added
 or re-added static members. Removing or replacing the pair leaves already
 claimed attempts intact but stops further retry attempts from that pair.
+This dispatch rule does not bypass [application-sharing
+retirement](specs/application-sharing.md) (§8.4): changing
+the written fallback relationship, member configuration or backend TLS policy
+is an uncertain route destination change.
 
 ### Configure and verify
 

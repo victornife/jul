@@ -2442,6 +2442,89 @@ func TestR1ShadowPoolPreviewAndPublishParity(t *testing.T) {
 	}
 }
 
+func TestFallbackDependencySharingPreviewPublishAndPostcondition(t *testing.T) {
+	cfg := config.ProxyTarget("https://primary", "127.0.0.1:8080")
+	cfg.Servers[0].Locations[0].RouteID = strPtrTest("app")
+	cfg.Upstreams = []config.UpstreamConfig{
+		{Name: "primary", Discovery: &config.DiscoveryConfig{Type: "dns", Target: "origin.example.test:443"}, FallbackUpstream: "reserve"},
+		{Name: "reserve", Servers: []config.UpstreamServer{{Address: "127.0.0.1:8443"}},
+			BackendTLS: &config.BackendTLSConfig{ServerName: "reserve.example.test"}},
+		{Name: "other", Servers: []config.UpstreamServer{{Address: "127.0.0.1:9443"}}},
+	}
+	before, err := config.NewCandidate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name string
+		edit func(*config.Config)
+		want bool
+	}{
+		{"reserve reference", func(c *config.Config) { c.Upstreams[0].FallbackUpstream = "other" }, true},
+		{"reserve removed", func(c *config.Config) { c.Upstreams[0].FallbackUpstream = "" }, true},
+		{"reserve address", func(c *config.Config) { c.Upstreams[1].Servers[0].Address = "127.0.0.1:8444" }, true},
+		{"reserve TLS identity", func(c *config.Config) { c.Upstreams[1].BackendTLS.ServerName = "new.example.test" }, true},
+		{"unused pool", func(c *config.Config) { c.Upstreams[2].Servers[0].Address = "127.0.0.1:9444" }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			next, err := cfg.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			test.edit(next)
+			after, err := config.NewCandidate(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current := before.Raw
+			s := newTestServer(t, config.AdminConfig{}, Deps{
+				LiveSnapshot: func() server.LiveSnapshot {
+					return server.LiveSnapshot{Generation: 1, RawConfig: current, EffectiveConfig: current}
+				},
+			})
+			rep := s.BuildSharingPlanReport(before.Raw, before.Effective, after.Raw, after.Effective, true, nil, true)
+			pub := server.ComputePublishEntryTransitions(before.Raw, before.Effective, nil, after.Raw, after.Effective, nil, nil, nil)
+			if got := s.keyedAccessFingerprint(before.Raw, 0, 0) != s.keyedAccessFingerprint(after.Raw, 0, 0); got != test.want {
+				t.Errorf("access fingerprint changed=%t, want %t", got, test.want)
+			}
+			if len(pub) != 1 || pub[0].Retire != test.want {
+				t.Errorf("publish transitions = %+v, want retire=%t on app", pub, test.want)
+			}
+			if !test.want {
+				if len(rep.Entries) != 0 || rep.RequiresAcknowledgement {
+					t.Errorf("unused pool edit affected preview: %+v", rep)
+				}
+				return
+			}
+			if len(rep.Entries) != 1 || rep.Entries[0].Class != AudienceDeltaUncertain ||
+				!rep.RequiresAcknowledgement || !rep.Entries[0].TriggersRetirement || !rep.Entries[0].KeepOpenEligible {
+				t.Fatalf("preview missed an uncertain destination change: %+v", rep.Entries)
+			}
+			keep := server.ComputePublishEntryTransitions(before.Raw, before.Effective, nil, after.Raw, after.Effective, nil, nil, []string{"app"})
+			if len(keep) != 1 || keep[0].Retire || !keep[0].KeepOpen {
+				t.Errorf("keep-open override not honored: %+v", keep)
+			}
+			post := rep.Postcondition
+			if post == nil || post.Status != "available" || len(post.Entries) != 1 {
+				t.Fatalf("missing destination postcondition: %+v", post)
+			}
+			current, err = before.Raw.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			current.Global.LogLevel = "debug"
+			eval := s.EvaluatePostcondition(SharingPostconditionEvaluateRequest{
+				PostconditionVersion: post.PostconditionVersion, KeyID: post.KeyID,
+				BaseConfigDigest: post.BaseConfigDigest, CandidateConfigDigest: post.CandidateConfigDigest,
+				Repeatable: post.Repeatable, Entries: post.Entries,
+			}, true)
+			if eval.Result != PostconditionResultDiverged || eval.Access != "differs" {
+				t.Fatalf("postcondition accepted a different destination: %+v", eval)
+			}
+		})
+	}
+}
+
 func TestR3AuthDependencyExpansionPreviewPublishAndIdentity(t *testing.T) {
 	for _, changedName := range []string{"unused", "authpool", "jwkspool"} {
 		t.Run(changedName, func(t *testing.T) {

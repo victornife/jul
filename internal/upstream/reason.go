@@ -184,10 +184,10 @@ func (r Reason) GRPCCode() uint32 {
 func (r Reason) RetryAfter() bool { return r == ReasonProxyOverloaded }
 
 // ErrRetryDeadlineExhausted marks an operation terminated because Jul's own
-// retry_deadline elapsed after abandoning a prior attempt (for example during
-// backoff). It wraps context.DeadlineExceeded so errors.Is callers see a
-// standard deadline sentinel while ReasonFor distinguishes it from a single
-// backend socket timeout.
+// retry_deadline elapsed with no upstream error to return, for example before
+// the first owned attempt or during backoff. It wraps context.DeadlineExceeded
+// so errors.Is callers see a standard deadline sentinel while ReasonFor
+// distinguishes it from a single backend socket timeout.
 var ErrRetryDeadlineExhausted = retryDeadlineError{}
 
 // errRetryBudgetExhausted marks a dispatch refusal when the last application

@@ -1102,7 +1102,11 @@ class or retirement.
   implementation that cannot apply the rule treats every entry on the listener
   as affected; plans name every affected entry, so a conservative expansion is
   visible as extra acknowledgement and retirement, never hidden;
-- an upstream change affects every entry that proxies to it; a credential
+- an upstream change affects every entry that proxies to it, including entries
+  that reach it via a static HTTP `fallback_upstream`. The fallback reference,
+  written members and backend TLS policy count as target inputs for the plan,
+  access postcondition and publish-time retirement; live health and discovery
+  transitions do not. A credential
   file, WAF rule file or plugin module affects every entry that uses it; a
   server-level plugin affects every entry in that block; the global `[waf]` affects every entry
   without its own `waf` override (an override replaces it wholesale).
