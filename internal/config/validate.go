@@ -24,12 +24,22 @@ import (
 // future versions. It returns a joined error describing every problem found so
 // that a single run surfaces all issues rather than just the first.
 func Validate(c *Config) error {
+	return validate(c, true)
+}
+
+// ValidateStructure checks the configuration without inspecting referenced
+// files. It does not expand secret references or perform runtime preflight.
+func ValidateStructure(c *Config) error {
+	return validate(c, false)
+}
+
+func validate(c *Config, checkFiles bool) error {
 	var errs []error
 
 	// Validate WASM plugin declarations and index them for reference checks
 	// below. Whether the "wasmplugins" build tag is actually compiled in is
 	// reported at plugin-set build time, mirroring compression/grpc/otel.
-	errs = append(errs, validatePlugins(c.Plugins)...)
+	errs = append(errs, validatePlugins(c.Plugins, checkFiles)...)
 
 	if len(c.Servers) == 0 {
 		errs = append(errs, errors.New("at least one [[servers]] block is required"))
@@ -70,7 +80,7 @@ func Validate(c *Config) error {
 		}
 		errs = append(errs, validateUpstreamValues(up, where)...)
 		errs = append(errs, validateWebSocketUpstreamProtocol(up, where)...)
-		errs = append(errs, validateBackendTLS(up.BackendTLS, where+".backend_tls")...)
+		errs = append(errs, validateBackendTLS(up.BackendTLS, where+".backend_tls", checkFiles)...)
 		errs = append(errs, validateResilience(up.Resilience, where+".resilience", c.Global.ShutdownTimeout.Std())...)
 		errs = append(errs, validateCircuitThresholds(up, where)...)
 		errs = append(errs, validateHealthCheck(up.HealthCheck, where+".health_check")...)
@@ -129,7 +139,7 @@ func Validate(c *Config) error {
 			if loc.WAF != nil {
 				errs = append(errs, validateWAF(*loc.WAF, locWhere+".waf")...)
 			}
-			errs = append(errs, validateBackendTLS(loc.BackendTLS, locWhere+".backend_tls")...)
+			errs = append(errs, validateBackendTLS(loc.BackendTLS, locWhere+".backend_tls", checkFiles)...)
 			if loc.BackendTLS != nil && !locationUsesTLSBackend(loc) {
 				// A policy that could never apply is a misconfiguration, not a
 				// harmless extra: the operator believes the backend is verified.
@@ -140,7 +150,7 @@ func Validate(c *Config) error {
 				errs = append(errs, fmt.Errorf("%s.resilience.retry_on: retry_on applies only to HTTP proxy_pass routes (not static, return, redirect, deny, fastcgi_pass, uwsgi_pass, grpc = true, or grpc_transcode locations)", locWhere))
 			}
 			errs = append(errs, validateResponsePolicy(loc, locWhere)...)
-			errs = append(errs, validateLocation(loc, locWhere, upstreamNames, c.Plugins)...)
+			errs = append(errs, validateLocation(loc, locWhere, upstreamNames, c.Plugins, checkFiles)...)
 			if loc.DownloadPacingPost {
 				static := loc.Root != "" && loc.ProxyPass == "" && !loc.GRPC &&
 					!loc.Deny && loc.Redirect == "" && loc.Return == 0 &&
@@ -178,7 +188,7 @@ func Validate(c *Config) error {
 			if v := strings.TrimSpace(srv.TLS.MinVersion); v != "" && v != "1.2" && v != "1.3" {
 				errs = append(errs, fmt.Errorf("%s: invalid tls.min_version %q (want 1.2 or 1.3)", where, v))
 			}
-			errs = append(errs, validateClientAuth(srv.TLS.ClientAuth, where+".tls.client_auth")...)
+			errs = append(errs, validateClientAuth(srv.TLS.ClientAuth, where+".tls.client_auth", checkFiles)...)
 		}
 		if srv.TLS != nil && srv.TLS.ClientAuth.Active() && !srv.TLS.Enabled {
 			errs = append(errs, fmt.Errorf("%s: tls.client_auth requires tls.enabled = true", where))
@@ -236,7 +246,7 @@ func Validate(c *Config) error {
 		}
 		errs = append(errs, validateRBAC(c.Admin.RBAC, c.Admin.Token)...)
 		errs = append(errs, validateAdminOIDC(c.Admin)...)
-		errs = append(errs, validateAdminTLS(c.Admin.TLS)...)
+		errs = append(errs, validateAdminTLS(c.Admin.TLS, checkFiles)...)
 	}
 
 	errs = append(errs, validateCompression(c.Compression)...)
@@ -1341,7 +1351,7 @@ func canonicalClientAddress(ca *ClientAddressConfig) string {
 // none|request|require; request and require require a readable CA bundle file
 // to verify presented client certificates against; an optional crl_file, when
 // set, must also be a readable file. where labels the error source.
-func validateClientAuth(ca *ClientAuthConfig, where string) []error {
+func validateClientAuth(ca *ClientAuthConfig, where string, checkFiles bool) []error {
 	if ca == nil {
 		return nil
 	}
@@ -1355,13 +1365,15 @@ func validateClientAuth(ca *ClientAuthConfig, where string) []error {
 	if mode == "request" || mode == "require" {
 		if strings.TrimSpace(ca.CAFile) == "" {
 			errs = append(errs, fmt.Errorf("%s: ca_file is required for mode %q", where, mode))
-		} else if fi, err := os.Stat(ca.CAFile); err != nil {
-			errs = append(errs, fmt.Errorf("%s: ca_file %q is not readable: %v", where, ca.CAFile, err))
-		} else if fi.IsDir() {
-			errs = append(errs, fmt.Errorf("%s: ca_file %q is a directory, want a PEM file", where, ca.CAFile))
+		} else if checkFiles {
+			if fi, err := os.Stat(ca.CAFile); err != nil {
+				errs = append(errs, fmt.Errorf("%s: ca_file %q is not readable: %v", where, ca.CAFile, err))
+			} else if fi.IsDir() {
+				errs = append(errs, fmt.Errorf("%s: ca_file %q is a directory, want a PEM file", where, ca.CAFile))
+			}
 		}
 	}
-	if f := strings.TrimSpace(ca.CRLFile); f != "" {
+	if f := strings.TrimSpace(ca.CRLFile); f != "" && checkFiles {
 		if fi, err := os.Stat(f); err != nil {
 			errs = append(errs, fmt.Errorf("%s: crl_file %q is not readable: %v", where, f, err))
 		} else if fi.IsDir() {
@@ -1385,7 +1397,7 @@ func validateClientAuth(ca *ClientAuthConfig, where string) []error {
 // admin preflight. The admin API has no backend to forward a client
 // certificate to, so forward_certificate must stay unset/"none" here even
 // though the field exists on the shared ClientAuthConfig type.
-func validateAdminTLS(t *AdminTLSConfig) []error {
+func validateAdminTLS(t *AdminTLSConfig, checkFiles bool) []error {
 	if t == nil || !t.Enabled {
 		return nil
 	}
@@ -1399,7 +1411,7 @@ func validateAdminTLS(t *AdminTLSConfig) []error {
 	if v := strings.TrimSpace(t.MinVersion); v != "" && v != "1.2" && v != "1.3" {
 		errs = append(errs, fmt.Errorf("[admin.tls]: invalid min_version %q (want 1.2 or 1.3)", t.MinVersion))
 	}
-	errs = append(errs, validateClientAuth(t.ClientAuth, "admin.tls.client_auth")...)
+	errs = append(errs, validateClientAuth(t.ClientAuth, "admin.tls.client_auth", checkFiles)...)
 	if t.ClientAuth != nil {
 		if fc := strings.ToLower(strings.TrimSpace(t.ClientAuth.ForwardCertificate)); fc != "" && fc != "none" {
 			errs = append(errs, errors.New("admin.tls.client_auth: forward_certificate must be \"none\": the admin API has no backend to forward a client certificate to"))

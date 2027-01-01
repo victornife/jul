@@ -11,6 +11,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- [`jul route-assert`](docs/cli.md#jul-route-assert) runs checked-in routing
+  expectations against explicit candidate TOML in CI without starting Jul
+  or resolving secrets (#878).
 - Keep static upstream members idle as standbys with the `backup` member option:
   they are selected only when no primary is eligible, and the pool reports which
   group is serving. See

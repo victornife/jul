@@ -671,6 +671,8 @@ exclude = [
 source = "docs/cli.md"
 prefix = "cli"
 exclude = [
+  # The candidate-only fixture contract lives in the operator guide.
+  "`jul route-assert`",
   "`jul ask`",
   "`jul lint`",
   "`jul fmt`",
