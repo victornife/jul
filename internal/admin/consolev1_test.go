@@ -365,6 +365,12 @@ func TestStatusAPI(t *testing.T) {
 			Name:     "sessions",
 			Strategy: "consistent_hash",
 			Hash:     &config.HashConfig{Key: "cookie", Name: "sid"},
+		}, {
+			Name:      "web",
+			Discovery: &config.DiscoveryConfig{Type: "kubernetes", Kubernetes: &config.KubernetesDiscovery{AuthoritativeEmpty: true}},
+		}, {
+			Name:      "worker",
+			Discovery: &config.DiscoveryConfig{Type: "kubernetes", Kubernetes: &config.KubernetesDiscovery{}},
 		}},
 		Compression:    config.CompressionConfig{Enabled: config.Bool(true), Encoders: []string{"gzip", "br"}},
 		Observability:  config.ObservabilityConfig{Metrics: config.MetricsConfig{RouteLabel: true}},
@@ -416,6 +422,9 @@ func TestStatusAPI(t *testing.T) {
 			t.Errorf("missing capability %q", name)
 		} else if !v {
 			t.Errorf("capability %q = inactive, want active", name)
+		}
+		if got := statusRows["Service discovery"].Detail; got != "3 pools (dns, kubernetes); authoritative empty enabled on 1 pool" {
+			t.Errorf("service discovery detail = %q, want count of pools opting into authoritative empty", got)
 		}
 	}
 	if got := statusRows["Application quotas"].Detail; got != "1 policy; 1 attached route" {

@@ -72,6 +72,7 @@ function discovery(over: Partial<DiscoveryDraft> = {}): DiscoveryDraft {
     k8sApiServer: "",
     k8sCaFile: "",
     k8sInsecure: false,
+    k8sAuthoritativeEmpty: false,
     hasToken: false,
     ...over,
   };

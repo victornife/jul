@@ -54,9 +54,10 @@ adds no third-party dependency.
   runtime state (in-flight count, passive-failure cooldown), new ones are added,
   removed ones drop out. Active health checks automatically begin probing
   newly-discovered backends.
-- **Keep last-good.** A failed resolve — or one that returns *zero* targets — is
-  logged, counted, and **skipped**: the pool keeps its previous backend set. A
-  provider blip or a transient empty response never black-holes traffic.
+- **Keep last-good.** A failed resolve, or one that returns *zero* targets by
+  default, is logged, counted, and skipped: the pool keeps its previous backend
+  set. Only an [opted-in Kubernetes pool](#authoritative-empty-membership) can
+  install a validated empty result.
 - **Bounded provider replies.** Consul and Kubernetes responses above 16 MiB,
   including replies with a valid JSON prefix, fail the refresh. Kubernetes
   refreshes also stop after 100 EndpointSlice pages; a continuation token over
@@ -228,6 +229,7 @@ publishing a partial list.
 | `namespace` | string | — | Target Service namespace (**required**) |
 | `service` | string | — | Service name (**required**) |
 | `port` | string | first port | Endpoint port by name or number |
+| `authoritative_empty` | bool | `false` | Allow a complete, validated zero-ready list to withdraw all installed members |
 | `api_server` | string | in-cluster env | API server base URL |
 | `token` | string | mounted SA token | Bearer token |
 | `ca_file` | string | mounted SA CA | API server CA bundle |
@@ -256,6 +258,49 @@ condition is treated as ready (matching Kubernetes semantics). The refresher
 polls the EndpointSlice list endpoint; its service account needs the `list`
 verb on `endpointslices` in the namespace. It does not open a Kubernetes watch.
 
+## Authoritative empty membership
+
+Set `authoritative_empty = true` in `[upstreams.discovery.kubernetes]` on a
+named HTTP reverse-proxy pool to honor scale-to-zero and readiness withdrawal
+even when the old origins are still reachable. Use a build with `kubernetes`.
+Pools used by L4 streams, FastCGI, uWSGI or gRPC transcoding cannot enable
+this option.
+See [the runnable configuration](../testdata/discovery-kubernetes-empty.toml).
+File-owned operators reload the TOML; managed operators review and apply
+**Withdraw all backends ...** in the Apps discovery editor. The **Service
+discovery** Status row counts opted-in pools. Removing the option restores
+the default on reload.
+
+An accepted list must be a `discovery.k8s.io/v1` `EndpointSliceList` with an
+explicit `items` array and the same nonempty `metadata.resourceVersion` on each
+page, all the way through the final continuation. Endpoint addresses must be
+valid IPv4 or IPv6 for the declared slice type (no FQDN slices). Nonempty
+slices must select one valid TCP port. With no selector, the selected port
+name must agree across slices; use a name or number for a multiport Service.
+A placeholder slice can have `endpoints: null` or `[]` and no ports. Missing readiness still counts
+as ready; only explicit `ready: false` excludes an endpoint. Identical
+duplicate ready targets are counted once; conflicting identities for the
+same socket reject the result. List errors, permission denials, malformed
+slices, ambiguous ports and incomplete pagination retain installed membership.
+The same applies when a complete list would exceed 100,000 distinct ready
+targets; the page and response-size limits above still apply.
+
+A complete zero-ready result replaces the whole set, including configured
+seeds during initial resolve. New selections and retries see no backend
+(HTTP `503` until an eligible member returns). An exchange that already
+selected a member keeps its existing bound attempt and transport lifetime.
+A later failure retains the empty set; it does not restore seeds or previously
+withdrawn members. There is no new drain or connection termination policy.
+
+Unrelated reloads reuse installed membership. Replacing only the egress
+worker stages its result and does not change traffic on abort; publication
+fences the retired worker and installs the candidate's accepted snapshot,
+including empty. A failed candidate resolve keeps the set then installed.
+Changes that rebuild the pool, including toggling the policy, use fresh
+preflight and the new configuration's seeds if preflight cannot install a
+result. Restart does not persist discovered membership. DNS, SRV and Consul
+empty behavior and Kubernetes polling intervals are unchanged.
+
 ## Hot reload
 
 Discovery pools take part in the normal atomic reload:
@@ -281,25 +326,29 @@ DNS, relist EndpointSlices, query Consul, probe members, or change configuration
 
 The result includes the serving activation, worker and provider, whether a
 refresh is in flight, and the latest completed outcome. The last accepted
-timestamp, age and membership-change flag refer to nonempty results committed
+timestamp, age and membership-change flag refer to results committed
 by this worker. Member identity and weight determine whether an installed
 backend changed. An unchanged acceptance still refreshes the timestamp. Recovery
-is the latest successful transition from failure or no targets; a later failure
+is the latest acceptance following a failed or non-authoritative empty result; a later failure
 clears it. Age alone is not a stale-membership verdict.
 
 | Result | Meaning |
 | --- | --- |
 | `discovery.pending` | No refresh completed in this worker. Configured seed, preflight membership or an older worker's membership may already be serving. |
-| `discovery.accepted` / `discovery.recovered` | The worker accepted targets. This does not establish current health or eligibility. |
-| `discovery.refresh_empty` | No targets returned. For DNS and SRV, the system resolver's not-found result does not distinguish NXDOMAIN from an empty answer. |
+| `discovery.accepted` / `discovery.recovered` | The worker accepted targets. `recovered` also reports an earlier recovery from a failed or non-authoritative empty result. |
+| `discovery.accepted_empty` | The worker installed a complete zero-ready Kubernetes result. `membership.total` and eligibility counts are zero. |
+| `discovery.refresh_empty` | No targets returned and membership was not replaced. For DNS and SRV, the system resolver's not-found result does not distinguish NXDOMAIN from an empty answer. |
 | `discovery.refresh_failed` | The latest provider operation failed, for example with a DNS temporary failure or HTTP provider error. |
+| `discovery.permission_denied` | With Kubernetes authoritative empty enabled, the API returned HTTP 401 or 403. The installed set is unchanged. |
 | `discovery.egress_denied` | A guarded Consul or Kubernetes worker's own request was refused by its installed egress policy. |
 | `discovery.static` | No discovery worker is expected for the installed pool. |
 | `evidence.observation_unavailable` | There is no matching installed view or usable worker evidence. Build flags separately identify compiled Consul and Kubernetes support. |
 
-Empty and failed refreshes preserve existing members, if any. The result
-reports their origin and whether they were retained after either a failed/empty
-result or a worker replacement. The bounded,
+The result reports the installed membership's origin and whether it was
+retained after a failed/non-authoritative empty result or worker replacement.
+`membership.empty_installed_at` timestamps the last installed empty snapshot,
+not the start of withdrawal. Failures retain it; accepting targets clears it.
+The bounded,
 address-free eligibility sample separates active probe health, circuit state and
 per-member capacity. `ordinary_eligible` excludes half-open circuits;
 `probe_eligible` counts half-open members able to admit a recovery probe.
@@ -316,8 +365,9 @@ and their health. Its `eligible` counts ordinary eligibility and `probe_eligible
 counts recovery eligibility separately. If no member is eligible for ordinary
 traffic but a member is eligible for a recovery probe, the verdict is
 `recovering`, not `down`. These are per-member samples, not reservations or
-guarantees of admission through the pool-wide limit. The versioned upstream configuration resource lists
-configured servers instead. A Lean binary uses
+guarantees of admission through the pool-wide limit. Check Diagnose for the
+reason a live pool has no members. Configured servers are not live membership.
+A Lean binary uses
 core DNS/SRV; it cannot install Consul/Kubernetes workers. A missing tagged
 provider does not create a synthetic worker. To try DNS locally, run
 `jul serve -config testdata/diagnose-discovery.toml` with a disposable
@@ -369,32 +419,18 @@ changed mid-request. Two keys, two questions.
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
 | `jul_upstream_backends` | gauge | `pool` | Current backend count (tracks discovery) |
-| `jul_discovery_errors_total` | counter | `pool` | Failed/empty resolves (last-good kept) |
-| `jul_discovery_last_success_timestamp_seconds` | gauge | `pool` | Unix timestamp of the last non-empty result accepted by the current discovery worker; zero means unknown/never refreshed |
+| `jul_discovery_errors_total` | counter | `pool` | Failed or non-authoritative empty resolves (installed membership kept) |
+| `jul_discovery_installed_empty` | gauge | `pool` | `1` when every serving scheme of a dynamic pool has installed authoritative empty membership, including an empty preflight; `0` otherwise |
+| `jul_discovery_last_success_timestamp_seconds` | gauge | `pool` | Unix timestamp of the last result accepted by the current worker, including authoritative empty; zero means unknown/never refreshed |
 
-These complement the existing `jul_upstream_backends_healthy` gauge and
-`jul_upstream_probes_total` counter from active health checking, so a dashboard
-can show both how many backends discovery currently sees and how many of them are
-passing their probes.
-
-The freshness gauge includes only current dynamic pools; static and removed
-pools have no series. A new worker starts at zero, and only an accepted,
-non-empty result (including one that leaves membership unchanged) advances the
-timestamp. Failed or empty refreshes preserve the last accepted time. Alert when
-the value is zero for a pool that must have completed initial discovery, or when
-`time() - jul_discovery_last_success_timestamp_seconds` exceeds that pool's
-configured `refresh` plus the 5-second resolve timeout, one Prometheus scrape
-interval, and small scheduling slack. For example, with `refresh = "30s"` and a
-15-second scrape interval, use a threshold slightly above 50 seconds. This
-avoids paging during one in-flight lookup while still surfacing a persistently
-stale pool.
-
-Apps → App Detail shows the serving pool's last accepted refresh separately
-from its configured discovery target. During a staged change, the configured
-target can differ from the target currently serving. The timestamp records an
-observation. Compare its age with the serving pool's refresh interval to
-decide whether discovery is stale. If any current worker has yet to succeed,
-App Detail shows that it is waiting for a successful refresh.
+Compare member count with `jul_upstream_backends_healthy` to separate discovery
+from active probe health. Only live dynamic pools emit discovery freshness.
+A new worker starts at zero. Failed and non-authoritative empty results leave
+the timestamp unchanged; an unchanged acceptance advances it. Alert on zero
+when initial discovery is expected, or when the age exceeds `refresh` plus
+the 5-second timeout, one scrape interval and scheduling slack (slightly over
+50 seconds at a 30-second refresh and 15-second scrape interval). Apps → App
+Detail shows this serving freshness separately from the configured target.
 
 ## Local live integration runbook (issue #24)
 

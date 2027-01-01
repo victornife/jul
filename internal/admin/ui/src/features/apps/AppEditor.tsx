@@ -150,6 +150,7 @@ function emptyDiscovery(): DiscoveryDraft {
     k8sApiServer: "",
     k8sCaFile: "",
     k8sInsecure: false,
+    k8sAuthoritativeEmpty: false,
     hasToken: false,
   };
 }
@@ -504,6 +505,13 @@ function DiscoveryFields({
             checked={value.k8sInsecure}
             onChange={(next) => {
               set("k8sInsecure", next);
+            }}
+          />
+          <Toggle
+            label="Withdraw all backends when a complete Kubernetes refresh has no ready targets"
+            checked={value.k8sAuthoritativeEmpty}
+            onChange={(next) => {
+              set("k8sAuthoritativeEmpty", next);
             }}
           />
         </div>

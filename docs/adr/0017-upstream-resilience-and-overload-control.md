@@ -825,6 +825,30 @@ the intended semantic for a logically replaced workload.
 remains address-based, because it concerns *dialing*. The two keys answer different questions and are
 deliberately different.
 
+### Authoritative zero-ready Kubernetes membership (#885)
+
+The existing polling worker remains the membership owner. Kubernetes pools may
+opt into `authoritative_empty = true`; the default and other providers keep
+last-good membership on empty answers. Changing the default would turn an
+upgrade into a possible withdrawal for deployments relying on configured seeds
+or permissive port selection. Active probes cannot express readiness withdrawal
+for an origin that still accepts connections.
+
+The provider, not the pool, determines whether a result is authoritative.
+The opt-in requires one complete, version-consistent, bounded EndpointSlice
+list, with valid IP addresses and unambiguous serving TCP ports. A missing,
+denied, partial, malformed or superseded result is not a withdrawal. The pool
+therefore uses the same generation-fenced atomic membership update for nonempty
+and authoritative empty snapshots. New attempts use the new set. Already
+selected attempts keep their ownership; a subsequent refresh failure never
+reinstates withdrawn addresses. Preflight can replace seeds, but a staged
+egress-worker replacement does not mutate live membership before publication.
+
+An accepted empty set differs from one that has never discovered any member.
+Diagnose reports its installation time and current-worker result separately.
+Existing trust controls, transport retirement and fixed-interval polling are
+unchanged. See [the operating contract and verification](../service-discovery.md#authoritative-empty-membership).
+
 ## Public configuration
 
 ```toml

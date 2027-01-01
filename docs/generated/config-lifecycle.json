@@ -280,12 +280,12 @@
     }
   ],
   "counts": {
-    "schema_paths": 602,
-    "schema_leaves": 502,
-    "registry_entries": 502,
+    "schema_paths": 603,
+    "schema_leaves": 503,
+    "registry_entries": 503,
     "startup_consumed": 49,
     "by_class": {
-      "hot_reload": 440,
+      "hot_reload": 441,
       "ignored_deprecated": 4,
       "new_listener_only": 7,
       "restart_required": 49,
@@ -5925,6 +5925,19 @@
     },
     {
       "path": "upstreams.*.discovery.kubernetes.api_server",
+      "class": "hot_reload",
+      "subsystem": "discovery",
+      "reason": "the per-pool discovery refresher is restarted with the pool on each successful reload",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "upstreams.*.discovery.kubernetes.authoritative_empty",
       "class": "hot_reload",
       "subsystem": "discovery",
       "reason": "the per-pool discovery refresher is restarted with the pool on each successful reload",

@@ -250,6 +250,7 @@ func Validate(c *Config) error {
 	errs = append(errs, validateUDPStreamBackends(c)...)
 	errs = append(errs, validateStreamResilience(c)...)
 	errs = append(errs, validateStreamHash(c)...)
+	errs = append(errs, validateDiscoveryConsumers(c)...)
 
 	return errors.Join(errs...)
 }

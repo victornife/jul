@@ -13,6 +13,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 - Flag unsupported NGINX upstream `backup` options in plain import diagnostics
   and generated TOML comments (#884).
+- Kubernetes discovery can opt into withdrawing all members of a named HTTP
+  pool when a complete EndpointSlice list has no ready targets. The default
+  still retains the previous set; failed refreshes never withdraw it. See
+  [service discovery](docs/service-discovery.md#authoritative-empty-membership) (#885).
 
 ## [2.5.0] - 2026-12-29
 

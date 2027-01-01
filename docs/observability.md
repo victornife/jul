@@ -195,8 +195,9 @@ or actual-memory measurement. See the
 | `jul_config_authority_drift` | Gauge | — | Released `v2.0.0` | 1 when managed configuration authority has detected an unresolved external edit to the configuration file; 0 otherwise. Carries no path, digest, or version. |
 | `jul_config_pending_restart` | Gauge | — | Released `v2.0.0` | 1 when a managed staged-restart candidate is pending (waiting for process restart); 0 otherwise. |
 | `jul_config_stage_restart_total` | Counter | `result` | Released `v2.0.0` | Staged-restart apply operations, labeled by result (created/updated/discarded/failed). |
-| `jul_discovery_errors_total` | Counter | `pool` | Released `v1.32.0` | Failed or empty service-discovery resolves, labeled by pool (last-good backends are kept). |
-| `jul_discovery_last_success_timestamp_seconds` | Gauge | `pool` | Merged / release pending | Unix timestamp of the last non-empty result accepted by the current discovery worker; zero means unknown or never refreshed. Only current dynamic pools are emitted. |
+| `jul_discovery_errors_total` | Counter | `pool` | Released `v1.32.0` | Failed or non-authoritative empty service-discovery resolves (installed membership is kept). |
+| `jul_discovery_installed_empty` | Gauge | `pool` | Merged / release pending | `1` if every serving scheme of the dynamic pool has installed authoritative empty membership; `0` otherwise. |
+| `jul_discovery_last_success_timestamp_seconds` | Gauge | `pool` | Merged / release pending | Unix timestamp of the last result accepted by the current discovery worker, including authoritative empty; zero means unknown or never refreshed. Only current dynamic pools are emitted. |
 | `jul_egress_decisions_total` | Counter | `reason`, `result`, `subsystem` | Released `v2.0.0` | Outbound egress allow-list decisions, labeled by subsystem, result (allow/block), and reason (empty on allow). |
 | `jul_egress_dns_answers_total` | Counter | `result`, `subsystem` | Released `v2.0.0` | Egress CIDR-only hostname resolutions evaluated, labeled by subsystem and result (allow/block). |
 | `jul_grpc_proxy_streams_total` | Counter | — | Released `v1.32.0` | Native gRPC calls forwarded by the HTTP/2 passthrough proxy (one per call, including each streaming call). |

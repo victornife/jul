@@ -546,6 +546,7 @@ at most 32 live, configuration-owned pool names per metric and direction.
 | `jul_transport_retired_total` | `mode` | `graceful`/`forced` |
 | `jul_upstream_backends` | `pool` | configured pools |
 | `jul_discovery_errors_total` | `pool` | configured pools |
+| `jul_discovery_installed_empty` | `pool` | current dynamic pools |
 | `jul_discovery_last_success_timestamp_seconds` | `pool` | current dynamic pools |
 | `jul_upstream_probes_total` | `pool`, `result` | pools × `success`/`failure` |
 | `jul_upstream_probe_duration_seconds` | `pool` | configured pools |

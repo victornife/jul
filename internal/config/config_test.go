@@ -326,6 +326,39 @@ func TestValidateDiscovery(t *testing.T) {
 		}
 	})
 
+	t.Run("authoritative empty is only for Kubernetes HTTP upstreams", func(t *testing.T) {
+		d := &DiscoveryConfig{Type: "static", Kubernetes: &KubernetesDiscovery{
+			Namespace: "default", Service: "web", AuthoritativeEmpty: true,
+		}}
+		c := base(d)
+		c.Upstreams[0].Servers = []UpstreamServer{{Address: "127.0.0.1:8080"}}
+		if err := Validate(c); err == nil || !strings.Contains(err.Error(), `authoritative_empty requires type = "kubernetes"`) {
+			t.Fatalf("incompatible provider validation: %v", err)
+		}
+		d.Type = "kubernetes"
+		c.Streams = []StreamServer{{Listen: "127.0.0.1:9000", ProxyPass: "api"}}
+		if err := Validate(c); err == nil || !strings.Contains(err.Error(), "only supported for HTTP pools") {
+			t.Fatalf("L4 pool validation: %v", err)
+		}
+		d.Kubernetes.AuthoritativeEmpty = false
+		if err := Validate(c); err != nil {
+			t.Fatalf("legacy Kubernetes stream configuration changed: %v", err)
+		}
+		c.Streams = nil
+		d.Kubernetes.AuthoritativeEmpty = true
+		for _, loc := range []LocationConfig{
+			{FastCGIPass: "api"},
+			{UWSGIPass: "api"},
+			{GRPCTranscode: &GRPCTranscodeConfig{Target: "api", UseReflection: true}},
+		} {
+			loc.Match = MatchConfig{Type: "prefix", Path: "/"}
+			c.Servers[0].Locations = []LocationConfig{loc}
+			if err := Validate(c); err == nil || !strings.Contains(err.Error(), "not supported on an upstream used by FastCGI, uWSGI or gRPC transcoding") {
+				t.Fatalf("non-HTTP consumer validation: %v", err)
+			}
+		}
+	})
+
 	t.Run("static type with servers still valid", func(t *testing.T) {
 		c := base(&DiscoveryConfig{Type: "static"})
 		c.Upstreams[0].Servers = []UpstreamServer{{Address: "127.0.0.1:80", Weight: 1}}

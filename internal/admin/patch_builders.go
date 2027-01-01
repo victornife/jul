@@ -368,6 +368,10 @@ func buildDiscovery(in upstreamDiscovery, prev *config.DiscoveryConfig) (*config
 	}
 	if typ == "kubernetes" {
 		kd := &config.KubernetesDiscovery{}
+		if sameType && prev.Kubernetes != nil {
+			kd.Token = prev.Kubernetes.Token // preserve the secret bearer token
+			kd.AuthoritativeEmpty = prev.Kubernetes.AuthoritativeEmpty
+		}
 		if in.Kubernetes != nil {
 			kd.Namespace = strings.TrimSpace(in.Kubernetes.Namespace)
 			kd.Service = strings.TrimSpace(in.Kubernetes.Service)
@@ -375,9 +379,9 @@ func buildDiscovery(in upstreamDiscovery, prev *config.DiscoveryConfig) (*config
 			kd.APIServer = strings.TrimSpace(in.Kubernetes.APIServer)
 			kd.CAFile = strings.TrimSpace(in.Kubernetes.CAFile)
 			kd.InsecureSkipTLSVerify = in.Kubernetes.InsecureSkipTLSVerify
-		}
-		if sameType && prev.Kubernetes != nil {
-			kd.Token = prev.Kubernetes.Token // preserve the secret bearer token
+			if in.Kubernetes.AuthoritativeEmpty != nil {
+				kd.AuthoritativeEmpty = *in.Kubernetes.AuthoritativeEmpty
+			}
 		}
 		d.Kubernetes = kd
 	}

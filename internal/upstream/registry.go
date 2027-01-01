@@ -62,7 +62,9 @@ type Registry struct {
 	stagedEgressID uint64
 }
 
-// RegistryOptions configures a Registry. All fields are optional.
+// RegistryOptions configures a Registry. All fields are optional. The
+// OnBackends, OnBackendsHealthy and OnDiscoveryError metric callbacks may run
+// under publication locks and must not call back into discovery or the registry.
 type RegistryOptions struct {
 	Logger *slog.Logger
 	// Source names which proxy surface owns this registry, and becomes a bounded
@@ -91,10 +93,10 @@ type RegistryOptions struct {
 	// can be deleted. Without it a pool name churned by admin patches keeps its
 	// series until the process restarts.
 	OnPoolRetired func(pool string)
-	// OnBackends reports a pool's current backend count (static pools at commit,
-	// discovery pools after each successful resolve) -> gauge.
+	// OnBackends reports installed membership at commit and after each
+	// accepted discovery refresh -> gauge.
 	OnBackends func(pool string, n int)
-	// OnDiscoveryError reports a failed or empty discovery resolve -> counter.
+	// OnDiscoveryError reports a failed or non-authoritative empty resolve -> counter.
 	OnDiscoveryError func(pool string)
 	// OnAffinityKey reports each keyed request's affinity-key outcome on a
 	// consistent_hash pool by bounded status (hashed/missing/invalid). The key
@@ -139,12 +141,13 @@ type poolEntry struct {
 	// healthTLS is the pool's resolved backend trust policy, applied to the
 	// probe client so a backend is never called healthy under weaker
 	// verification than live traffic uses.
-	healthTLS        *backendtls.Policy
-	discoverer       Discoverer
-	discoCfg         config.DiscoveryConfig
-	egressGen        uint64
-	replaceDiscovery bool
-	pendingTargets   []Target
+	healthTLS         *backendtls.Policy
+	discoverer        Discoverer
+	discoCfg          config.DiscoveryConfig
+	egressGen         uint64
+	replaceDiscovery  bool
+	pendingMembership discoveryMembership
+	preflightSince    uint64 // pool's install count when the preflight began
 }
 
 // upstreamMeta captures the fields that determine a pool's identity. When any of
@@ -332,14 +335,13 @@ func (r *Registry) For(ctx context.Context, up config.UpstreamConfig, scheme str
 			entry.egressGen = r.stagedEgressID
 			entry.replaceDiscovery = true
 
-			resolveCtx, cancel := context.WithTimeout(ctx, discoveryTimeout)
-			targets, resolveErr := d.Resolve(resolveCtx)
-			cancel()
-			if resolveErr == nil && len(targets) > 0 {
-				entry.pendingTargets = targets
-				entry.pending = targetsToServers(targets)
+			entry.preflightSince = e.pool.discoveryInstallCount()
+			membership, resolveErr := resolveDiscovery(ctx, d)
+			if membership.installable() {
+				entry.pendingMembership = membership
+				entry.pending = targetsToServers(membership.targets)
 			} else if r.opts.Logger != nil {
-				r.opts.Logger.Warn("candidate discovery generation initial resolve failed; keeping last-good backends",
+				r.opts.Logger.Warn("candidate discovery generation preflight did not supply membership; keeping installed backends",
 					"upstream", up.Name, "discoverer", d.Describe(), "error", resolveErr)
 			}
 		}
@@ -395,26 +397,21 @@ func (r *Registry) For(ctx context.Context, up config.UpstreamConfig, scheme str
 		// has an initial backend set before it serves traffic. The periodic
 		// refresher started by Activate keeps the set converged afterwards
 		// (R10-03).
-		resolveCtx, cancel := context.WithTimeout(ctx, discoveryTimeout)
-		targets, resolveErr := d.Resolve(resolveCtx)
-		cancel()
-		if resolveErr == nil && len(targets) > 0 {
-			pool.seedDiscoveryTargets(targets)
-			servers := targetsToServers(targets)
+		membership, resolveErr := resolveDiscovery(ctx, d)
+		if membership.installable() {
+			pool.seedDiscoveryTargets(membership)
+			servers := targetsToServers(membership.targets)
 			// CandidateSnapshot builds from pending; for discovery-only
 			// upstreams the static seed is empty, so store the resolved
 			// targets so build-time reflection sees the new backends
 			// (R11-04).
 			pending = servers
-			if r.opts.OnBackends != nil {
-				r.opts.OnBackends(up.Name, len(targets))
-			}
 		} else {
 			if r.opts.OnDiscoveryError != nil {
 				r.opts.OnDiscoveryError(up.Name)
 			}
 			if r.opts.Logger != nil {
-				r.opts.Logger.Warn("discovery initial resolve failed; starting with empty pool",
+				r.opts.Logger.Warn("discovery preflight did not supply membership; keeping configured seeds",
 					"upstream", up.Name, "discoverer", d.Describe(), "error", resolveErr)
 			}
 		}
@@ -489,8 +486,9 @@ func (r *Registry) Commit() {
 		// available. The pool itself stays live for old handler-generation work.
 		if e.reused && e.replaceDiscovery {
 			e.pool.StopDiscovery()
-			if len(e.pendingTargets) > 0 {
-				e.pool.seedDiscoveryTargets(e.pendingTargets)
+			if e.pendingMembership.installable() {
+				// The old worker is stopped, so the count can no longer move.
+				e.pool.seedUnlessSuperseded(e.pendingMembership, e.preflightSince)
 			}
 		} else if e.reused && !e.discovery {
 			e.pool.UpdateBackends(e.pending)
@@ -520,6 +518,13 @@ func (r *Registry) Commit() {
 		}
 	}
 	r.live = r.staged
+	serving := make(map[*poolMetricGate][]*Pool, len(r.live))
+	for _, e := range r.live {
+		serving[e.pool.metricGate] = append(serving[e.pool.metricGate], e.pool)
+	}
+	for gate, pools := range serving {
+		gate.serving.Store(&pools)
+	}
 	type retiredGate struct {
 		name string
 		gate *poolMetricGate
@@ -549,14 +554,20 @@ func (r *Registry) Commit() {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Seed the backend-count gauge for every live pool (discovery pools also
-	// update it from their refresher).
-	for key, e := range r.live {
+	// Serialize reseeding with refreshes of reused discovery pools, so a
+	// reload cannot overwrite a freshly published membership count.
+	for _, e := range r.live {
+		if e.discovery {
+			e.pool.discoveryMu.Lock()
+		}
 		if r.opts.OnBackends != nil {
-			r.opts.OnBackends(key.name, len(e.pool.Backends()))
+			e.pool.metricGate.publish(e.pool, r.opts.OnBackends, backendCount)
 		}
 		if r.opts.OnBackendsHealthy != nil {
-			r.opts.OnBackendsHealthy(key.name, e.pool.HealthyCount())
+			e.pool.publishHealthyCount(r.opts.OnBackendsHealthy)
+		}
+		if e.discovery {
+			e.pool.discoveryMu.Unlock()
 		}
 	}
 }
@@ -669,8 +680,7 @@ func (r *Registry) healthHookFor(name string, pool *Pool) HealthHook {
 			r.opts.OnHealth(poolName, backend, healthy)
 		}
 		if r.opts.OnBackendsHealthy != nil {
-			n := pool.HealthyCount()
-			pool.withActiveMetrics(func() { r.opts.OnBackendsHealthy(name, n) })
+			pool.publishHealthyCount(r.opts.OnBackendsHealthy)
 		}
 	}
 }
@@ -704,8 +714,9 @@ func (r *Registry) Activate() {
 		}
 		if e.discovery && e.discoverer != nil {
 			e.pool.startDiscovery(e.discoverer, e.discoCfg.Refresh.Std(), DiscoveryHooks{
-				OnBackends: r.opts.OnBackends,
-				OnError:    r.opts.OnDiscoveryError,
+				OnBackends:        r.opts.OnBackends,
+				OnBackendsHealthy: r.opts.OnBackendsHealthy,
+				OnError:           r.opts.OnDiscoveryError,
 			}, r.opts.Logger, strings.ToLower(strings.TrimSpace(e.discoCfg.Type)), e.egressGen)
 		}
 		// Clear activation state now that it has been consumed.
@@ -713,7 +724,7 @@ func (r *Registry) Activate() {
 		e.healthTLS = nil
 		e.discoverer = nil
 		e.replaceDiscovery = false
-		e.pendingTargets = nil
+		e.pendingMembership = discoveryMembership{}
 	}
 }
 
@@ -872,11 +883,12 @@ func (r *Registry) Snapshot() []PoolStatus {
 }
 
 // PoolDiscoveryFreshness is the bounded freshness view for one configured
-// dynamic pool name. A zero LastSuccess means no current worker has accepted a
-// non-empty result yet.
+// dynamic pool name. A zero LastSuccess means a current worker has not
+// accepted a result yet.
 type PoolDiscoveryFreshness struct {
-	Name        string
-	LastSuccess time.Time
+	Name           string
+	LastSuccess    time.Time
+	InstalledEmpty bool
 }
 
 // DiscoveryFreshness returns one freshness value per configured dynamic pool.
@@ -885,24 +897,29 @@ type PoolDiscoveryFreshness struct {
 func (r *Registry) DiscoveryFreshness() []PoolDiscoveryFreshness {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	byName := make(map[string]time.Time)
+	byName := make(map[string]PoolDiscoveryFreshness)
 	for key, e := range r.live {
 		if !e.discovery {
 			continue
 		}
+		e.pool.discoveryMu.Lock()
 		at := e.pool.DiscoveryLastSuccess()
+		empty := !e.pool.discoveryProgress.EmptyInstalledAt.IsZero()
+		e.pool.discoveryMu.Unlock()
 		current, ok := byName[key.name]
 		if !ok {
-			byName[key.name] = at
+			byName[key.name] = PoolDiscoveryFreshness{Name: key.name, LastSuccess: at, InstalledEmpty: empty}
 			continue
 		}
-		if at.IsZero() || (!current.IsZero() && at.Before(current)) {
-			byName[key.name] = at
+		if at.IsZero() || (!current.LastSuccess.IsZero() && at.Before(current.LastSuccess)) {
+			current.LastSuccess = at
 		}
+		current.InstalledEmpty = current.InstalledEmpty && empty
+		byName[key.name] = current
 	}
 	out := make([]PoolDiscoveryFreshness, 0, len(byName))
-	for name, at := range byName {
-		out = append(out, PoolDiscoveryFreshness{Name: name, LastSuccess: at})
+	for _, sample := range byName {
+		out = append(out, sample)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -985,7 +1002,7 @@ func discoverySignature(d *config.DiscoveryConfig) string {
 		parts = append(parts, "consul", c.Address, c.Service, c.Tag, c.Datacenter, c.Token, strconv.FormatBool(passing))
 	}
 	if k := d.Kubernetes; k != nil {
-		parts = append(parts, "k8s", k.Namespace, k.Service, k.Port, k.APIServer, k.Token, k.CAFile, strconv.FormatBool(k.InsecureSkipTLSVerify))
+		parts = append(parts, "k8s", k.Namespace, k.Service, k.Port, k.APIServer, k.Token, k.CAFile, strconv.FormatBool(k.InsecureSkipTLSVerify), strconv.FormatBool(k.AuthoritativeEmpty))
 	}
 	return strings.Join(parts, "\x1f")
 }

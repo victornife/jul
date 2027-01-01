@@ -142,8 +142,8 @@ func TestMetricContractMatchesCollectors(t *testing.T) {
 		}
 		want[metric.Name] = normalizeMetric(metric)
 	}
-	if releasedCount != 25 || releasedV2Count != 38 || pendingCount != 74 {
-		t.Fatalf("metric contract states = %d v1.32.0 + %d v2.0.0 + %d pending, want 25 + 38 + 74", releasedCount, releasedV2Count, pendingCount)
+	if releasedCount != 25 || releasedV2Count != 38 || pendingCount != 75 {
+		t.Fatalf("metric contract states = %d v1.32.0 + %d v2.0.0 + %d pending, want 25 + 38 + 75", releasedCount, releasedV2Count, pendingCount)
 	}
 
 	for name, actual := range got {
@@ -195,6 +195,7 @@ func TestOptInRouteMetricContractMatchesCollectors(t *testing.T) {
 // Each entry must also appear in docs/compatibility.md.
 var amendedReleasedMetrics = map[string]string{
 	"jul_auth_decisions_total":            "#441 adds the bounded oidc method value; help lists it, while name, type, labels and existing series are unchanged. See docs/compatibility.md.",
+	"jul_discovery_errors_total":          "#885 clarifies that a successful authoritative-empty installation is not an error; name, type and labels are unchanged. See docs/compatibility.md.",
 	"jul_upstream_probes_total":           "gained a bounded source label (http/stream): the stream proxy owns its own registry, so an upstream used by both surfaces is probed twice and the two were indistinguishable (#144)",
 	"jul_upstream_probe_duration_seconds": "gained the same bounded source label, for the same reason (#144)",
 }

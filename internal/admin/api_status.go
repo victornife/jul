@@ -291,6 +291,7 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 	}
 	affinityKeys := map[string]bool{}
 	discoveryKinds := map[string]bool{}
+	kubernetesEmptyPools := 0
 	for i := range c.Upstreams {
 		up := &c.Upstreams[i]
 		if up.Resilience != nil {
@@ -327,6 +328,9 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 			if t := strings.ToLower(strings.TrimSpace(up.Discovery.Type)); t != "" && t != "static" {
 				discoveryPools++
 				discoveryKinds[t] = true
+				if k := up.Discovery.Kubernetes; t == "kubernetes" && k != nil && k.AuthoritativeEmpty {
+					kubernetesEmptyPools++
+				}
 			}
 		}
 	}
@@ -409,6 +413,9 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		}
 		sort.Strings(kinds)
 		discDetail = countUnit(discoveryPools, "pool") + " (" + strings.Join(kinds, ", ") + ")"
+		if kubernetesEmptyPools > 0 {
+			discDetail += "; authoritative empty enabled on " + countUnit(kubernetesEmptyPools, "pool")
+		}
 	}
 
 	// Secret references (${env:}/${file:}) resolved at load time; counted from

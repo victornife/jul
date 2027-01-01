@@ -852,6 +852,43 @@ func TestAppsProjection(t *testing.T) {
 	}
 }
 
+func TestAppsProjectionKubernetesWithdrawalPolicy(t *testing.T) {
+	cfg := &config.Config{Upstreams: []config.UpstreamConfig{{
+		Name: "api",
+		Discovery: &config.DiscoveryConfig{
+			Type: "kubernetes",
+			Kubernetes: &config.KubernetesDiscovery{
+				Namespace: "workloads", Service: "api", Token: "synthetic-kubernetes-token",
+			},
+		},
+	}}}
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		LoadConfig: func() (*config.Config, error) { return cfg, nil },
+	})
+	for _, enabled := range []bool{false, true} {
+		cfg.Upstreams[0].Discovery.Kubernetes.AuthoritativeEmpty = enabled
+		rr := httptest.NewRecorder()
+		s.routes().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/apps", nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rr.Code)
+		}
+		var out []AppProjection
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out) != 1 {
+			t.Fatalf("expected one app, got %+v", out)
+		}
+		k := out[0].DiscoveryKubernetes
+		if k == nil || k.AuthoritativeEmpty != enabled || !k.HasToken {
+			t.Fatalf("Kubernetes projection = %+v, want explicit policy %t and token present", k, enabled)
+		}
+		if bytes.Contains(rr.Body.Bytes(), []byte("synthetic-kubernetes-token")) {
+			t.Fatal("Kubernetes token leaked into the apps projection")
+		}
+	}
+}
+
 // TestAppsBackendHealthThreeState proves the projection distinguishes a
 // known-unhealthy backend (healthy=false) from one with no live status
 // (healthy omitted = unknown). Conflating them would mislabel a down backend

@@ -528,6 +528,7 @@ const DiagnosisDiscoverySchema = z.object({
     .object({
       source: z.string(),
       retained: z.boolean(),
+      empty_installed_at: z.string().optional(),
       total: z.number(),
       truncated: z.boolean(),
       eligible: z.number().optional(),

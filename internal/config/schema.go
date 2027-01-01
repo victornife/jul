@@ -1346,8 +1346,13 @@ type KubernetesDiscovery struct {
 	// (required).
 	Service string `toml:"service"`
 	// Port selects the endpoint port by name or number. When empty the first
-	// port of each EndpointSlice is used.
+	// port of each EndpointSlice is used, or a single unambiguous TCP port
+	// is required when AuthoritativeEmpty is enabled.
 	Port string `toml:"port"`
+	// AuthoritativeEmpty withdraws serving membership and any configured seed
+	// when a complete, validated Kubernetes snapshot has no ready targets.
+	// Failed snapshots retain the last installed membership. Default false.
+	AuthoritativeEmpty bool `toml:"authoritative_empty"`
 	// APIServer overrides the API server base URL (default from the in-cluster
 	// KUBERNETES_SERVICE_HOST/PORT environment).
 	APIServer string `toml:"api_server"`

@@ -298,8 +298,9 @@ func Serve(baseCtx context.Context, sigReload <-chan struct{}, src config.Source
 		out := make([]observability.DiscoveryFreshness, 0, len(freshness))
 		for _, pool := range freshness {
 			out = append(out, observability.DiscoveryFreshness{
-				Pool:        pool.Name,
-				LastSuccess: pool.LastSuccess,
+				Pool:           pool.Name,
+				LastSuccess:    pool.LastSuccess,
+				InstalledEmpty: pool.InstalledEmpty,
 			})
 		}
 		return out
