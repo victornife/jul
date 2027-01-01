@@ -163,8 +163,17 @@ func TestProxyFallbackExtendedConnectRefusal(t *testing.T) {
 		for name, values := range refusalHeaders.Clone() {
 			w.Header()[name] = values
 		}
+		if r.URL.Query().Has("trailers") {
+			w.Header().Del("Content-Length")
+			w.Header().Set("Trailer", "X-Refusal-Detail, X-Hop, Sec-Websocket-Extensions")
+		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, "maintenance")
+		if r.URL.Query().Has("trailers") {
+			w.Header().Set("X-Refusal-Detail", "scheduled")
+			w.Header().Set("X-Hop", "discard")
+			w.Header().Set("Sec-Websocket-Extensions", "discard")
+		}
 	}))
 	defer origin.Close()
 	reg := upstream.NewRegistry(upstream.RegistryOptions{})
@@ -214,8 +223,13 @@ func TestProxyFallbackExtendedConnectRefusal(t *testing.T) {
 				})
 			}
 			r := extendedWebSocketTestRequest()
+			wantLength := "11"
 			if test.proto == 3 {
 				r.Proto, r.ProtoMajor = "HTTP/3.0", 3
+				if useRealTransport {
+					r.URL.RawQuery = "trailers=1"
+					wantLength = ""
+				}
 			}
 			if test.broken {
 				r = r.WithContext(context.WithValue(r.Context(), http.ServerContextKey, &http.Server{}))
@@ -240,7 +254,7 @@ func TestProxyFallbackExtendedConnectRefusal(t *testing.T) {
 				return
 			}
 			if attempts.Responder == "" || w.Header().Get("Retry-After") != "30" ||
-				w.Header().Get("X-From-Reserve") != "yes" || w.Header().Get("Content-Length") != "11" {
+				w.Header().Get("X-From-Reserve") != "yes" || w.Header().Get("Content-Length") != wantLength {
 				t.Errorf("ordinary refusal lost headers or upstream attribution: %v attempts=%+v", w.Header(), attempts)
 			}
 			for _, name := range []string{"Connection", "Upgrade", "X-Hop", "Sec-WebSocket-Accept", "Sec-WebSocket-Protocol"} {
@@ -254,6 +268,13 @@ func TestProxyFallbackExtendedConnectRefusal(t *testing.T) {
 				}
 			} else if w.Body.String() != "maintenance" || abort != nil {
 				t.Errorf("response body=%q abort=%v; want maintenance body and no abort", w.Body, abort)
+			}
+			if r.URL.Query().Has("trailers") {
+				res := w.Result()
+				defer res.Body.Close()
+				if res.Trailer.Get("X-Refusal-Detail") != "scheduled" || len(res.Trailer) != 1 {
+					t.Errorf("refusal trailers = %v; want only X-Refusal-Detail", res.Trailer)
+				}
 			}
 		})
 	}

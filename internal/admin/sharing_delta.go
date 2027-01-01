@@ -1648,6 +1648,11 @@ func hasFileSecretRefInEntry(rawCfg *config.Config, srv config.ServerConfig, loc
 	if checkStr(loc.Match.Path) || checkStr(loc.ProxyPass) || checkStr(loc.Root) || checkStr(loc.Redirect) {
 		return true
 	}
+	for _, name := range config.ResolveLocationDependencyUpstreams(rawCfg, loc) {
+		if checkStr(name) {
+			return true
+		}
+	}
 	if loc.Sharing != nil {
 		if checkStr(loc.Sharing.Mode) || checkStr(loc.Sharing.AudienceLabelValue()) || checkStr(loc.Sharing.ExternalEnforcerValue()) {
 			return true

@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
 	"jul/internal/downloadbudget"
 	"jul/internal/middleware"
 	"jul/internal/respwriter"
@@ -164,6 +166,17 @@ func (h *proxyHandler) relayExtendedWebSocketRefusal(w http.ResponseWriter, r *h
 			h.logger.Error("proxy WebSocket refusal body copy failed", "path", r.URL.Path, "error", err)
 		}
 		panic(http.ErrAbortHandler)
+	}
+	if len(response.Trailer) > 0 {
+		trailers := response.Trailer.Clone()
+		trailers["Connection"] = response.Header.Values("Connection")
+		removeWebSocketHopHeaders(trailers)
+		for name, values := range trailers {
+			if httpguts.ValidHeaderFieldName(name) && httpguts.ValidTrailerHeader(name) &&
+				!strings.HasPrefix(strings.ToLower(name), "sec-websocket-") {
+				w.Header()[http.TrailerPrefix+name] = values
+			}
+		}
 	}
 }
 

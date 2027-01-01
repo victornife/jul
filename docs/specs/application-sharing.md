@@ -1106,7 +1106,9 @@ class or retirement.
   that reach it via a static HTTP `fallback_upstream`. The fallback reference,
   written members and backend TLS policy count as target inputs for the plan,
   access postcondition and publish-time retirement; live health and discovery
-  transitions do not. A credential
+  transitions do not. If a written reference conceals the pool name, the
+  comparison includes possible written destinations without using the loaded
+  value to narrow the set. A credential
   file, WAF rule file or plugin module affects every entry that uses it; a
   server-level plugin affects every entry in that block; the global `[waf]` affects every entry
   without its own `waf` override (an override replaces it wholesale).

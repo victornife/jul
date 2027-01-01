@@ -1091,11 +1091,47 @@ func lookupSharingUpstream(c *Config, name string) *UpstreamConfig {
 	return nil
 }
 
-func locationTargetUpstreams(c *Config, loc LocationConfig) (names [2]string) {
-	names[0] = ResolveLocationUpstreamName(c, loc)
-	if primary := lookupSharingUpstream(c, names[0]); primary != nil {
-		names[1] = primary.FallbackUpstream
+func locationTargetUpstreams(c *Config, loc LocationConfig) []string {
+	primaryName := ResolveLocationUpstreamName(c, loc)
+	names := []string{primaryName}
+	if c == nil || !LocationUsesHTTPProxy(loc) {
+		return names
 	}
+	add := func(name string) {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	addReserve := func(ref string) {
+		if ref == "" {
+			return
+		}
+		if lookupSharingUpstream(c, ref) != nil {
+			add(ref)
+			return
+		}
+		// Sharing must not use a resolved secret to select the written
+		// inputs: a caller could otherwise probe the hidden reference by
+		// editing one possible destination at a time.
+		for _, u := range c.Upstreams {
+			if ContainsSecretRef(ref) || ContainsSecretRef(u.Name) {
+				add(u.Name)
+			}
+		}
+		add(ref)
+	}
+	if primary := lookupSharingUpstream(c, primaryName); primary != nil {
+		addReserve(primary.FallbackUpstream)
+	} else {
+		targetRef := ContainsSecretRef(loc.ProxyPass)
+		for _, u := range c.Upstreams {
+			if u.FallbackUpstream != "" && (targetRef || ContainsSecretRef(u.Name)) {
+				add(u.Name)
+				addReserve(u.FallbackUpstream)
+			}
+		}
+	}
+	sort.Strings(names[1:])
 	return names
 }
 
@@ -1103,12 +1139,24 @@ func locationTargetUpstreams(c *Config, loc LocationConfig) (names [2]string) {
 // dependencies by role and delegates comparison of each pool's access inputs.
 func LocationTargetUpstreamsEqual(before, after *Config, bLoc, aLoc LocationConfig, equal func(UpstreamConfig, UpstreamConfig) bool) bool {
 	bNames, aNames := locationTargetUpstreams(before, bLoc), locationTargetUpstreams(after, aLoc)
-	if bNames != aNames {
+	return targetUpstreamsEqual(before, after, bNames, aNames, equal)
+}
+
+// WrittenFallbackDependenciesEqual checks the recorded dependency set of a
+// paired route, including possible destinations of unresolved references.
+// Non-paired routes retain their existing effective target comparison.
+func WrittenFallbackDependenciesEqual(before, after *Config, bLoc, aLoc LocationConfig, equal func(UpstreamConfig, UpstreamConfig) bool) bool {
+	bNames, aNames := locationTargetUpstreams(before, bLoc), locationTargetUpstreams(after, aLoc)
+	return len(bNames) == 1 && len(aNames) == 1 || targetUpstreamsEqual(before, after, bNames, aNames, equal)
+}
+
+func targetUpstreamsEqual(before, after *Config, bNames, aNames []string, equal func(UpstreamConfig, UpstreamConfig) bool) bool {
+	if !slices.Equal(bNames, aNames) {
 		return false
 	}
 	for _, name := range aNames {
 		b, a := lookupSharingUpstream(before, name), lookupSharingUpstream(after, name)
-		if (b == nil) != (a == nil) || (b != nil && !equal(*b, *a)) {
+		if (b == nil) != (a == nil) || (b != nil && (b.FallbackUpstream != a.FallbackUpstream || !equal(*b, *a))) {
 			return false
 		}
 	}

@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -2451,23 +2453,36 @@ func TestFallbackDependencySharingPreviewPublishAndPostcondition(t *testing.T) {
 			BackendTLS: &config.BackendTLSConfig{ServerName: "reserve.example.test"}},
 		{Name: "other", Servers: []config.UpstreamServer{{Address: "127.0.0.1:9443"}}},
 	}
-	before, err := config.NewCandidate(cfg)
-	if err != nil {
+	t.Setenv("JUL_TEST_FALLBACK_TARGET", "reserve")
+	refFile := filepath.Join(t.TempDir(), "reserve.txt")
+	if err := os.WriteFile(refFile, []byte("reserve"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
-		name string
-		edit func(*config.Config)
-		want bool
+		name      string
+		edit      func(*config.Config)
+		want      bool
+		reference string
 	}{
-		{"reserve reference", func(c *config.Config) { c.Upstreams[0].FallbackUpstream = "other" }, true},
-		{"reserve removed", func(c *config.Config) { c.Upstreams[0].FallbackUpstream = "" }, true},
-		{"reserve address", func(c *config.Config) { c.Upstreams[1].Servers[0].Address = "127.0.0.1:8444" }, true},
-		{"reserve TLS identity", func(c *config.Config) { c.Upstreams[1].BackendTLS.ServerName = "new.example.test" }, true},
-		{"unused pool", func(c *config.Config) { c.Upstreams[2].Servers[0].Address = "127.0.0.1:9444" }, false},
+		{"reserve reference", func(c *config.Config) { c.Upstreams[0].FallbackUpstream = "other" }, true, "reserve"},
+		{"reserve removed", func(c *config.Config) { c.Upstreams[0].FallbackUpstream = "" }, true, "reserve"},
+		{"reserve address", func(c *config.Config) { c.Upstreams[1].Servers[0].Address = "127.0.0.1:8444" }, true, "reserve"},
+		{"reserve TLS identity", func(c *config.Config) { c.Upstreams[1].BackendTLS.ServerName = "new.example.test" }, true, "reserve"},
+		{"unused pool", func(c *config.Config) { c.Upstreams[2].Servers[0].Address = "127.0.0.1:9444" }, false, "reserve"},
+		{"environment-backed reserve", func(c *config.Config) { c.Upstreams[1].Servers[0].Address = "127.0.0.1:8444" }, true, "${env:JUL_TEST_FALLBACK_TARGET}"},
+		{"file-backed potential destination", func(c *config.Config) { c.Upstreams[2].Servers[0].Address = "127.0.0.1:9444" }, true, "${file:" + refFile + "}"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			next, err := cfg.Clone()
+			base, err := cfg.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			base.Upstreams[0].FallbackUpstream = test.reference
+			before, err := config.NewCandidate(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := base.Clone()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2484,6 +2499,9 @@ func TestFallbackDependencySharingPreviewPublishAndPostcondition(t *testing.T) {
 			})
 			rep := s.BuildSharingPlanReport(before.Raw, before.Effective, after.Raw, after.Effective, true, nil, true)
 			pub := server.ComputePublishEntryTransitions(before.Raw, before.Effective, nil, after.Raw, after.Effective, nil, nil, nil)
+			if _, fileBacked := config.SecretRefSchemes(test.reference); fileBacked && rep.FileBackedEntryCount != 1 {
+				t.Errorf("reference-backed destination missing file input notice: %+v", rep.FileBackedEntries)
+			}
 			if got := s.keyedAccessFingerprint(before.Raw, 0, 0) != s.keyedAccessFingerprint(after.Raw, 0, 0); got != test.want {
 				t.Errorf("access fingerprint changed=%t, want %t", got, test.want)
 			}

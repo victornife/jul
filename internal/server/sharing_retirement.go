@@ -791,7 +791,8 @@ func ComputePublishEntryTransitions(
 		)
 
 		hasNarrowedChange := slices.Contains(classes, "narrowed")
-		hasUncertain := slices.Contains(classes, "uncertain") || targetChanged
+		hasUncertain := slices.Contains(classes, "uncertain") || targetChanged ||
+			!config.WrittenFallbackDependenciesEqual(prevRaw, nextRaw, b.loc, a.loc, publishUpstreamAccessEqual)
 		triggersRetirement := hasNarrowedChange || hasUncertain
 		hasNarrowed := hasNarrowedChange || aEffLoc.Withdrawn || aEffLoc.Deny
 
@@ -1783,12 +1784,14 @@ func publishTargetAndUpstreamEqual(before, after *config.Config, bLoc, aLoc conf
 		!reflect.DeepEqual(bLoc.BackendTLS, aLoc.BackendTLS) {
 		return false
 	}
-	return config.LocationTargetUpstreamsEqual(before, after, bLoc, aLoc, func(b, a config.UpstreamConfig) bool {
-		return b.Strategy == a.Strategy && reflect.DeepEqual(b.Hash, a.Hash) &&
-			reflect.DeepEqual(b.BackendTLS, a.BackendTLS) &&
-			slices.Equal(b.Servers, a.Servers) &&
-			reflect.DeepEqual(b.Discovery, a.Discovery)
-	})
+	return config.LocationTargetUpstreamsEqual(before, after, bLoc, aLoc, publishUpstreamAccessEqual)
+}
+
+func publishUpstreamAccessEqual(b, a config.UpstreamConfig) bool {
+	return b.Strategy == a.Strategy && reflect.DeepEqual(b.Hash, a.Hash) &&
+		reflect.DeepEqual(b.BackendTLS, a.BackendTLS) &&
+		slices.Equal(b.Servers, a.Servers) &&
+		reflect.DeepEqual(b.Discovery, a.Discovery)
 }
 
 // Keep unused bytes import satisfied if needed by future helpers.
