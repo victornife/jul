@@ -234,8 +234,7 @@ func TestFallbackRetriesDoNotUseMembersPublishedAfterAdmission(t *testing.T) {
 	_, err = admitted.Do(req.Context(), RetryRequest{Replayable: true}, func(_ context.Context, at Attempt, n int) AttemptResult {
 		seen = append(seen, at.Address)
 		if n == 1 {
-			f.UpdateBackends([]config.UpstreamServer{{Address: at.Address, Weight: 1}, {Address: added, Weight: 1}})
-			d.retire()
+			f.UpdateBackends([]config.UpstreamServer{{Address: other, Weight: 1}, {Address: added, Weight: 1}})
 			return AttemptResult{Err: errAttempt}
 		}
 		return AttemptResult{}
@@ -248,6 +247,69 @@ func TestFallbackRetriesDoNotUseMembersPublishedAfterAdmission(t *testing.T) {
 	}
 	if weights := f.balancer.(*weightedRR).weights; len(weights) != 0 {
 		t.Fatalf("pinned retry polluted the live balancer with retired members: %v", weights)
+	}
+}
+
+func TestFallbackRetryCannotClaimAfterWithdrawal(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		application bool
+		retirePair  bool
+	}{
+		{"peer removal before retry decision keeps the application response", true, false},
+		{"peer removal after retry decision preserves the transport error", false, false},
+		{"pair retirement before retry decision keeps the application response", true, true},
+		{"pair retirement after retry decision preserves the transport error", false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d, _, f := buildTestFallbackDispatch(t, nil)
+			f.UpdateBackends([]config.UpstreamServer{
+				{Address: f.Backends()[0].Address},
+				{Address: "127.0.0.1:8201"},
+			})
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://jul.test/", nil)
+			admitted, err := admitFallback(d, req, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Admission().Release()
+
+			withdraw := func() {
+				if test.retirePair {
+					d.retire()
+					return
+				}
+				f.UpdateBackends([]config.UpstreamServer{{Address: admitted.Attempt.Address}, {Address: "127.0.0.1:8202"}})
+			}
+			var kept bool
+			var tries int
+			var wantErr error
+			if !test.application {
+				wantErr = errAttempt
+			}
+			stop, err := admitted.Do(req.Context(), RetryRequest{
+				Replayable: true,
+				OnRetry:    func(int, RetryTrigger) { withdraw() },
+			}, func(_ context.Context, at Attempt, n int) AttemptResult {
+				tries++
+				if n != 1 {
+					t.Errorf("retry claimed %s after peer withdrawal", at.Address)
+					return AttemptResult{}
+				}
+				if !test.application {
+					return AttemptResult{Err: errAttempt}
+				}
+				withdraw()
+				return AttemptResult{
+					RetryOutcome: true,
+					RetainOnStop: func() { kept = true },
+					Abandon:      func() { t.Error("abandoned response with no eligible peer") },
+				}
+			})
+			if !errors.Is(err, wantErr) || stop != StopNoBackend || tries != 1 || kept != test.application || admitted.Attempt.Inflight() != 0 {
+				t.Fatalf("stop=%s err=%v tries=%d kept=%t in_flight=%d", stop, err, tries, kept, admitted.Attempt.Inflight())
+			}
+		})
 	}
 }
 
@@ -549,7 +611,7 @@ func TestFallbackRegistryPreservesCompatiblePairAndFencesReplacement(t *testing.
 		t.Fatalf("unrelated commit reset the active guard: %+v", reused.status())
 	}
 	replacement := reserve
-	replacement.Name = "replacement"
+	replacement.Strategy = "least_conn"
 	candidate, _, _ := stage(replacement)
 	reg.Abort()
 	if candidate.status() != nil || d.status().ActivatedAt != activated {
@@ -564,12 +626,25 @@ func TestFallbackRegistryPreservesCompatiblePairAndFencesReplacement(t *testing.
 	defer f.Admission().Release()
 	defer f.Release(admitted.Attempt.Backend)
 	newPair, _, _ := stage(replacement)
-	reg.Commit()
+	cutover := reg.CommitForPublication()
+	if cutover == nil || newPair == d {
+		t.Fatal("same-name replacement did not stage a new pair and handoff")
+	}
+	for _, status := range reg.Snapshot() {
+		if status.Name == primary.Name && status.Fallback != nil {
+			t.Fatalf("registry exposed an unpublished replacement: %+v", status.Fallback)
+		}
+	}
+	expectFallbackDispatch(t, d, f)
+	cutover(nil, func() {})
 	if _, err := admitFallback(d, req, nil); !errors.Is(err, ErrRetired) {
 		t.Fatalf("superseded pair admitted new traffic: %v", err)
 	}
 	if admitted.Attempt.Inflight() != 1 {
 		t.Fatal("publishing a different pair changed admitted work")
+	}
+	if got := newPair.status(); got == nil || got.State != "primary" {
+		t.Fatalf("published replacement did not expose its own status: %+v", got)
 	}
 	expectFallbackDispatch(t, newPair, p)
 }
@@ -621,6 +696,94 @@ func TestFallbackRegistryKeepsRemovedReserveUntilHandlerSwap(t *testing.T) {
 	}
 	if _, err := pair.Reserve(t.Context(), nil); !errors.Is(err, ErrRetired) {
 		t.Fatalf("superseded pair remained reachable after handoff: %v", err)
+	}
+}
+
+func TestFallbackRejectsWithdrawnMembersFromOldGenerationAtFirstClaim(t *testing.T) {
+	r := NewRegistry(RegistryOptions{})
+	t.Cleanup(r.CloseAll)
+	primary := discoveryCfg("dns", "127.0.0.1:8100")
+	reserve := config.UpstreamConfig{Name: "reserve", Servers: []config.UpstreamServer{
+		{Address: "127.0.0.1:8200"},
+	}}
+	stage := func() (*FallbackDispatch, *Pool) {
+		t.Helper()
+		r.Begin()
+		p, err := r.For(t.Context(), primary, "http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := r.For(t.Context(), reserve, "http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair, err := r.StageFallback(p, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pair, p
+	}
+	pair, p := stage()
+	r.Commit()
+	p.UpdateTargets(nil)
+
+	key := PoolSnapshotKey{Name: reserve.Name, Scheme: "http"}
+	snapshot := r.SnapshotPools([]PoolSnapshotKey{key})
+	req := httptest.NewRequestWithContext(WithSnapshot(t.Context(), snapshot), http.MethodGet, "http://jul.test/", nil)
+	parked, err := pair.Reserve(req.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parked.Release()
+	owned, err := admitFallback(pair, req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owned.Pool.Admission().Release()
+	defer owned.Pool.Release(owned.Attempt.Backend)
+
+	publish := func(servers ...config.UpstreamServer) {
+		t.Helper()
+		reserve.Servers = servers
+		if next, _ := stage(); next != pair {
+			t.Fatal("reserve membership change replaced the pair")
+		}
+		cutover := r.CommitForPublication()
+		if cutover == nil {
+			t.Fatal("reserve membership change did not schedule a handoff")
+		}
+		expectFallbackDispatch(t, pair, owned.Pool)
+		cutover(nil, func() {})
+	}
+	replacement := config.UpstreamServer{Address: "127.0.0.1:8201"}
+	publish(replacement)
+	if claim, err := parked.Claim(req); !errors.Is(err, ErrNoAvailableBackend) {
+		if claim.Pool != nil {
+			claim.Pool.Release(claim.Attempt.Backend)
+		}
+		t.Fatalf("reservation from old generation claimed %s, error %v", claim.Attempt.Address, err)
+	}
+	readded := config.UpstreamServer{Address: owned.Attempt.Address}
+	publish(replacement, readded)
+	if reservation, err := pair.Reserve(req.Context(), nil); !errors.Is(err, ErrNoAvailableBackend) {
+		reservation.Release()
+		t.Fatalf("old generation reserved capacity for a withdrawn or re-added member: %v", err)
+	}
+	if owned.Attempt.Inflight() != 1 {
+		t.Fatal("cutover retired an already-owned backend attempt")
+	}
+
+	recent := req.WithContext(WithSnapshot(t.Context(), r.SnapshotPools([]PoolSnapshotKey{key})))
+	surviving := owned.Pool.Backends()[1]
+	publish(readded, config.UpstreamServer{Address: "127.0.0.1:8202"})
+	claim, err := admitFallback(pair, recent, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer claim.Pool.Admission().Release()
+	defer claim.Pool.Release(claim.Attempt.Backend)
+	if claim.Attempt.Backend != surviving || claim.Attempt.Backend == owned.Attempt.Backend {
+		t.Fatalf("stale generation selected %s instead of surviving membership", claim.Attempt.Address)
 	}
 }
 

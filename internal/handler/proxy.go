@@ -180,7 +180,6 @@ func buildPoolProxy(ctx context.Context, loc config.LocationConfig, upstreams ma
 			var refusal *upstream.DispatchRefusal
 			if errors.As(err, &refusal) {
 				errorPool = refusal.Pool
-				middleware.EnterHTTPProxyPool(r.Context(), errorPool.Name(), scheme)
 			} else if lease, _ := r.Context().Value(fallbackHTTPLeaseKey{}).(*fallbackHTTPLease); lease != nil && lease.selected != nil {
 				errorPool = lease.selected
 			}
@@ -189,6 +188,10 @@ func buildPoolProxy(ctx context.Context, loc config.LocationConfig, upstreams ma
 			}
 			var failure *httpProxyFailure
 			if errors.As(err, &failure) {
+				if code == statusClientClosedRequest && failure.outcome == middleware.HTTPPoolAdmissionRefused {
+					writeAdmissionError(w, failure.error)
+					return
+				}
 				if _, localBodyFailure := middleware.UploadPacingFailure(r.Context()); !localBodyFailure {
 					middleware.RecordHTTPOutcome(r.Context(), failure.outcome, code)
 				}
@@ -326,7 +329,7 @@ func (h *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		span.End()
 		if err != nil {
-			h.ErrorHandler(w, r, fallbackDispatchFailure(r.Context(), err))
+			h.ErrorHandler(w, r, fallbackDispatchFailure(r.Context(), h.scheme, err, h.roundTripper.dialFailure))
 			return
 		}
 		lease := &fallbackHTTPLease{reservation: reservation}
@@ -828,6 +831,10 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 		stop, err = t.pool.Do(req.Context(), rr, attempt)
 	}
 	if err != nil {
+		span.RecordError(err)
+		if admission.Pool != nil && attempts == 0 && errors.Is(err, context.Canceled) {
+			return nil, fallbackDispatchFailure(req.Context(), req.URL.Scheme, err, nil)
+		}
 		outcome := middleware.HTTPOutcomeUnknown
 		if attempts == 0 && stop == upstream.StopNoBackend && errors.Is(err, upstream.ErrNoAvailableBackend) && req.Context().Err() == nil {
 			middleware.RecordUpstreamNotAttempted(req.Context(), middleware.UpstreamNotAttemptedNoBackend)
@@ -842,7 +849,6 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 			// what an operator would see logged.
 			t.dialFailure(upstream.ClassifyDialError(err))
 		}
-		span.RecordError(err)
 		if outcome != middleware.HTTPOutcomeUnknown && !isUpgrade && middleware.CollectsHTTPObservation(req.Context()) {
 			err = &httpProxyFailure{error: err, outcome: outcome}
 		}

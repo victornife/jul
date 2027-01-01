@@ -675,7 +675,7 @@ func (p *Pool) do(ctx context.Context, rr RetryRequest, owner *DispatchAdmission
 			// discard its response and release the backend slot before backoff
 			// or acquiring another backend. Clear any earlier transport error so
 			// a subsequent selection/deadline stop reflects this newer attempt.
-			if owner != nil && handlerRetired(owner.retire) {
+			if owner != nil && owner.retryRetired() {
 				refund()
 				return p.keepApplicationResponse(b, res, &ownedCancel, retriesMade, StopNoBackend)
 			}
@@ -875,15 +875,24 @@ func (p *Pool) hasUntried(ctx context.Context, excluded map[BackendIdentity]stru
 }
 
 func (p *Pool) hasUntriedExcluding(ctx context.Context, owner *DispatchAdmission, excluded map[BackendIdentity]struct{}, current BackendIdentity) bool {
-	if owner != nil && dispatchContextError(ctx, owner.retire) != nil {
-		return false
-	}
 	now := time.Now().UnixNano()
 	perBackend := p.Policy().MaxActivePerBackend()
 	hasCurrent := current != (BackendIdentity{})
-	candidates := p.candidates(ctx)
-	if owner != nil && owner.frozen != nil {
-		candidates = *owner.frozen
+	var candidates []*Backend
+	if owner != nil {
+		owner.pair.publication.RLock()
+		retired := owner.retryRetired()
+		epoch := p.backends.Load()
+		owner.pair.publication.RUnlock()
+		if retired || ctx.Err() != nil {
+			return false
+		}
+		candidates = *epoch
+		if owner.frozen != nil {
+			candidates = dispatchMembers(owner.frozen, epoch)
+		}
+	} else {
+		candidates = p.candidates(ctx)
 	}
 	eligible := func(b *Backend) bool {
 		if owner != nil {

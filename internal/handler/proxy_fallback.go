@@ -32,7 +32,7 @@ func (t *fallbackHTTPTransport) RoundTrip(req *http.Request) (*http.Response, er
 	}
 	admitted, err := lease.reservation.Claim(req)
 	if err != nil {
-		return nil, fallbackDispatchFailure(ctx, err)
+		return nil, fallbackDispatchFailure(ctx, req.URL.Scheme, err, t.primary.dialFailure)
 	}
 	lease.selected = admitted.Pool
 	transport := t.primary
@@ -43,12 +43,19 @@ func (t *fallbackHTTPTransport) RoundTrip(req *http.Request) (*http.Response, er
 	return transport.roundTrip(req, admitted)
 }
 
-func fallbackDispatchFailure(ctx context.Context, err error) error {
+func fallbackDispatchFailure(ctx context.Context, scheme string, err error, dialFailure func(string)) error {
+	var refusal *upstream.DispatchRefusal
+	if errors.As(err, &refusal) {
+		middleware.EnterHTTPProxyPool(ctx, refusal.Pool.Name(), scheme)
+	}
 	switch {
 	case errors.Is(err, upstream.ErrNoAvailableBackend):
+		if dialFailure != nil && ctx.Err() == nil {
+			dialFailure(upstream.ClassifyDialError(err))
+		}
 		middleware.RecordUpstreamNotAttempted(ctx, middleware.UpstreamNotAttemptedNoBackend)
 		return &httpProxyFailure{error: err, outcome: middleware.HTTPNoEligibleBackend}
-	case errors.Is(err, upstream.ErrOverloaded), errors.Is(err, upstream.ErrRetired), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, upstream.ErrOverloaded), errors.Is(err, upstream.ErrRetired), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		middleware.RecordUpstreamNotAttempted(ctx, middleware.UpstreamNotAttemptedAdmission)
 		return &httpProxyFailure{error: err, outcome: middleware.HTTPPoolAdmissionRefused}
 	default:

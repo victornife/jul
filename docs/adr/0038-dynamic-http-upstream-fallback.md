@@ -44,8 +44,10 @@ Retries stay within the initially admitted pool and obey the existing
 deadline, replay and budget rules. No application response or rejected retry
 can reroute that exchange across origins. Existing body and upgraded-session
 owners release their slots as before.
-Static fallback dispatch and retries use the handler generation's membership,
-so an exchange cannot reach a static member added by a later reload.
+Static fallback claims, including retries, require membership in both the
+handler generation and the currently installed pool. A compatible reload
+revokes new claims on removed members without interrupting an attempt already
+claimed. A removed and re-added address is a new member for this purpose.
 
 | Observation at first dispatch | Group for new work |
 | --- | --- |
@@ -82,10 +84,14 @@ work. Changes to reused pools take effect together at that handoff, including
 static reserve maintenance and primary discovery reseeding. A worker
 revoked by an auxiliary egress change is fenced before the new policy is
 published; its last installed members remain available until cutover.
-Already-admitted work retains its pool, and permitted retries continue
-there until its handler generation retires; ordinary request-context and
-backend eligibility restrictions still apply. Retirement already observed
-at a retry decision cannot discard an otherwise relayable origin response.
+Already-claimed attempts can finish even if the pair is removed or replaced.
+A new retry claim requires the original pair and handler generation to
+remain live, even if a pool is reused under a different configuration
+relationship. Ordinary request-context and backend eligibility restrictions
+still apply. Retirement or static member removal already observed at a retry
+decision cannot discard an otherwise relayable origin response if no
+eligible peer remains. An API snapshot omits fallback state for a replacement
+pair until the handler handoff makes it live.
 
 ### Discovery, trust and configuration authority
 

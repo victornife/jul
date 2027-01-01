@@ -11,7 +11,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +21,9 @@ import (
 	"jul/internal/agenttraffic"
 	"jul/internal/config"
 	"jul/internal/middleware"
+	"jul/internal/tracing"
 	"jul/internal/upstream"
+	"jul/internal/websocketx"
 )
 
 func newProxy(t *testing.T, loc config.LocationConfig, ups map[string]config.UpstreamConfig) http.Handler {
@@ -41,6 +45,8 @@ func TestProxyFallbackRefusalIsAttributedToTheSelectedPool(t *testing.T) {
 	reg := upstream.NewRegistry(upstream.RegistryOptions{})
 	defer reg.CloseAll()
 	address := strings.TrimPrefix(origin.URL, "http://")
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	ups := map[string]config.UpstreamConfig{
 		"primary": {
 			Name: "primary", FallbackUpstream: "reserve",
@@ -48,11 +54,13 @@ func TestProxyFallbackRefusalIsAttributedToTheSelectedPool(t *testing.T) {
 		},
 		"reserve": {
 			Name: "reserve", Servers: []config.UpstreamServer{{Address: address}},
-			Resilience: &config.ResilienceConfig{MaxActiveRequests: 1},
+			Resilience: &config.ResilienceConfig{MaxActiveRequests: 1, MaxPendingRequests: 1},
 		},
 	}
 	reg.Begin()
-	h, err := NewProxy(t.Context(), config.ServerConfig{}, config.LocationConfig{ProxyPass: "http://primary"}, ups, reg, nil, nil)
+	h, err := NewProxy(t.Context(), config.ServerConfig{}, config.LocationConfig{ProxyPass: "http://primary"}, ups, reg, logger, func(reason string) {
+		t.Errorf("admission refusal counted as dial failure: %s", reason)
+	})
 	if err != nil {
 		reg.Abort()
 		t.Fatal(err)
@@ -65,7 +73,21 @@ func TestProxyFallbackRefusalIsAttributedToTheSelectedPool(t *testing.T) {
 	if err := proxy.fallback.admission.Acquire(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	defer proxy.fallback.admission.Release()
+	releaseHeld := sync.OnceFunc(proxy.fallback.admission.Release)
+	defer releaseHeld()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	canceledReq, canceledObs := middleware.WithHTTPObservation(httptest.NewRequestWithContext(ctx, http.MethodGet, "http://jul.test/", nil))
+	canceled := httptest.NewRecorder()
+	var access middleware.AccessRecord
+	logged := middleware.AccessLog(sinkFunc(func(r middleware.AccessRecord) { access = r }))(h)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		logged.ServeHTTP(canceled, canceledReq)
+	}()
+	waitPendingAdmission(t, proxy.fallback.admission, 1)
 
 	req, observation := middleware.WithHTTPObservation(httptest.NewRequest(http.MethodGet, "http://jul.test/", nil))
 	rec := httptest.NewRecorder()
@@ -76,6 +98,77 @@ func TestProxyFallbackRefusalIsAttributedToTheSelectedPool(t *testing.T) {
 	if observation.Pool != "reserve" || observation.Scheme != "http" || observation.Outcome(rec.Code) != middleware.HTTPPoolAdmissionRefused {
 		t.Fatalf("fallback refusal has wrong owner: %+v", observation)
 	}
+	before := logs.String()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("canceled request did not leave the reserve queue")
+	}
+	checkCancellation := func(t *testing.T, rec *httptest.ResponseRecorder, obs *middleware.HTTPObservation, active int64) {
+		t.Helper()
+		if rec.Code != statusClientClosedRequest || obs.Pool != "reserve" ||
+			access.Upstream.Total != 0 || access.Upstream.NotAttempted != middleware.UpstreamNotAttemptedAdmission ||
+			access.UpstreamReason != string(upstream.ReasonClientCancelled) ||
+			hits.Load() != 0 || logs.String() != before || proxy.fallback.admission.Active() != active ||
+			proxy.fallback.admission.Pending() != 0 {
+			t.Fatalf("not a quiet reserve refusal: status=%d pool=%q reason=%q attempts=%+v origin=%d logs=%q",
+				rec.Code, obs.Pool, access.UpstreamReason, access.Upstream, hits.Load(), strings.TrimPrefix(logs.String(), before))
+		}
+	}
+	checkCancellation(t, canceled, canceledObs, 1)
+	releaseHeld()
+
+	for _, test := range []struct {
+		name       string
+		extended   bool
+		afterClaim bool
+	}{
+		{"reverse proxy before claim", false, false},
+		{"extended CONNECT before claim", true, false},
+		{"reverse proxy after claim", false, true},
+		{"extended CONNECT after claim", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://jul.test/", nil)
+			if test.extended {
+				req.Method, req.Proto, req.ProtoMajor = http.MethodConnect, "HTTP/2.0", 2
+				req.Header.Set(":protocol", "websocket")
+				req.Header.Set("Sec-WebSocket-Version", "13")
+				req = websocketx.AsApplicationRequest(req)
+			}
+			req, obs := middleware.WithHTTPObservation(req)
+			if test.afterClaim {
+				previous := tracing.Active()
+				tracing.Set(fallbackCancelTracer{Tracer: previous, cancel: cancel})
+				defer tracing.Set(nil)
+			} else {
+				rewrite := proxy.Rewrite
+				proxy.Rewrite = func(pr *httputil.ProxyRequest) {
+					rewrite(pr)
+					cancel()
+				}
+				defer func() { proxy.Rewrite = rewrite }()
+			}
+			rec := httptest.NewRecorder()
+			logged.ServeHTTP(rec, req)
+			checkCancellation(t, rec, obs, 0)
+		})
+	}
+}
+
+type fallbackCancelTracer struct {
+	tracing.Tracer
+	cancel context.CancelFunc
+}
+
+func (t fallbackCancelTracer) Start(ctx context.Context, name string) (context.Context, tracing.Span) {
+	if name == "proxy.roundtrip" {
+		t.cancel()
+	}
+	return t.Tracer.Start(ctx, name)
 }
 
 func TestProxyFallbackPreservesPoolLocalRetryAndReplay(t *testing.T) {
@@ -84,14 +177,16 @@ func TestProxyFallbackPreservesPoolLocalRetryAndReplay(t *testing.T) {
 		method               string
 		withdrawPrimary      bool
 		withdrawReserve      bool
+		withdrawAfterReserve bool
 		status               int
 		body                 string
 		primary, first, peer int64
 	}{
-		{"application error does not spill", http.MethodGet, false, false, 503, "primary", 1, 0, 0},
-		{"retry stays in the reserve", http.MethodGet, true, false, 200, "peer", 0, 1, 1},
-		{"unsafe method retains the reserve response", http.MethodPost, true, false, 503, "first", 0, 1, 0},
-		{"neither pool is eligible", http.MethodGet, true, true, 503, "503 Service Unavailable\n", 0, 0, 0},
+		{"application error does not spill", http.MethodGet, false, false, false, 503, "primary", 1, 0, 0},
+		{"retry stays in the reserve", http.MethodGet, true, false, false, 200, "peer", 0, 1, 1},
+		{"unsafe method retains the reserve response", http.MethodPost, true, false, false, 503, "first", 0, 1, 0},
+		{"neither pool is eligible", http.MethodGet, true, true, false, 503, "503 Service Unavailable\n", 0, 0, 0},
+		{"reserve withdraws before a claim", http.MethodPost, true, false, true, 503, "503 Service Unavailable\n", 0, 0, 0},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -123,7 +218,13 @@ func TestProxyFallbackPreservesPoolLocalRetryAndReplay(t *testing.T) {
 			reg := upstream.NewRegistry(upstream.RegistryOptions{})
 			t.Cleanup(reg.CloseAll)
 			reg.Begin()
-			h, err := NewProxy(t.Context(), config.ServerConfig{}, config.LocationConfig{ProxyPass: "http://primary"}, ups, reg, nil, nil)
+			var missing atomic.Int64
+			h, err := NewProxy(t.Context(), config.ServerConfig{}, config.LocationConfig{ProxyPass: "http://primary"}, ups, reg, nil, func(reason string) {
+				if reason != "no_backend" {
+					t.Errorf("unexpected dial-failure reason: %q", reason)
+				}
+				missing.Add(1)
+			})
 			if err != nil {
 				reg.Abort()
 				t.Fatal(err)
@@ -133,6 +234,13 @@ func TestProxyFallbackPreservesPoolLocalRetryAndReplay(t *testing.T) {
 			reg.Commit()
 			if test.withdrawPrimary {
 				proxy.pool.UpdateTargets(nil)
+			}
+			if test.withdrawAfterReserve {
+				rewrite := proxy.Rewrite
+				proxy.Rewrite = func(pr *httputil.ProxyRequest) {
+					rewrite(pr)
+					proxy.fallback.pool.UpdateBackends(nil)
+				}
 			}
 			snapshots := reg.SnapshotPools([]upstream.PoolSnapshotKey{{Name: "primary", Scheme: "http"}, {Name: "reserve", Scheme: "http"}})
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -158,6 +266,13 @@ func TestProxyFallbackPreservesPoolLocalRetryAndReplay(t *testing.T) {
 			}
 			if got := [3]int64{primaryHits.Load(), firstHits.Load(), peerHits.Load()}; got != [3]int64{test.primary, test.first, test.peer} {
 				t.Fatalf("origin attempts = %v, want [%d %d %d]", got, test.primary, test.first, test.peer)
+			}
+			var wantMissing int64
+			if test.withdrawReserve || test.withdrawAfterReserve {
+				wantMissing = 1
+			}
+			if got := missing.Load(); got != wantMissing {
+				t.Fatalf("no-backend metric increments = %d, want %d", got, wantMissing)
 			}
 		})
 	}

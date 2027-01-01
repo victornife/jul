@@ -513,7 +513,7 @@ func (r *Registry) commit(handoff bool) func(SnapshotMap, func()) {
 	if r.metricGates == nil {
 		r.metricGates = make(map[string]*poolMetricGate)
 	}
-	var retirePairs []*FallbackDispatch
+	var activatePairs, retirePairs []*FallbackDispatch
 	var finish []func()
 	var heldPools map[*Pool]bool
 	deferred := make(map[poolKey]*poolEntry)
@@ -611,7 +611,13 @@ func (r *Registry) commit(handoff bool) func(SnapshotMap, func()) {
 	}
 	for key, staged := range r.staged {
 		if live := r.live[key]; staged.fallback != nil && (live == nil || live.fallback != staged.fallback) {
-			staged.fallback.activate()
+			pair := staged.fallback
+			if handoff {
+				activatePairs = append(activatePairs, pair)
+				fences[pair] = struct{}{}
+			} else {
+				pair.activate()
+			}
 		}
 	}
 	// Retirement is decided by pool *name*, not by the (name, scheme) key that
@@ -697,6 +703,9 @@ func (r *Registry) commit(handoff bool) func(SnapshotMap, func()) {
 			if snapshots[k] != nil {
 				snapshots[k] = entry.snapshot()
 			}
+		}
+		for _, pair := range activatePairs {
+			pair.activate()
 		}
 		publish()
 		for _, pair := range retirePairs {

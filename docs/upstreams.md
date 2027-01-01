@@ -1107,7 +1107,12 @@ uses monotonic time, resets its recovery window when ordinary primary
 eligibility is lost and does not send extra probes. It survives reloads that
 reuse the same pair; removing or replacing the pair or restarting the process
 discards it. Existing connections to the fallback do not move when primary
-recovers.
+recovers. On a reload that reuses the static fallback pool, removing a member
+blocks new attempts to it after cutover, even from a queued request or an
+in-flight request eligible to retry. An attempt already claimed is not
+interrupted. Requests from an older configuration cannot use newly added
+or re-added static members. Removing or replacing the pair leaves already
+claimed attempts intact but stops further retry attempts from that pair.
 
 ### Configure and verify
 

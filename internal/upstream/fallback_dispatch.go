@@ -155,11 +155,34 @@ func hasEligibleMember(members []*Backend, notifications *[]func()) bool {
 	return false
 }
 
-func (d *FallbackDispatch) reserveView(ctx context.Context) (members *[]*Backend, balancer Balancer) {
+func (d *FallbackDispatch) reserveView(ctx context.Context) (members []*Backend, epoch *[]*Backend, balancer Balancer) {
+	current := d.fallback.backends.Load()
 	if s := snapshotFrom(ctx, d.fallback.name, d.fallback.scheme); s != nil && s.pool == d.fallback && s.memberEpoch != nil {
-		return s.memberEpoch, s.balancer
+		return dispatchMembers(s.memberEpoch, current), s.memberEpoch, s.balancer
 	}
-	return d.fallback.backends.Load(), d.fallback.balancer
+	return *current, current, d.fallback.balancer
+}
+
+// Restrict new claims to members present in both epochs. Pointer identity
+// distinguishes a surviving member from one removed and later re-added.
+func dispatchMembers(frozen, current *[]*Backend) []*Backend {
+	if frozen == current {
+		return *current
+	}
+	if len(*frozen) == 0 || len(*current) == 0 {
+		return nil
+	}
+	installed := make(map[*Backend]struct{}, len(*current))
+	for _, b := range *current {
+		installed[b] = struct{}{}
+	}
+	var members []*Backend
+	for _, b := range *frozen {
+		if _, ok := installed[b]; ok {
+			members = append(members, b)
+		}
+	}
+	return members
 }
 
 // Reserve obtains a pool slot before pacing or body reads. It does not claim
@@ -173,8 +196,8 @@ func (d *FallbackDispatch) Reserve(ctx context.Context, retire <-chan struct{}) 
 	d.fallback.updateMu.Lock()
 	state := d.state
 	var notifications []func()
-	members, _ := d.reserveView(ctx)
-	p, err := d.chooseLocked(&state, *members, &notifications)
+	members, _, _ := d.reserveView(ctx)
+	p, err := d.chooseLocked(&state, members, &notifications)
 	d.unlock()
 	d.publication.RUnlock()
 	for _, notify := range notifications {
@@ -227,6 +250,10 @@ type DispatchAdmission struct {
 	frozenBalancer Balancer
 }
 
+func (a *DispatchAdmission) retryRetired() bool {
+	return handlerRetired(a.retire) || handlerRetired(a.pair.done)
+}
+
 func dispatchContextError(ctx context.Context, retire <-chan struct{}) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -277,8 +304,8 @@ func (s *DispatchReservation) Claim(r *http.Request) (admitted DispatchAdmission
 		return DispatchAdmission{}, &DispatchRefusal{Pool: s.pool, cause: err}
 	}
 	state := d.state
-	reserveMembers, reserveBalancer := d.reserveView(r.Context())
-	p, err := d.chooseLocked(&state, *reserveMembers, &notifications)
+	reserveMembers, reserveEpoch, reserveBalancer := d.reserveView(r.Context())
+	p, err := d.chooseLocked(&state, reserveMembers, &notifications)
 	if err != nil {
 		return DispatchAdmission{}, &DispatchRefusal{Pool: s.pool, cause: err}
 	}
@@ -291,7 +318,7 @@ func (s *DispatchReservation) Claim(r *http.Request) (admitted DispatchAdmission
 	key := p.hash.FromRequest(r)
 	members, balancer := p.Backends(), p.balancer
 	if p == d.fallback {
-		members, balancer = *reserveMembers, reserveBalancer
+		members, balancer = reserveMembers, reserveBalancer
 	}
 	at, err := selectBackendWithNotifications(members, balancer, p.Policy().MaxActivePerBackend(), nil, key, &notifications)
 	if err != nil {
@@ -300,7 +327,7 @@ func (s *DispatchReservation) Claim(r *http.Request) (admitted DispatchAdmission
 	d.state = state
 	admitted = DispatchAdmission{Pool: p, Attempt: at, Key: key, pair: d, retire: s.retire}
 	if p == d.fallback {
-		admitted.frozen, admitted.frozenBalancer = reserveMembers, reserveBalancer
+		admitted.frozen, admitted.frozenBalancer = reserveEpoch, reserveBalancer
 	}
 	return admitted, nil
 }
@@ -311,12 +338,16 @@ func (d *FallbackDispatch) pickRetry(ctx context.Context, owner *DispatchAdmissi
 	p.updateMu.Lock()
 	var notifications []func()
 	var at Attempt
-	err := dispatchContextError(ctx, owner.retire)
+	err := ctx.Err()
+	if err == nil && owner.retryRetired() {
+		err = ErrRetired
+	}
 	if err == nil {
-		members, balancer := p.Backends(), p.balancer
+		current := p.backends.Load()
+		members, balancer := *current, p.balancer
 		if owner.frozen != nil {
-			members, balancer = *owner.frozen, owner.frozenBalancer
-			if balancer == p.balancer && owner.frozen != p.backends.Load() {
+			members, balancer = dispatchMembers(owner.frozen, current), owner.frozenBalancer
+			if len(members) != 0 && balancer == p.balancer && owner.frozen != current {
 				balancer = p.newBalancer()
 			}
 		}

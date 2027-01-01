@@ -69,7 +69,8 @@ func (h *proxyHandler) serveExtendedWebSocket(w http.ResponseWriter, r *http.Req
 	out = pr.Out
 	response, err := h.Transport.RoundTrip(out)
 	if err != nil {
-		if !errors.Is(err, context.Canceled) {
+		var failure *httpProxyFailure
+		if !errors.Is(err, context.Canceled) || (errors.As(err, &failure) && failure.outcome == middleware.HTTPPoolAdmissionRefused) {
 			if h.ErrorHandler != nil {
 				h.ErrorHandler(w, r, err)
 			} else {
