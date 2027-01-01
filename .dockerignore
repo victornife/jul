@@ -14,6 +14,9 @@ jul.exe
 coverage.txt
 testdata/
 
+# Compose gateway lab credentials (never send to the builder)
+examples/compose-gateway/generated/
+
 # OS / editor
 .DS_Store
 *.swp

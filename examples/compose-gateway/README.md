@@ -40,6 +40,9 @@ jul (project jul-example-gateway) ── network jul-example-apps_default ──
 
 The first build downloads Go modules and compiles Jul, which takes several
 minutes. Behind a TLS-intercepting proxy, the build needs your proxy's CA.
+The repository's `.dockerignore` excludes `examples/compose-gateway/generated/`
+from the image build context; Jul receives the credentials it needs only at runtime.
+If you use `JUL_SOURCE`, do not copy credentials into that checkout.
 
 ## Run it
 
