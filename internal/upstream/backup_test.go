@@ -199,3 +199,49 @@ func TestBackupRoleChangeKeepsMemberState(t *testing.T) {
 		t.Fatalf("promoted member never selected: %v", got)
 	}
 }
+
+func TestBackupEligibilityEvidenceRespectsServingTier(t *testing.T) {
+	p := backupPool(t, config.UpstreamConfig{Resilience: &config.ResilienceConfig{MaxActivePerBackend: 1}})
+	check := func(wantGroup string, wantEligible int, wantBackup bool) {
+		t.Helper()
+		view, _ := p.Snapshot().ReadHealth(3)
+		count := 0
+		for _, m := range view.Members {
+			if m.Eligible {
+				count++
+			}
+			if m.Backup && m.Eligible != wantBackup {
+				t.Fatalf("standby eligibility=%t want %t", m.Eligible, wantBackup)
+			}
+		}
+		res, stats := p.Resilience(), p.Stats()
+		if count != wantEligible || stats.Eligible != wantEligible || res.Eligible != wantEligible || res.ServingGroup != wantGroup {
+			t.Fatalf("diagnose=%d stats=%d resilience=%d group=%q; want %d %q", count, stats.Eligible, res.Eligible, res.ServingGroup, wantEligible, wantGroup)
+		}
+	}
+	check(ServingPrimary, 2, false)
+	first, err := p.Pick()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := p.Pick()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(ServingPrimary, 0, false)
+	p.Release(first.Backend)
+	p.Release(second.Backend)
+	backend(t, p, primaryA).setActiveHealthy(false)
+	backend(t, p, primaryB).setActiveHealthy(false)
+	check(ServingStandby, 1, true)
+	backend(t, p, primaryB).setActiveHealthy(true)
+	check(ServingPrimary, 1, false)
+}
+func TestBackupBoundedEvidenceDoesNotInferFailoverFromPartialView(t *testing.T) {
+	p := backupPool(t, config.UpstreamConfig{})
+	p.UpdateBackends([]config.UpstreamServer{{Address: standbyC, Weight: 1, Backup: true}, {Address: primaryA, Weight: 1}})
+	view, _ := p.Snapshot().ReadHealth(1)
+	if view.Total != 2 || len(view.Members) != 1 || !view.Members[0].Backup || view.Members[0].Eligible {
+		t.Fatalf("partial view must not infer standby eligibility: %+v", view)
+	}
+}

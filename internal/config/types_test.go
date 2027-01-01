@@ -236,3 +236,55 @@ func TestUpstreamServerRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestMemberIntentRejectsUnqualifiedConsumers(t *testing.T) {
+	for _, role := range []string{"maintenance", "backup", ""} {
+		for _, tc := range []struct{ name, consumer string }{
+			{"HTTP", `[[servers]]
+listen = "127.0.0.1:8080"
+[[servers.locations]]
+proxy_pass = "http://api"`},
+			{"TCP", `[[stream]]
+listen = "127.0.0.1:9000"
+proxy_pass = "api"`},
+			{"SNI", `[[stream]]
+listen = "127.0.0.1:9000"
+sni_routes = {"example.com" = "api"}`},
+			{"ALPN", `[[stream]]
+listen = "127.0.0.1:9000"
+alpn_routes = [{server_name="*",protocols=["h2"],proxy_pass="api"}]`},
+			{"FastCGI", `[[servers]]
+listen = "127.0.0.1:8080"
+[[servers.locations]]
+fastcgi_pass = "api"`},
+			{"uWSGI", `[[servers]]
+listen = "127.0.0.1:8080"
+[[servers.locations]]
+uwsgi_pass = "api"`},
+			{"transcode", `[[servers]]
+listen = "127.0.0.1:8080"
+[[servers.locations]]
+[servers.locations.grpc_transcode]
+target = "api"`},
+		} {
+			t.Run(role+"/"+tc.name, func(t *testing.T) {
+				suffix := ""
+				if role != "" {
+					suffix = " " + role
+				}
+				cfg, err := Parse([]byte(`[[upstreams]]
+name="api"
+servers=["127.0.0.1:9001` + suffix + `","127.0.0.1:9002"]
+` + tc.consumer))
+				if err != nil {
+					t.Fatal(err)
+				}
+				errs := validateMemberIntentConsumers(cfg)
+				want := role != "" && tc.name != "HTTP"
+				if (len(errs) > 0) != want {
+					t.Fatalf("errors=%v want rejection=%t", errs, want)
+				}
+			})
+		}
+	}
+}

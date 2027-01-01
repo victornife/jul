@@ -447,7 +447,7 @@ may have tripped it, or it may simply be full — and collapsing those into
 
 | `state` | Dot | Meaning |
 | --- | --- | --- |
-| `available` | green | Serving. Eligible for selection. |
+| `available` | green | Ready for selection in the serving tier; a healthy idle standby is not serving capacity. |
 | `circuit_open` | red | Tripped by consecutive live-traffic failures. Not selected until `fail_timeout` elapses. |
 | `circuit_half_open` | amber | Recovering. A limited number of probe requests are allowed through to test it. |
 | `health_unhealthy` | red | Ejected by an active health check. |
@@ -461,18 +461,15 @@ not the same as one observed to be down.
 A [standby member](upstreams.md#primary-and-standby-members) is labelled
 `standby`, and the App detail of a pool that has one shows its serving group.
 
-Each pool also carries a `verdict` — `healthy`, `degraded`, `down`, or
-`unknown` — rolled up from its backends. It is computed by the server rather
-than in the browser so the Console and any API client cannot disagree during an
-incident ([ADR 0014](adr/0014-operability-surfaces.md)). A pool is `degraded`
-when at least one backend is available and at least one is not, so a single
-healthy backend never masks a tripped one.
+The server computes the pool `verdict` (`healthy`, `degraded`, `down`, or
+`unknown`) for both Console and API ([ADR 0014](adr/0014-operability-surfaces.md)).
+An available backend never masks a failed one. With standbys, only the serving
+tier counts toward ordinary capacity: failover is degraded, and a saturated
+serving tier is down even if idle standbys are ready.
 
-The Apps list header shows a plain count of the same states, e.g. `2/3
-available`, for a glance at a page that lists many pools at once. That count is
-arithmetic over states the server already classified — not a second, competing
-verdict computation — and it is expected to always agree with the pool's
-`verdict`; the authoritative degraded/healthy/down decision stays server-side.
+The Apps list displays the state count (e.g. `2/3 available`) for ordinary pools;
+standby pools show the serving group and server verdict instead, not a count
+that mistakes idle standby readiness for serving capacity.
 
 Backed by `GET /api/apps`.
 

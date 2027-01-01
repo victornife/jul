@@ -655,6 +655,22 @@ describe("AppsPanel", () => {
     expect(await screen.findByText("1/2 available · 1 out of rotation")).toBeInTheDocument();
   });
 
+  it("does not describe an idle standby as serving capacity during primary saturation", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve([{
+        name: "api", strategy: "round_robin", serving_group: "primary", verdict: "down", health_check: false,
+        backends: [
+          {address: "10.0.0.1:80", weight: 1, state: "at_capacity"},
+          {address: "10.0.0.2:80", weight: 1, state: "available", backup: true},
+        ],
+      }]),
+    }));
+    render(<AppsPanel />, { wrapper: Wrapper });
+    expect(await screen.findByText("Serving group: primary · down")).toBeInTheDocument();
+    expect(screen.queryByText(/1\/2 available/)).not.toBeInTheDocument();
+  });
+
   it("shows discovery badge", async () => {
     render(<AppsPanel />, { wrapper: Wrapper });
     expect(await screen.findByText("discovery:consul")).toBeInTheDocument();

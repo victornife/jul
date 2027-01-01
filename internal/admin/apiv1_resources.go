@@ -207,10 +207,7 @@ func (s *Server) v1Upstreams(c *config.Config) []adminapi.Upstream {
 			entry.Strategy = orDefault(l.Strategy, entry.Strategy)
 			entry.ServingGroup = l.ServingGroup
 		}
-		byAddress := map[string]BackendStatus{}
-		for _, b := range live[up.Name].Backends {
-			byAddress[backendProjectionKey(b.Network, b.Address)] = b
-		}
+		byAddress := indexLiveBackends(live[up.Name].Backends)
 		for j := range up.Servers {
 			srv := &up.Servers[j]
 			network, address := configuredBackendIdentity(srv.Address)

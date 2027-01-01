@@ -112,13 +112,17 @@ func (p *Pool) Resilience() PoolResilience {
 		out.ByState[st] = 0
 	}
 	perBackend := lim.MaxActivePerBackend
-	for _, b := range p.Backends() {
+	backends := p.Backends()
+	out.ServingGroup = ServingGroup(backends)
+	for _, b := range backends {
 		circuit := b.CircuitStatus()
 		inflight := b.Inflight()
 		atCapacity := perBackend > 0 && inflight >= perBackend
 		st := stateWithCapacity(circuit.State, atCapacity)
 		out.ByState[st]++
 		switch {
+		case b.Backup() && out.ServingGroup != ServingStandby:
+		// Idle standby readiness is not eligibility.
 		case st == StateAvailable:
 			out.Eligible++
 		case st == StateCircuitHalfOpen && circuit.eligible && !atCapacity:
@@ -133,7 +137,6 @@ func (p *Pool) Resilience() PoolResilience {
 			Backup:        b.Backup(),
 		})
 	}
-	out.ServingGroup = ServingGroup(p.Backends())
 	return out
 }
 

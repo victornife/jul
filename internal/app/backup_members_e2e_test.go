@@ -26,7 +26,7 @@ func TestBackupMemberFailoverFailbackRealTraffic(t *testing.T) {
 	factory.PoolReg = poolReg
 	factory.GenRes = NewGenerationResources(poolReg)
 
-	var primaryDown, standbyDown atomic.Bool
+	var primaryDown, secondPrimaryDown, standbyDown atomic.Bool
 	backend := func(name string, down *atomic.Bool) string {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if down.Load() {
@@ -45,6 +45,7 @@ func TestBackupMemberFailoverFailbackRealTraffic(t *testing.T) {
 			Name: "api",
 			Servers: []config.UpstreamServer{
 				{Address: backend("primary", &primaryDown), Weight: 1},
+				{Address: backend("second-primary", &secondPrimaryDown), Weight: 1},
 				{Address: backend("standby", &standbyDown), Weight: 1, Backup: true},
 			},
 			HealthCheck: &config.HealthCheckConfig{Enabled: true, Type: "http", Path: "/healthz",
@@ -88,7 +89,10 @@ func TestBackupMemberFailoverFailbackRealTraffic(t *testing.T) {
 	}
 
 	await(upstream.ServingPrimary, http.StatusOK, "primary")
+	await(upstream.ServingPrimary, http.StatusOK, "second-primary")
 	primaryDown.Store(true)
+	await(upstream.ServingPrimary, http.StatusOK, "second-primary")
+	secondPrimaryDown.Store(true)
 	await(upstream.ServingStandby, http.StatusOK, "standby")
 	standbyDown.Store(true)
 	await(upstream.ServingNone, http.StatusServiceUnavailable, "")

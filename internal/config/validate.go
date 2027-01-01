@@ -251,6 +251,7 @@ func Validate(c *Config) error {
 	errs = append(errs, validateStreamResilience(c)...)
 	errs = append(errs, validateStreamHash(c)...)
 	errs = append(errs, validateDiscoveryConsumers(c)...)
+	errs = append(errs, validateMemberIntentConsumers(c)...)
 
 	return errors.Join(errs...)
 }

@@ -112,6 +112,9 @@ func (s *PoolSnapshot) readHealth(limit int, discovery bool) (PoolHealth, func()
 		PendingRequests: p.admission.Pending(), MaxPendingRequests: int64(policy.MaxPendingRequests()),
 	}
 	capacity := policy.MaxActivePerBackend()
+	// Saturation does not relinquish the primary tier. A partial member
+	// observation cannot establish that standby is eligible.
+	primaryEligible := len(members) > cap(out.Members)
 	for _, b := range members[:cap(out.Members)] {
 		active := b.ActiveHealthy()
 		probe := b.lastProbe.Load()
@@ -136,8 +139,17 @@ func (s *PoolSnapshot) readHealth(limit int, discovery bool) (PoolHealth, func()
 		m.AtCapacity = capacity > 0 && b.Inflight() >= capacity
 		m.Maintenance = b.Maintenance()
 		m.Backup = b.Backup()
-		m.Eligible = !m.Maintenance && active && circuit.eligible && !m.AtCapacity
+		tierEligible := !m.Maintenance && active && circuit.eligible
+		primaryEligible = primaryEligible || (!m.Backup && tierEligible)
+		m.Eligible = tierEligible && !m.AtCapacity
 		out.Members = append(out.Members, m)
+	}
+	if primaryEligible {
+		for i := range out.Members {
+			if out.Members[i].Backup {
+				out.Members[i].Eligible = false
+			}
+		}
 	}
 	return out, current
 }

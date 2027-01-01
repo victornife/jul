@@ -176,4 +176,28 @@ func TestMemberMaintenanceDrainResumeRealTraffic(t *testing.T) {
 	if got := hits(current.Load()); got["a"] != 4 || got["b"] != 4 {
 		t.Fatalf("after rollback = %v, want both members", got)
 	}
+	// Load persisted intent into a fresh factory/registry as on restart.
+	encoded, err := config.Marshal(build(false, drained))
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted, err := config.Parse(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory, cleanup = minimalFactory(t)
+	defer cleanup()
+	poolReg = upstream.NewRegistry(upstream.RegistryOptions{Logger: factory.Log, DialContext: (&net.Dialer{}).DialContext})
+	defer poolReg.CloseAll()
+	factory.PoolReg = poolReg
+	factory.GenRes = NewGenerationResources(poolReg)
+	publish(persisted)
+	if got := hits(current.Load()); got[peer] != 8 {
+		t.Fatalf("after fresh registry from persisted drain = %v, want only %s", got, peer)
+	}
+	publish(build(false))
+	if got := hits(current.Load()); got["a"] != 4 || got["b"] != 4 {
+		t.Fatalf("after repeated resume = %v, want both members", got)
+	}
+
 }

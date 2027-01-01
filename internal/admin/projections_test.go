@@ -266,7 +266,7 @@ func TestPoolVerdict(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := poolVerdict(tc.backends); got != tc.want {
+			if got := poolVerdict(tc.backends, ""); got != tc.want {
 				t.Errorf("poolVerdict = %q, want %q", got, tc.want)
 			}
 		})
