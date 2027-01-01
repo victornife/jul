@@ -88,7 +88,10 @@ Already-claimed attempts can finish even if the pair is removed or replaced.
 A new retry claim requires the original pair and handler generation to
 remain live, even if a pool is reused under a different configuration
 relationship. Ordinary request-context and backend eligibility restrictions
-still apply. Retirement or static member removal already observed at a retry
+still apply. Entry-scoped publish retirement does not add a separate retry
+fence: while a sibling route keeps the pair live, an exchange in its
+retirement grace window retries exactly as an unpaired route would, and grace
+expiry cancels the exchange context and therefore any further claim. Retirement or static member removal already observed at a retry
 decision cannot discard an otherwise relayable origin response if no
 eligible peer remains. An API snapshot omits fallback state for a replacement
 pair until the handler handoff makes it live.
