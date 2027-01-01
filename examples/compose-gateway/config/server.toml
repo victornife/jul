@@ -1,0 +1,76 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+#
+# Compose gateway example: two existing apps behind one TLS listener.
+# The file is the configuration authority; the Console is read-only.
+
+[global]
+config_authority = "file_owned"
+shutdown_timeout = "30s"
+
+# Unknown Host values get 404 instead of falling through to an app.
+[[servers]]
+listen = "0.0.0.0:8443"
+
+  [servers.tls]
+  enabled = true
+  cert = "/etc/jul-tls/server.crt"
+  key = "/etc/jul-tls/server.key"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  return = 404
+
+[[servers]]
+listen = "0.0.0.0:8443"
+server_names = ["app-one.localhost"]
+
+  [servers.tls]
+  enabled = true
+  cert = "/etc/jul-tls/server.crt"
+  key = "/etc/jul-tls/server.key"
+
+  [[servers.locations]]
+  route_id = "app-one"
+  match = { type = "prefix", path = "/" }
+  proxy_pass = "http://app-one"
+
+[[servers]]
+listen = "0.0.0.0:8443"
+server_names = ["app-two.localhost"]
+
+  [servers.tls]
+  enabled = true
+  cert = "/etc/jul-tls/server.crt"
+  key = "/etc/jul-tls/server.key"
+
+  [[servers.locations]]
+  route_id = "app-two"
+  match = { type = "prefix", path = "/" }
+  proxy_pass = "http://app-two"
+
+# Compose service names, resolved by Docker DNS when Jul dials.
+[[upstreams]]
+name = "app-one"
+servers = ["app-one:8080"]
+
+[[upstreams]]
+name = "app-two"
+servers = ["app-two:8080"]
+
+# Bound inside the container so Compose can publish it on host loopback only.
+# Containers on the apps network can also connect, so TLS and a token guard it.
+[admin]
+enabled = true
+listen = "0.0.0.0:9090"
+token = "${env:JUL_ADMIN_TOKEN}"
+history_dir = "/var/lib/jul/config-history"
+
+  [admin.tls]
+  enabled = true
+  cert = "/etc/jul-tls/server.crt"
+  key = "/etc/jul-tls/server.key"
+
+[observability.access_log]
+sinks = ["stdout", "file"]
+file = "/var/log/jul/access.log"

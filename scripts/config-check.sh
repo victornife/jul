@@ -122,6 +122,21 @@ done
 echo "== examples/"
 while IFS= read -r -d '' f; do
 	case "$f" in
+	examples/compose-gateway/config/server.toml)
+		# Certificates are mounted at /etc/jul-tls in the container; generate
+		# them into a temporary directory and point a copy of the config there.
+		compose_dir="$(mktemp -d "${TMPDIR:-/tmp}/jul-compose-config-check.XXXXXX")"
+		bash examples/compose-gateway/setup.sh "$compose_dir/generated" >/dev/null
+		sed "s|/etc/jul-tls|$compose_dir/generated/tls|g" "$f" >"$compose_dir/server.toml"
+		echo "-- $f (with generated TLS)"
+		if ! JUL_ADMIN_TOKEN=placeholder-token-for-config-check \
+			"$BIN" check -config "$compose_dir/server.toml" -quiet; then
+			echo "   FAILED: $f" >&2
+			fail=1
+		fi
+		rm -rf "$compose_dir"
+		continue
+		;;
 	examples/ask-jul-baseline/diagnose/reload.toml)
 		FIXTURE_ADMIN_TOKEN=placeholder-token-for-config-check check "$f"
 		continue

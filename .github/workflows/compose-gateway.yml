@@ -1,0 +1,73 @@
+name: Compose gateway example
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/compose-gateway.yml'
+      - 'examples/compose-gateway/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'cmd/jul/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/compose-gateway.yml'
+      - 'examples/compose-gateway/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'cmd/jul/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compose-gateway-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compose-gateway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Record Docker runtime
+        run: docker version && docker compose version
+      - name: Verify generated credentials stay out of the Docker build context
+        run: |
+          generated=examples/compose-gateway/generated
+          output=$(mktemp -d)
+          mkdir "$generated"
+          trap 'rm -rf "$generated" "$output"' EXIT
+          mkdir "$generated/ca" "$generated/tls"
+          printf 'synthetic credential sentinel\n' > "$generated/ca/ca.key"
+          printf 'synthetic credential sentinel\n' > "$generated/tls/server.key"
+          printf 'synthetic credential sentinel\n' > "$generated/gateway.env"
+          # Exercise the actual repository-root context and ignore rules, with
+          # a scratch export so no external image or real credentials are used.
+          docker build --file - --output "type=local,dest=$output" . <<'DOCKERFILE'
+          FROM scratch
+          COPY examples/compose-gateway /example/
+          COPY go.mod /go.mod
+          DOCKERFILE
+          test -f "$output/example/compose.yaml"
+          test -f "$output/go.mod"
+          test ! -e "$output/example/generated"
+      - name: Exercise the two-app topology
+        env:
+          # Same digest-pinned images through a mirror, avoiding Docker Hub rate limits.
+          JUL_DOCKERHUB_MIRROR: mirror.gcr.io
+        run: |
+          go_image=$(sed -n 's/^FROM \(golang:[^ ]*\).*/\1/p' Dockerfile | head -n1)
+          docker build \
+            --build-arg "BUILDKIT_SYNTAX=${JUL_DOCKERHUB_MIRROR}/docker/dockerfile:1" \
+            --build-context "${go_image}=docker-image://${JUL_DOCKERHUB_MIRROR}/library/${go_image}" \
+            -t jul-compose-gateway:ci .
+          JUL_SMOKE_IMAGE=jul-compose-gateway:ci examples/compose-gateway/smoke.sh

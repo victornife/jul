@@ -1,0 +1,32 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+#
+# Stand-ins for the two applications you already run. Jul does not manage them:
+# they publish no host port and are reached by service name on their network.
+name: jul-example-apps
+
+x-app: &app
+  image: ${JUL_DOCKERHUB_MIRROR:-docker.io}/library/busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+  command: ["httpd", "-f", "-p", "8080", "-h", "/www"]
+  user: "65534:65534"
+  init: true
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+    interval: 1s
+    timeout: 2s
+    retries: 15
+
+services:
+  app-one:
+    <<: *app
+    configs: [{ source: app-one, target: /www/index.html }]
+  app-two:
+    <<: *app
+    configs: [{ source: app-two, target: /www/index.html }]
+
+# The response markers that tell the apps apart.
+configs:
+  app-one:
+    content: "app-one\n"
+  app-two:
+    content: "app-two\n"

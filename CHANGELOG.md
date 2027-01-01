@@ -11,6 +11,9 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Add a runnable Docker Compose example that publishes two existing apps through
+  one Jul gateway with TLS, loopback-only Console access and recreation checks
+  (#879).
 - [`jul route-assert`](docs/cli.md#jul-route-assert) runs checked-in routing
   expectations against explicit candidate TOML in CI without starting Jul
   or resolving secrets (#878).

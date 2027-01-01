@@ -1,0 +1,41 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+#
+# The Jul gateway. It joins the network of the already-running apps project and
+# is the only container that publishes host ports.
+name: jul-example-gateway
+
+services:
+  jul:
+    build:
+      context: ${JUL_SOURCE:-../..}
+      args:
+        BUILD_TAGS: console
+    image: ${JUL_IMAGE:-jul-compose-gateway:local}
+    environment:
+      JUL_ADMIN_TOKEN: ${JUL_ADMIN_TOKEN:?run ./setup.sh and pass --env-file generated/gateway.env}
+      # Lets the image's shell-free healthcheck trust the lab CA.
+      SSL_CERT_FILE: /etc/jul-tls/ca.crt
+    # Read access to the 0640 private key, which stays owned by your user.
+    group_add: ["${JUL_TLS_GID:?run ./setup.sh and pass --env-file generated/gateway.env}"]
+    ports:
+      - "${JUL_HTTPS_BIND:-127.0.0.1}:${JUL_HTTPS_PORT:-8443}:8443"
+      - "127.0.0.1:${JUL_ADMIN_PORT:-9090}:9090"
+    volumes:
+      - ./config:/etc/jul:ro
+      - ${JUL_TLS_DIR:-./generated/tls}:/etc/jul-tls:ro
+      - jul-state:/var/lib/jul
+      - jul-cache:/var/cache/jul
+      - jul-log:/var/log/jul
+    networks: [apps]
+    restart: unless-stopped
+
+networks:
+  apps:
+    external: true
+    name: ${JUL_APPS_NETWORK:-jul-example-apps_default}
+
+volumes:
+  jul-state:
+  jul-cache:
+  jul-log:
