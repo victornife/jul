@@ -74,8 +74,9 @@ curl --cacert generated/tls/ca.crt -o /dev/null -w '%{http_code}\n' \
 ### Console
 
 Open `https://localhost:9090` and sign in with the `JUL_ADMIN_TOKEN` value from
-`generated/gateway.env`. Import `generated/tls/ca.crt` into the browser, or
-accept the warning for this lab certificate.
+`generated/gateway.env`. Trust `generated/tls/ca.crt` in a dedicated lab
+browser profile before connecting; remove that trust when you clean up.
+Do not bypass certificate validation.
 
 The admin listener is published on host loopback only. Containers on the apps
 network can still connect to `jul:9090`, where TLS and the token protect it.
@@ -90,9 +91,13 @@ is expected here: there are no such files to remove.
 
 1. Set `JUL_APPS_NETWORK` to the network your apps already use
    (`docker network ls`; Compose names the default one `<project>_default`).
-2. In `config/server.toml`, change each `server_names` entry and the matching
-   `[[upstreams]]` entry to `<service name>:<container port>`. The port is the
-   one the app listens on inside its container, not a published host port. If
+2. In `config/server.toml`, set each `server_names` entry to the public
+   hostname clients will request (for example, `photos.localhost`). In the
+   matching `[[upstreams]]` block, set `servers = ["<service name>:<container
+   port>"]` (for example, `["photos:8080"]`). Keep `proxy_pass` pointing to
+   the logical upstream `name`, or update both together if you rename it.
+   The port is the one the app listens on inside its container, not a
+   published host port. If
    two projects use the same service name, give each a distinct
    [network alias](https://docs.docker.com/reference/compose-file/services/#aliases).
 3. Add the host names to the `subjectAltName` line in `setup.sh`, remove
@@ -105,8 +110,11 @@ is expected here: there are no such files to remove.
    docker compose --env-file generated/gateway.env up -d --force-recreate --wait jul
    ```
 
-Your apps do not need published ports. Remove any they have if clients must
-only reach them through Jul.
+Your apps do not need published ports. Remove any they have if clients using
+the published host endpoints must reach them only through Jul. This does not
+isolate the apps from the Linux Docker host itself: a process on that host
+or a container attached to the shared network may still reach their bridge
+addresses directly.
 
 ## Diagnose a route that fails
 
