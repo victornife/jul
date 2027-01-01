@@ -150,15 +150,17 @@ func (a *Admission) Acquire(ctx context.Context, retire <-chan struct{}) error {
 		a.active.Add(1)
 		return nil
 	}
-	for {
-		cur := a.active.Load()
-		if cur >= limit {
-			return a.park(ctx, retire)
-		}
-		if a.active.CompareAndSwap(cur, cur+1) {
-			return nil
-		}
+	if a.claim(limit) {
+		return nil
 	}
+	return a.park(ctx, retire, nil)
+}
+
+func (a *Admission) acquirePaired(ctx context.Context, retire, pairDone <-chan struct{}) error {
+	if a.claim(a.policy.Load().MaxActiveRequests()) {
+		return nil
+	}
+	return a.park(ctx, retire, pairDone)
 }
 
 // Release returns one slot claimed with Acquire.
@@ -167,7 +169,7 @@ func (a *Admission) Release() {
 }
 
 // park queues the caller behind the limit, or rejects it when there is no room.
-func (a *Admission) park(ctx context.Context, retire <-chan struct{}) error {
+func (a *Admission) park(ctx context.Context, retire, pairDone <-chan struct{}) error {
 	pol := a.policy.Load()
 
 	a.mu.Lock()
@@ -221,6 +223,8 @@ func (a *Admission) park(ctx context.Context, retire <-chan struct{}) error {
 		return a.abandon(w, ErrOverloaded)
 	case <-retire:
 		return a.abandon(w, ErrRetired)
+	case <-pairDone:
+		return a.abandon(w, ErrRetired)
 	}
 }
 
@@ -229,16 +233,17 @@ func (a *Admission) park(ctx context.Context, retire <-chan struct{}) error {
 // it: a leaked grant would permanently shrink the pool's effective limit.
 func (a *Admission) abandon(w *waiter, err error) error {
 	a.mu.Lock()
-	if w.state != waiterParked {
-		a.mu.Unlock()
+	state := w.state
+	if state == waiterParked {
+		a.waiters.Remove(w.elem)
+		a.pending.Add(-1)
+	}
+	a.mu.Unlock()
+	if state == waiterGranted {
 		// The slot was already handed to us and charged to active. Give it back
 		// through the normal path so the next waiter gets it.
 		a.release()
-		return err
 	}
-	a.waiters.Remove(w.elem)
-	a.pending.Add(-1)
-	a.mu.Unlock()
 	return err
 }
 

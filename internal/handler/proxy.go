@@ -52,6 +52,40 @@ import (
 // with a bounded reason from upstream.ClassifyDialError (excluding client
 // cancellation and backend-TLS-identity failures, which are not dial failures).
 func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationConfig, upstreams map[string]config.UpstreamConfig, reg *upstream.Registry, log *slog.Logger, dialFailure func(reason string)) (http.Handler, error) {
+	h, err := buildPoolProxy(ctx, loc, upstreams, reg, log, dialFailure)
+	if err != nil {
+		return nil, err
+	}
+	fallback := upstreams[h.pool.Name()].FallbackUpstream
+	if fallback == "" {
+		return h, nil
+	}
+	if reg == nil {
+		_ = h.Close()
+		return nil, errors.New("fallback upstream requires the serving upstream registry")
+	}
+	fallbackLoc := loc
+	target, _ := url.Parse(loc.ProxyPass) // buildPoolProxy validated the URL.
+	target.Host = fallback
+	fallbackLoc.ProxyPass = target.String()
+	fallbackLoc.BackendTLS = nil
+	other, err := buildPoolProxy(ctx, fallbackLoc, upstreams, reg, log, dialFailure)
+	if err != nil {
+		_ = h.Close()
+		return nil, err
+	}
+	dispatch, err := reg.StageFallback(h.pool, other.pool)
+	if err != nil {
+		_ = errors.Join(h.Close(), other.Close())
+		return nil, err
+	}
+	h.fallback = other
+	h.dispatch = dispatch
+	h.Transport = &fallbackHTTPTransport{primary: h.roundTripper, fallback: other.roundTripper}
+	return h, nil
+}
+
+func buildPoolProxy(ctx context.Context, loc config.LocationConfig, upstreams map[string]config.UpstreamConfig, reg *upstream.Registry, log *slog.Logger, dialFailure func(reason string)) (*proxyHandler, error) {
 	pool, basePath, scheme, err := resolvePool(ctx, loc, upstreams, reg)
 	if err != nil {
 		return nil, err
@@ -106,19 +140,20 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 		return nil, err
 	}
 
+	balanced := &balancingTransport{
+		pool:          pool,
+		base:          baseTransport,
+		log:           log,
+		retryOverride: retryOverride,
+		tlsBackend:    scheme == "https",
+		tlsEvidence:   tlsEvidence,
+		dialFailure:   dialFailure,
+		websocketH3:   websocketTransport != nil,
+	}
 	rp := &httputil.ReverseProxy{
 		FlushInterval: proxyFlushInterval(loc),
 		BufferPool:    defaultProxyBufferPool,
-		Transport: &balancingTransport{
-			pool:          pool,
-			base:          baseTransport,
-			log:           log,
-			retryOverride: retryOverride,
-			tlsBackend:    scheme == "https",
-			tlsEvidence:   tlsEvidence,
-			dialFailure:   dialFailure,
-			websocketH3:   websocketTransport != nil,
-		},
+		Transport:     balanced,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			if captureOriginalProxyHost {
 				pr.Out = pr.Out.WithContext(withOriginalProxyHost(pr.Out.Context(), pr.In.Host))
@@ -141,6 +176,17 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 			// a 101 that Jul then rejects); the error Jul writes replaces it.
 			middleware.ClearUpstreamResponder(r.Context())
 			code := proxyErrorStatus(err, r.Context())
+			errorPool := pool
+			var refusal *upstream.DispatchRefusal
+			if errors.As(err, &refusal) {
+				errorPool = refusal.Pool
+				middleware.EnterHTTPProxyPool(r.Context(), errorPool.Name(), scheme)
+			} else if lease, _ := r.Context().Value(fallbackHTTPLeaseKey{}).(*fallbackHTTPLease); lease != nil && lease.selected != nil {
+				errorPool = lease.selected
+			}
+			if errors.Is(err, upstream.ErrOverloaded) {
+				w.Header().Set("Retry-After", "1")
+			}
 			var failure *httpProxyFailure
 			if errors.As(err, &failure) {
 				if _, localBodyFailure := middleware.UploadPacingFailure(r.Context()); !localBodyFailure {
@@ -158,11 +204,11 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 				// backend health and keep today's unconditional line.
 				logLine := true
 				if !errors.Is(err, context.Canceled) && tlsFailureCategory(err) == "" {
-					logLine = pool.AllowDialFailureLog()
+					logLine = errorPool.AllowDialFailureLog()
 				}
 				if logLine {
 					attrs := []any{
-						"upstream", pool.Name(),
+						"upstream", errorPool.Name(),
 						"path", r.URL.Path,
 						"status", code,
 						"error", err,
@@ -191,6 +237,7 @@ func NewProxy(ctx context.Context, _ config.ServerConfig, loc config.LocationCon
 		websocket:           websocketTransport,
 		websocketH3:         websocketTransport != nil,
 		admission:           pool.Admission(),
+		roundTripper:        balanced,
 		scheme:              scheme,
 		retire:              make(chan struct{}),
 		logger:              log,
@@ -209,6 +256,9 @@ type proxyHandler struct {
 	inputTLSWithoutName string
 	tlsEvidence         *backendtls.TransportEvidence
 	retryOverride       upstream.RetryOverride
+	roundTripper        *balancingTransport
+	fallback            *proxyHandler
+	dispatch            *upstream.FallbackDispatch
 	transport           *http.Transport
 	websocket           websocketUpstreamTransport
 	websocketH3         bool
@@ -237,7 +287,21 @@ func (h *proxyHandler) ReloadInputIdentity() (string, *x509.CertPool) {
 
 func (h *proxyHandler) ReloadTLSWithoutName() string { return h.inputTLSWithoutName }
 
-func (h *proxyHandler) InstalledBackendTLS() *backendtls.TransportEvidence { return h.tlsEvidence }
+func (h *proxyHandler) FallbackReloadInputIdentity() (string, *x509.CertPool) {
+	if h.fallback == nil {
+		return "", nil
+	}
+	return h.fallback.ReloadInputIdentity()
+}
+
+func (h *proxyHandler) InstalledBackendTLS() *backendtls.TransportEvidence {
+	// The route-only diagnosis contract binds a single transport. For pairs,
+	// inspect pool-specific health and the attributed request attempt instead.
+	if h.fallback != nil {
+		return nil
+	}
+	return h.tlsEvidence
+}
 
 // ServeHTTP admits the request before any upstream work happens, then delegates
 // to the reverse proxy.
@@ -254,7 +318,21 @@ func (h *proxyHandler) InstalledBackendTLS() *backendtls.TransportEvidence { ret
 // correctness outranks CPU savings on the rejection path.
 func (h *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	middleware.EnterHTTPProxyPool(r.Context(), h.pool.Name(), h.scheme)
-	if err := admitTraced(r, h.admission, h.retire); err != nil {
+	if h.dispatch != nil {
+		ctx, span := tracing.Active().Start(r.Context(), "upstream.admission")
+		reservation, err := h.dispatch.Reserve(ctx, h.retire)
+		if err != nil {
+			span.RecordError(err)
+		}
+		span.End()
+		if err != nil {
+			h.ErrorHandler(w, r, fallbackDispatchFailure(r.Context(), err))
+			return
+		}
+		lease := &fallbackHTTPLease{reservation: reservation}
+		r = r.WithContext(context.WithValue(r.Context(), fallbackHTTPLeaseKey{}, lease))
+		defer lease.reservation.Release()
+	} else if err := admitTraced(r, h.admission, h.retire); err != nil {
 		middleware.RecordUpstreamNotAttempted(r.Context(), middleware.UpstreamNotAttemptedAdmission)
 		switch {
 		case errors.Is(err, upstream.ErrOverloaded), errors.Is(err, upstream.ErrRetired):
@@ -264,16 +342,17 @@ func (h *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeAdmissionError(w, err)
 		return
+	} else {
+		defer h.admission.Release()
 	}
 	// ReverseProxy.ServeHTTP returns only once the response body has been copied,
 	// and for a 101 upgrade only once the spliced connection closes, so the slot
 	// spans the request's real lifetime including WebSocket and SSE streams.
-	defer h.admission.Release()
 	if !middleware.AdmitDownloadGET(w, r) || !middleware.AdmitDownloadPacing(w, r) {
 		return
 	}
-	// Reserve upload credit last: it is held into the first body read, and
-	// nothing after this point refuses before forwarding.
+	// Reserve upload credit last. It is held until the first body read or
+	// returned on exit if a final dispatch check refuses the request.
 	if !middleware.AdmitUploadPacing(w, r) {
 		return
 	}
@@ -376,6 +455,9 @@ func (h *proxyHandler) Close() error {
 	}
 	if h.websocket != nil {
 		closeErr = errors.Join(closeErr, h.websocket.Close())
+	}
+	if h.fallback != nil {
+		closeErr = errors.Join(closeErr, h.fallback.Close())
 	}
 	return closeErr
 }
@@ -503,6 +585,10 @@ func (t *balancingTransport) retryRequest(replayable bool) upstream.RetryRequest
 }
 
 func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.roundTrip(req, upstream.DispatchAdmission{})
+}
+
+func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.DispatchAdmission) (*http.Response, error) {
 	// proxy.roundtrip spans the whole balanced call (including failover); each
 	// backend attempt is an upstream.request child span so failover is visible.
 	// The seam is a no-op unless the otel build wired a real tracer, so this is
@@ -556,7 +642,9 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	}
 	// Read from the request as forwarded, so the backend a key selects is the
 	// one that receives that value.
-	rr.Key = t.pool.AffinityKey(req)
+	if admission.Pool == nil {
+		rr.Key = t.pool.AffinityKey(req)
+	}
 	var traceRetry *struct {
 		backoffMS int64
 		trigger   upstream.RetryTrigger
@@ -569,7 +657,7 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 		rr.OnBackoff = func(_ int, d time.Duration) { traceRetry.backoffMS = int64(d / time.Millisecond) }
 		rr.OnRetry = func(_ int, trig upstream.RetryTrigger) { traceRetry.trigger = trig }
 	}
-	stop, err := t.pool.Do(req.Context(), rr, func(actx context.Context, b upstream.Attempt, n int) upstream.AttemptResult {
+	attempt := func(actx context.Context, b upstream.Attempt, n int) upstream.AttemptResult {
 		attempts++
 		lastTransportErr = nil
 		attemptCtx := actx
@@ -731,7 +819,14 @@ func (t *balancingTransport) RoundTrip(req *http.Request) (*http.Response, error
 			ResponseStarted: committed != nil && committed.Load(),
 			Terminal:        tlsFailure != "",
 		}
-	})
+	}
+	var stop upstream.StopReason
+	var err error
+	if admission.Pool != nil {
+		stop, err = admission.Do(req.Context(), rr, attempt)
+	} else {
+		stop, err = t.pool.Do(req.Context(), rr, attempt)
+	}
 	if err != nil {
 		outcome := middleware.HTTPOutcomeUnknown
 		if attempts == 0 && stop == upstream.StopNoBackend && errors.Is(err, upstream.ErrNoAvailableBackend) && req.Context().Err() == nil {

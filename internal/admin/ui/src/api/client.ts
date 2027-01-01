@@ -5,6 +5,7 @@
 
 import { z } from "zod";
 import type { Diagnosis, DiagnosisTarget } from "./diagnosis.ts";
+import { UpstreamFallbackSchema } from "./schemas.ts";
 
 // ── Shared reload-result schema ──────────────────────────────────────────────
 //
@@ -1066,6 +1067,9 @@ export const AppProjectionSchema = z.object({
   serving_discovery: z.object({ last_success: z.string().optional() }).optional(),
   // Present only for a pool with standby members.
   serving_group: z.enum(["primary", "standby", "none"]).optional(),
+  fallback_upstream: z.string().optional(),
+  fallback: UpstreamFallbackSchema.optional(),
+  fallback_for: z.string().optional(),
   routes_using: z.array(z.string()).optional(),
   warnings: z.array(z.string()).optional(),
   // Guided App-editor seed fields. Non-secret health-check and discovery

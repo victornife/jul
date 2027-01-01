@@ -7,15 +7,15 @@ import "time"
 
 const fallbackStabilization = 5 * time.Second
 
-type fallbackServing uint8
+type fallbackServing string
 
 const (
-	fallbackNeither fallbackServing = iota
-	fallbackPrimary
-	fallbackStandby
-	fallbackStabilizing
-	fallbackPrimaryProbe
-	fallbackPrimaryEmergency
+	fallbackNeither          fallbackServing = "none"
+	fallbackPrimary          fallbackServing = "primary"
+	fallbackStandby          fallbackServing = "fallback"
+	fallbackStabilizing      fallbackServing = "stabilizing"
+	fallbackPrimaryProbe     fallbackServing = "primary_probe"
+	fallbackPrimaryEmergency fallbackServing = "emergency_primary"
 )
 
 // fallbackRecovery retains only the activation boundary. The pool supplies

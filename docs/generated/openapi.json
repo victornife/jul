@@ -10193,6 +10193,39 @@
                 "type": "integer",
                 "format": "int64"
               },
+              "fallback": {
+                "type": "object",
+                "properties": {
+                  "activated_at": {
+                    "type": "string"
+                  },
+                  "discovery_outcome": {
+                    "type": "string"
+                  },
+                  "discovery_state": {
+                    "type": "string"
+                  },
+                  "observed_at": {
+                    "type": "string"
+                  },
+                  "primary_ready_since": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string"
+                  },
+                  "upstream": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "discovery_state",
+                  "observed_at",
+                  "state",
+                  "upstream"
+                ],
+                "additionalProperties": false
+              },
               "kubernetes_compiled": {
                 "type": "boolean"
               },
@@ -11995,6 +12028,39 @@
             "properties": {
               "dynamic": {
                 "type": "boolean"
+              },
+              "fallback": {
+                "type": "object",
+                "properties": {
+                  "activated_at": {
+                    "type": "string"
+                  },
+                  "discovery_outcome": {
+                    "type": "string"
+                  },
+                  "discovery_state": {
+                    "type": "string"
+                  },
+                  "observed_at": {
+                    "type": "string"
+                  },
+                  "primary_ready_since": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string"
+                  },
+                  "upstream": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "discovery_state",
+                  "observed_at",
+                  "state",
+                  "upstream"
+                ],
+                "additionalProperties": false
               },
               "members": {
                 "type": "integer",
@@ -18877,6 +18943,42 @@
             "items": {
               "$ref": "#/components/schemas/UpstreamBackend"
             }
+          },
+          "fallback": {
+            "type": "object",
+            "properties": {
+              "activated_at": {
+                "type": "string"
+              },
+              "discovery_outcome": {
+                "type": "string"
+              },
+              "discovery_state": {
+                "type": "string"
+              },
+              "observed_at": {
+                "type": "string"
+              },
+              "primary_ready_since": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "upstream": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "discovery_state",
+              "observed_at",
+              "state",
+              "upstream"
+            ],
+            "additionalProperties": false
+          },
+          "fallback_upstream": {
+            "type": "string"
           },
           "hash": {
             "type": "object",

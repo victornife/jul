@@ -847,12 +847,12 @@ func (p *ReloadPlan) Publish() (retirePrev func(), err error) {
 		state := p.runtimeState(p.GenID)
 		commitPacingPublications(pacingPublications, func() {
 			commitSubpoolConfigurations(subpoolPublications, func() {
-				p.s.publishHandlerGeneration(newGen)
+				p.publishGuard.publishHandlers(p.s, newGen)
 				p.s.storeRuntimeState(state)
 			})
 		})
 	} else {
-		p.s.publishHandlerGeneration(newGen)
+		p.publishGuard.publishHandlers(p.s, newGen)
 	}
 	releaseGuard()
 	guardReleased = true

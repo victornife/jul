@@ -76,6 +76,7 @@ func (s *Server) readDiscoveryDiagnosis(ctx context.Context, live server.LiveSna
 	p := health.Discovery
 	members := projectDiscoveryMembers(health)
 	out.Membership = &members
+	out.Fallback = DescribeUpstreamFallback(health.Fallback)
 	if !health.Dynamic {
 		out.Provider, members.Source = "static", "configured"
 		d.Code, d.Summary = adminapi.DiagnosisDiscoveryStatic, "This serving pool is static; no discovery worker is expected."
@@ -105,7 +106,7 @@ func (s *Server) readDiscoveryDiagnosis(ctx context.Context, live server.LiveSna
 				d.Code, d.Summary = adminapi.DiagnosisDiscoveryRecovered, "The worker recovered from a failed or non-authoritative empty refresh. Its latest accepted result contains targets."
 			}
 		case upstream.DiscoveryAcceptedEmpty:
-			d.Code, d.Summary = adminapi.DiagnosisDiscoveryAcceptedEmpty, "A complete Kubernetes refresh installed zero ready targets. New selections have no backend."
+			d.Code, d.Summary = adminapi.DiagnosisDiscoveryAcceptedEmpty, "A complete Kubernetes refresh installed zero ready targets. This pool has no discovered backend for new selections."
 		case upstream.DiscoveryEmpty:
 			d.Code, d.Summary = adminapi.DiagnosisDiscoveryEmpty, "The latest refresh returned no targets and did not replace serving membership."
 		case upstream.DiscoveryFailed:

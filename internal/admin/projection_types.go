@@ -250,18 +250,21 @@ type AppProjection struct {
 	Verdict   string `json:"verdict,omitempty"`
 	Discovery string `json:"discovery,omitempty"`
 	// Detail fields (Milestone 2.4). Zero values render as "not configured".
-	MaxFails               int                   `json:"max_fails,omitempty"`
-	FailTimeout            string                `json:"fail_timeout,omitempty"`
-	HealthCheckHost        string                `json:"health_check_host,omitempty"`
-	HealthCheckHeaderCount int                   `json:"health_check_header_count,omitempty"`
-	HealthCheckType        string                `json:"health_check_type,omitempty"`
-	HealthCheckPath        string                `json:"health_check_path,omitempty"`
-	HealthCheckIntvl       string                `json:"health_check_interval,omitempty"`
-	DiscoveryTarget        string                `json:"discovery_target,omitempty"`
-	ServingDiscovery       *DiscoveryObservation `json:"serving_discovery,omitempty"`
-	ServingGroup           string                `json:"serving_group,omitempty"`
-	RoutesUsing            []string              `json:"routes_using,omitempty"`
-	Warnings               []string              `json:"warnings,omitempty"`
+	MaxFails               int                        `json:"max_fails,omitempty"`
+	FailTimeout            string                     `json:"fail_timeout,omitempty"`
+	HealthCheckHost        string                     `json:"health_check_host,omitempty"`
+	HealthCheckHeaderCount int                        `json:"health_check_header_count,omitempty"`
+	HealthCheckType        string                     `json:"health_check_type,omitempty"`
+	HealthCheckPath        string                     `json:"health_check_path,omitempty"`
+	HealthCheckIntvl       string                     `json:"health_check_interval,omitempty"`
+	DiscoveryTarget        string                     `json:"discovery_target,omitempty"`
+	ServingDiscovery       *DiscoveryObservation      `json:"serving_discovery,omitempty"`
+	ServingGroup           string                     `json:"serving_group,omitempty"`
+	FallbackUpstream       string                     `json:"fallback_upstream,omitempty"`
+	Fallback               *adminapi.UpstreamFallback `json:"fallback,omitempty"`
+	FallbackFor            string                     `json:"fallback_for,omitempty"`
+	RoutesUsing            []string                   `json:"routes_using,omitempty"`
+	Warnings               []string                   `json:"warnings,omitempty"`
 
 	// Guided-editor seed fields (Phase 4b). These expose the full, non-secret
 	// health-check and discovery detail so the structured Apps editor round-trips

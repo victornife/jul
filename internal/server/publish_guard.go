@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+
+	"jul/internal/upstream"
 )
 
 type publishGuardKey struct{}
@@ -39,6 +41,7 @@ func pacingTuningBorrowed(ctx context.Context) bool {
 type PublishGuard struct {
 	mu                sync.Mutex
 	checks            []func() (func(), error)
+	handlerCutover    func(upstream.SnapshotMap, func())
 	paused            bool
 	clientAuthChanges map[string]bool
 }
@@ -87,6 +90,31 @@ func RegisterPublishCheck(ctx context.Context, check func() (func(), error)) boo
 	}
 	guard.checks = append(guard.checks, check)
 	return true
+}
+
+// RegisterHandlerCutover lets the handler factory finalize staged resources
+// and snapshots across the no-fail handler swap. It must call publish exactly
+// once, synchronously, and must not modify snapshots afterward.
+func RegisterHandlerCutover(ctx context.Context, cutover func(upstream.SnapshotMap, func())) bool {
+	guard, _ := ctx.Value(publishGuardKey{}).(*PublishGuard)
+	if guard == nil {
+		return false
+	}
+	guard.mu.Lock()
+	defer guard.mu.Unlock()
+	if guard.paused || guard.handlerCutover != nil {
+		panic("handler cutover must be registered once before the publish guard is paused")
+	}
+	guard.handlerCutover = cutover
+	return true
+}
+
+func (g *PublishGuard) publishHandlers(s *Server, next *handlerGen) {
+	if g == nil || g.handlerCutover == nil {
+		s.publishHandlerGeneration(next)
+		return
+	}
+	g.handlerCutover(next.snapshots, func() { s.publishHandlerGeneration(next) })
 }
 
 func (g *PublishGuard) PauseAndCheck() (func(), error) {

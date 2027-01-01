@@ -5,6 +5,7 @@ package upstream
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -119,6 +120,7 @@ type RegistryOptions struct {
 type poolEntry struct {
 	pool      *Pool
 	meta      upstreamMeta
+	fallback  *FallbackDispatch
 	reused    bool                    // staged: reuses a live pool (vs freshly built)
 	pending   []config.UpstreamServer // staged: servers to apply at Commit when reused
 	discovery bool                    // pool's backend set is owned by a discovery refresher
@@ -146,6 +148,7 @@ type poolEntry struct {
 	discoCfg          config.DiscoveryConfig
 	egressGen         uint64
 	replaceDiscovery  bool
+	awaitingCutover   bool
 	pendingMembership discoveryMembership
 	preflightSince    uint64 // pool's install count when the preflight began
 }
@@ -264,7 +267,7 @@ func (r *Registry) StagedPoolsUnchanged() bool {
 	}
 	for key, staged := range r.staged {
 		live := r.live[key]
-		if live == nil || !staged.reused || staged.replaceDiscovery || staged.pool != live.pool {
+		if live == nil || !staged.reused || staged.replaceDiscovery || staged.pool != live.pool || staged.fallback != live.fallback {
 			return false
 		}
 	}
@@ -437,6 +440,35 @@ func (r *Registry) For(ctx context.Context, up config.UpstreamConfig, scheme str
 	return pool, nil
 }
 
+// StageFallback associates two already staged pools. It returns an active
+// pair only when both pool identities are reused from the serving generation.
+func (r *Registry) StageFallback(primary, fallback *Pool) (*FallbackDispatch, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := poolKey{name: primary.name, scheme: primary.scheme}
+	entry := r.staged[key]
+	other := r.staged[poolKey{name: fallback.name, scheme: fallback.scheme}]
+	if entry == nil || entry.pool != primary || other == nil || other.pool != fallback {
+		return nil, errors.New("fallback dispatch requires two staged upstream pools")
+	}
+	if entry.fallback != nil {
+		if entry.fallback.fallback != fallback {
+			return nil, fmt.Errorf("upstream %q cannot stage multiple fallback pools", primary.name)
+		}
+		return entry.fallback, nil
+	}
+	if live := r.live[key]; live != nil && live.pool == primary && live.fallback != nil && live.fallback.fallback == fallback {
+		entry.fallback = live.fallback
+		return entry.fallback, nil
+	}
+	dispatch, err := newFallbackDispatch(primary, fallback)
+	if err != nil {
+		return nil, err
+	}
+	entry.fallback = dispatch
+	return dispatch, nil
+}
+
 // healthCfgOrZero returns the enabled health check config or a zero value.
 func healthCfgOrZero(cfg *config.HealthCheckConfig) config.HealthCheckConfig {
 	if cfg != nil {
@@ -462,6 +494,18 @@ func discoveryCfgOrZero(cfg *config.DiscoveryConfig) config.DiscoveryConfig {
 // (removed upstreams and replaced pools), stopping their goroutines. It is
 // called only after a successful build.
 func (r *Registry) Commit() {
+	r.commit(false)
+}
+
+// CommitForPublication promotes the new pools, deferring updates to reused
+// paired pools. The returned cutover must wrap the handler swap, finishing
+// updates to its unpublished snapshots and fencing paired claims across it.
+// A nil return means no paired cutover is needed.
+func (r *Registry) CommitForPublication() func(SnapshotMap, func()) {
+	return r.commit(true)
+}
+
+func (r *Registry) commit(handoff bool) func(SnapshotMap, func()) {
 	r.commitMu.Lock()
 	defer r.commitMu.Unlock()
 
@@ -469,7 +513,52 @@ func (r *Registry) Commit() {
 	if r.metricGates == nil {
 		r.metricGates = make(map[string]*poolMetricGate)
 	}
-	for key, e := range r.staged {
+	var retirePairs []*FallbackDispatch
+	var finish []func()
+	var heldPools map[*Pool]bool
+	deferred := make(map[poolKey]*poolEntry)
+	fences := make(map[*FallbackDispatch]struct{})
+	deferPairUpdate := func(pair *FallbackDispatch) {
+		if !handoff || pair == nil {
+			return
+		}
+		for _, p := range []*Pool{pair.primary, pair.fallback} {
+			key := poolKey{name: p.name, scheme: p.scheme}
+			if entry := r.staged[key]; entry != nil && entry.reused && entry.pool == p {
+				deferred[key] = entry
+				fences[pair] = struct{}{}
+			}
+		}
+	}
+	for key, live := range r.live {
+		deferPairUpdate(live.fallback)
+		if staged := r.staged[key]; live.fallback != nil && (staged == nil || staged.fallback != live.fallback) {
+			pair := live.fallback
+			if !handoff {
+				pair.retire()
+				continue
+			}
+			retirePairs = append(retirePairs, pair)
+			fences[pair] = struct{}{}
+			if heldPools == nil {
+				heldPools = make(map[*Pool]bool)
+			}
+			heldPools[pair.primary] = true
+			heldPools[pair.fallback] = true
+		}
+	}
+	for _, entry := range r.staged {
+		deferPairUpdate(entry.fallback)
+	}
+	// Revoke obsolete workers before publishing auxiliary egress. Keep their
+	// installed membership until paired dispatch can see both pools change.
+	for _, e := range deferred {
+		if e.replaceDiscovery {
+			e.pool.StopDiscovery()
+			e.awaitingCutover = true
+		}
+	}
+	apply := func(key poolKey, e *poolEntry) {
 		if !e.reused {
 			if _, ok := r.metricGates[key.name]; !ok {
 				r.metricGates[key.name] = e.pool.metricGate
@@ -485,7 +574,9 @@ func (r *Registry) Commit() {
 		// here and atomically seed the pool with B's preflight result if one was
 		// available. The pool itself stays live for old handler-generation work.
 		if e.reused && e.replaceDiscovery {
-			e.pool.StopDiscovery()
+			if !e.awaitingCutover {
+				e.pool.StopDiscovery()
+			}
 			if e.pendingMembership.installable() {
 				// The old worker is stopped, so the count can no longer move.
 				e.pool.seedUnlessSuperseded(e.pendingMembership, e.preflightSince)
@@ -501,6 +592,28 @@ func (r *Registry) Commit() {
 			e.pool.SetPolicy(e.policy)
 		}
 	}
+	var immediateFences []*FallbackDispatch
+	if !handoff {
+		for _, entry := range r.staged {
+			if pair := entry.fallback; pair != nil {
+				pair.publication.Lock()
+				immediateFences = append(immediateFences, pair)
+			}
+		}
+	}
+	for key, entry := range r.staged {
+		if deferred[key] == nil {
+			apply(key, entry)
+		}
+	}
+	for _, pair := range immediateFences {
+		pair.publication.Unlock()
+	}
+	for key, staged := range r.staged {
+		if live := r.live[key]; staged.fallback != nil && (live == nil || live.fallback != staged.fallback) {
+			staged.fallback.activate()
+		}
+	}
 	// Retirement is decided by pool *name*, not by the (name, scheme) key that
 	// owns the pool object: one name can serve both an http and an https pool,
 	// and the metric label is the name alone. Retiring on the key would delete
@@ -509,11 +622,21 @@ func (r *Registry) Commit() {
 	for key := range r.live {
 		wasLive[key.name] = struct{}{}
 	}
+	stop := func(key poolKey, pool *Pool) {
+		pool.Close()
+		if r.opts.Logger != nil {
+			r.opts.Logger.Info("upstream pool stopped", "upstream", key.name, "scheme", key.scheme)
+		}
+	}
 	for key, e := range r.live {
 		if staged, ok := r.staged[key]; !ok || staged.pool != e.pool {
-			e.pool.Close()
-			if r.opts.Logger != nil {
-				r.opts.Logger.Info("upstream pool stopped", "upstream", key.name, "scheme", key.scheme)
+			if heldPools[e.pool] {
+				if e.discovery {
+					e.pool.StopDiscovery()
+				}
+				finish = append(finish, func() { stop(key, e.pool) })
+			} else {
+				stop(key, e.pool)
 			}
 		}
 	}
@@ -554,21 +677,58 @@ func (r *Registry) Commit() {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Serialize reseeding with refreshes of reused discovery pools, so a
-	// reload cannot overwrite a freshly published membership count.
-	for _, e := range r.live {
-		if e.discovery {
-			e.pool.discoveryMu.Lock()
+	for key, e := range r.live {
+		if deferred[key] == nil {
+			r.publishBackendCounts(e)
 		}
-		if r.opts.OnBackends != nil {
-			e.pool.metricGate.publish(e.pool, r.opts.OnBackends, backendCount)
+	}
+	if len(fences) == 0 {
+		return nil
+	}
+	return func(snapshots SnapshotMap, publish func()) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for pair := range fences {
+			pair.publication.Lock()
 		}
-		if r.opts.OnBackendsHealthy != nil {
-			e.pool.publishHealthyCount(r.opts.OnBackendsHealthy)
+		for key, entry := range deferred {
+			apply(key, entry)
+			k := PoolSnapshotKey{Name: key.name, Scheme: key.scheme}
+			if snapshots[k] != nil {
+				snapshots[k] = entry.snapshot()
+			}
 		}
-		if e.discovery {
-			e.pool.discoveryMu.Unlock()
+		publish()
+		for _, pair := range retirePairs {
+			pair.retire()
 		}
+		for pair := range fences {
+			pair.publication.Unlock()
+		}
+		for key, entry := range deferred {
+			if entry.awaitingCutover {
+				entry.awaitingCutover = false
+				r.activateEntry(key, entry)
+			}
+			r.publishBackendCounts(entry)
+		}
+		for _, release := range finish {
+			release()
+		}
+	}
+}
+
+func (r *Registry) publishBackendCounts(e *poolEntry) {
+	// Serialize republishing counts with discovery membership installation.
+	if e.discovery {
+		e.pool.discoveryMu.Lock()
+		defer e.pool.discoveryMu.Unlock()
+	}
+	if r.opts.OnBackends != nil {
+		e.pool.metricGate.publish(e.pool, r.opts.OnBackends, backendCount)
+	}
+	if r.opts.OnBackendsHealthy != nil {
+		e.pool.publishHealthyCount(r.opts.OnBackendsHealthy)
 	}
 }
 
@@ -692,40 +852,38 @@ func (r *Registry) healthHookFor(name string, pool *Pool) HealthHook {
 func (r *Registry) Activate() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	startHealthChecks := r.startHealthChecks
-	if startHealthChecks == nil {
-		startHealthChecks = (*Pool).StartHealthChecks
-	}
-	startHealthChecksTLS := r.startHealthChecksTLS
-	if startHealthChecksTLS == nil {
-		startHealthChecksTLS = (*Pool).StartHealthChecksWithTLS
-	}
 	for key, e := range r.live {
-		if e.reused && !e.replaceDiscovery {
-			continue
-		}
-		if !e.reused && e.needsHealth {
-			if r.startHealthChecks != nil {
-				// A test replaced the plain seam; keep observing it.
-				startHealthChecks(e.pool, e.healthCfg, r.healthHookFor(key.name, e.pool), r.probeHook())
-			} else {
-				startHealthChecksTLS(e.pool, e.healthCfg, e.healthTLS, r.healthHookFor(key.name, e.pool), r.probeHook())
-			}
-		}
-		if e.discovery && e.discoverer != nil {
-			e.pool.startDiscovery(e.discoverer, e.discoCfg.Refresh.Std(), DiscoveryHooks{
-				OnBackends:        r.opts.OnBackends,
-				OnBackendsHealthy: r.opts.OnBackendsHealthy,
-				OnError:           r.opts.OnDiscoveryError,
-			}, r.opts.Logger, strings.ToLower(strings.TrimSpace(e.discoCfg.Type)), e.egressGen)
-		}
-		// Clear activation state now that it has been consumed.
-		e.needsHealth = false
-		e.healthTLS = nil
-		e.discoverer = nil
-		e.replaceDiscovery = false
-		e.pendingMembership = discoveryMembership{}
+		r.activateEntry(key, e)
 	}
+}
+
+func (r *Registry) activateEntry(key poolKey, e *poolEntry) {
+	if e.awaitingCutover || (e.reused && !e.replaceDiscovery) {
+		return
+	}
+	if !e.reused && e.needsHealth {
+		if r.startHealthChecks != nil {
+			r.startHealthChecks(e.pool, e.healthCfg, r.healthHookFor(key.name, e.pool), r.probeHook())
+		} else {
+			startHealthChecksTLS := r.startHealthChecksTLS
+			if startHealthChecksTLS == nil {
+				startHealthChecksTLS = (*Pool).StartHealthChecksWithTLS
+			}
+			startHealthChecksTLS(e.pool, e.healthCfg, e.healthTLS, r.healthHookFor(key.name, e.pool), r.probeHook())
+		}
+	}
+	if e.discovery && e.discoverer != nil {
+		e.pool.startDiscovery(e.discoverer, e.discoCfg.Refresh.Std(), DiscoveryHooks{
+			OnBackends:        r.opts.OnBackends,
+			OnBackendsHealthy: r.opts.OnBackendsHealthy,
+			OnError:           r.opts.OnDiscoveryError,
+		}, r.opts.Logger, strings.ToLower(strings.TrimSpace(e.discoCfg.Type)), e.egressGen)
+	}
+	e.needsHealth = false
+	e.healthTLS = nil
+	e.discoverer = nil
+	e.replaceDiscovery = false
+	e.pendingMembership = discoveryMembership{}
 }
 
 // Abort discards a failed build, closing every freshly created staged pool (a
@@ -783,7 +941,7 @@ func (r *Registry) SnapshotPool(name, scheme string) *PoolSnapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if e, ok := r.live[poolKey{name: name, scheme: scheme}]; ok {
-		return e.pool.Snapshot()
+		return e.snapshot()
 	}
 	return nil
 }
@@ -804,7 +962,7 @@ func (r *Registry) SnapshotPools(keys []PoolSnapshotKey) SnapshotMap {
 	out := make(SnapshotMap, len(keys))
 	for _, k := range keys {
 		if e, ok := r.live[poolKey{name: k.Name, scheme: k.Scheme}]; ok {
-			out[k] = e.pool.Snapshot()
+			out[k] = e.snapshot()
 		}
 	}
 	if len(out) == 0 {
@@ -813,11 +971,20 @@ func (r *Registry) SnapshotPools(keys []PoolSnapshotKey) SnapshotMap {
 	return out
 }
 
+func (e *poolEntry) snapshot() *PoolSnapshot {
+	s := e.pool.Snapshot()
+	s.fallback = e.fallback
+	return s
+}
+
 // CloseAll stops every live pool's goroutines. It is called once at shutdown.
 func (r *Registry) CloseAll() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, e := range r.live {
+		if e.fallback != nil {
+			e.fallback.retire()
+		}
 		e.pool.Close()
 	}
 	r.live = make(map[poolKey]*poolEntry)
@@ -837,6 +1004,7 @@ type PoolStatus struct {
 	Backends []BackendStatus
 	// ServingGroup is empty unless the pool declares standby members.
 	ServingGroup string
+	Fallback     *FallbackStatus
 }
 
 // BackendStatus is a point-in-time view of one backend within a pool.
@@ -868,6 +1036,7 @@ func (r *Registry) Snapshot() []PoolStatus {
 			Hash:                 e.pool.HashStatus(),
 			DiscoveryEnabled:     e.discovery,
 			DiscoveryLastSuccess: e.pool.DiscoveryLastSuccess(),
+			Fallback:             e.fallback.status(),
 		}
 		perBackend := e.pool.Policy().MaxActivePerBackend()
 		for _, b := range e.pool.Backends() {

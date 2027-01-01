@@ -31,6 +31,53 @@ func newProxy(t *testing.T, loc config.LocationConfig, ups map[string]config.Ups
 	return h
 }
 
+func TestProxyFallbackRefusalIsAttributedToTheSelectedPool(t *testing.T) {
+	hits := atomic.Int64{}
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer origin.Close()
+	reg := upstream.NewRegistry(upstream.RegistryOptions{})
+	defer reg.CloseAll()
+	address := strings.TrimPrefix(origin.URL, "http://")
+	ups := map[string]config.UpstreamConfig{
+		"primary": {
+			Name: "primary", FallbackUpstream: "reserve",
+			Discovery: &config.DiscoveryConfig{Type: "dns", Target: address},
+		},
+		"reserve": {
+			Name: "reserve", Servers: []config.UpstreamServer{{Address: address}},
+			Resilience: &config.ResilienceConfig{MaxActiveRequests: 1},
+		},
+	}
+	reg.Begin()
+	h, err := NewProxy(t.Context(), config.ServerConfig{}, config.LocationConfig{ProxyPass: "http://primary"}, ups, reg, nil, nil)
+	if err != nil {
+		reg.Abort()
+		t.Fatal(err)
+	}
+	proxy := h.(*proxyHandler)
+	defer proxy.Close()
+	reg.Commit()
+	proxy.pool.StopDiscovery()
+	proxy.pool.UpdateTargets(nil)
+	if err := proxy.fallback.admission.Acquire(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.fallback.admission.Release()
+
+	req, observation := middleware.WithHTTPObservation(httptest.NewRequest(http.MethodGet, "http://jul.test/", nil))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" || hits.Load() != 0 {
+		t.Fatalf("fallback refusal = %d, headers %v, origin hits %d", rec.Code, rec.Header(), hits.Load())
+	}
+	if observation.Pool != "reserve" || observation.Scheme != "http" || observation.Outcome(rec.Code) != middleware.HTTPPoolAdmissionRefused {
+		t.Fatalf("fallback refusal has wrong owner: %+v", observation)
+	}
+}
+
 func TestProxyForwardsRequestAndHeaders(t *testing.T) {
 	var gotHost, gotXFF, gotXFP, gotBody string
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

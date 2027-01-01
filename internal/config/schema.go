@@ -990,6 +990,11 @@ type UpstreamConfig struct {
 	// seed/fallback until the first successful resolution.
 	Discovery *DiscoveryConfig `toml:"discovery"`
 
+	// FallbackUpstream names one exclusive static HTTP pool to use when this
+	// discovery-owned HTTP primary has no eligible member. Empty disables
+	// cross-pool fallback. Both pools use the route's transport scheme.
+	FallbackUpstream string `toml:"fallback_upstream,omitempty"`
+
 	// BackendTLS is the outbound TLS policy used when this pool is reached over
 	// https (or TLS gRPC): trust roots, client certificate, verified name,
 	// minimum version and explicit peer identities. It is the same block, with

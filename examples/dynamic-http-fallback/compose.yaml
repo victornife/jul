@@ -1,0 +1,54 @@
+# Copyright 2027 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+x-origin: &origin
+  image: node:22-bookworm-slim
+  command:
+    - node
+    - -e
+    - |
+      require('node:http').createServer((request, response) => {
+        if (request.url === '/ready') {
+          response.end('ready\n');
+          return;
+        }
+        if (process.env.DEMO_ORIGIN === 'fallback') {
+          response.writeHead(503, { 'Retry-After': '30' });
+        }
+        response.end(process.env.DEMO_ORIGIN + '\n');
+      }).listen(8080);
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/ready').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+    interval: 1s
+    timeout: 1s
+    retries: 8
+
+services:
+  primary:
+    <<: *origin
+    environment:
+      DEMO_ORIGIN: primary
+  reserve:
+    <<: *origin
+    environment:
+      DEMO_ORIGIN: fallback
+  jul:
+    image: alpine:3.20
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        /opt/jul version-key init
+        exec /opt/jul serve --config /etc/jul.toml
+    environment:
+      JUL_EFFECTIVE_VERSION_KEY_FILE: /run/jul-private/effective-version.key
+    tmpfs: ["/run/jul-private:mode=0700"]
+    volumes:
+      - "${JUL_DEMO_BIN:?Set JUL_DEMO_BIN to the absolute path of the Linux Jul binary}:/opt/jul:ro"
+      - "./jul.toml:/etc/jul.toml:ro"
+    ports: ["127.0.0.1::8080"]
+    depends_on:
+      primary:
+        condition: service_healthy
+      reserve:
+        condition: service_healthy

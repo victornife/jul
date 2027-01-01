@@ -4,8 +4,8 @@
   "generated_by": "internal/configcontract",
   "regenerate_command": "make config-contract-generate",
   "counts": {
-    "schema_paths": 605,
-    "schema_leaves": 505,
+    "schema_paths": 606,
+    "schema_leaves": 506,
     "resources": 9
   },
   "capability_build_tags": {
@@ -6994,6 +6994,18 @@
       "default": "10s",
       "description": "FailTimeout is the deprecated spelling of [upstreams.resilience] fail_timeout: how long a backend stays out of rotation before being probed again",
       "anchor": "upstreams-x-fail_timeout"
+    },
+    "upstreams.*.fallback_upstream": {
+      "kind": "scalar",
+      "scalar": "string",
+      "go_type": "string",
+      "optional": true,
+      "dynamic": true,
+      "subsystem": "upstream",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the upstream registry stages and swaps pools on each successful reload",
+      "description": "FallbackUpstream names one exclusive static HTTP pool to use when this discovery-owned HTTP primary has no eligible member",
+      "anchor": "upstreams-x-fallback_upstream"
     },
     "upstreams.*.hash.algorithm": {
       "kind": "scalar",

@@ -262,6 +262,7 @@ func validate(c *Config, checkFiles bool) error {
 	errs = append(errs, validateStreamHash(c)...)
 	errs = append(errs, validateDiscoveryConsumers(c)...)
 	errs = append(errs, validateMemberIntentConsumers(c)...)
+	errs = append(errs, validateFallbackUpstreams(c)...)
 
 	return errors.Join(errs...)
 }

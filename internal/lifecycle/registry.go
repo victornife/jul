@@ -897,6 +897,7 @@ func upstreamEntries() []Entry {
 		"upstreams.*.servers.*.maintenance",
 		"upstreams.*.servers.*.backup",
 		"upstreams.*.strategy",
+		"upstreams.*.fallback_upstream",
 	)
 	out = append(out, hot("upstreams.*.websocket_upstream_protocol", SubProxyPass, reasonHandlerRebuild))
 	// The hash block is part of the pool's construction-time shape, like

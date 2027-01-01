@@ -141,7 +141,14 @@ func (s *Server) diagnoseUpstream(ctx context.Context, r *http.Request, scope ad
 	}
 	const source = "upstream.pool"
 	d.Evidence = append(d.Evidence, adminapi.DiagnosisEvidence{Type: "observed", Source: source, Generation: target.Generation,
-		PoolHealth: &adminapi.DiagnosisPoolHealth{Members: got.health.Total, Dynamic: got.health.Dynamic, ProbeIntervalMs: got.health.Interval.Milliseconds()}})
+		PoolHealth: &adminapi.DiagnosisPoolHealth{
+			Members: got.health.Total, Dynamic: got.health.Dynamic, ProbeIntervalMs: got.health.Interval.Milliseconds(),
+			Fallback: DescribeUpstreamFallback(got.health.Fallback),
+		}})
+	if got.health.Fallback != nil {
+		d.Limitations = append(d.Limitations, "Fallback evidence describes prospective dispatch; the health conclusion applies only to the named pool.")
+		d.NextCheck.Docs = "docs/upstreams.md#dynamic-http-fallback"
+	}
 	now := time.Now()
 	d.Freshness.ObservedAt = adminapi.Timestamp(now)
 	var check *config.HealthCheckConfig

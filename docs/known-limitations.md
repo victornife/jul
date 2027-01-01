@@ -748,6 +748,11 @@ bound. L4 sessions have their separate shutdown owner and timeout policy.
   for IPv4/IPv6 EndpointSlice lists to withdraw all members on a successful
   zero-ready snapshot. Failed or ambiguous results do not authorize a
   withdrawal. Other providers still keep the installed set on empty answers.
+- **Named dynamic HTTP fallback is not general failover.** Only DNS A/AAAA
+  and Kubernetes HTTP primaries can use it, with one exclusive static pool.
+  Ordinary primary saturation and retries do not cross the boundary. See
+  [dynamic HTTP fallback](upstreams.md#dynamic-http-fallback) for trust and
+  protocol limits.
 
 ---
 

@@ -71,6 +71,31 @@ func TestAdmissionUnlimitedByDefault(t *testing.T) {
 	}
 }
 
+func TestAdmissionAbandonAfterPoolRetirementDoesNotReleaseAnotherRequest(t *testing.T) {
+	a := NewAdmission(mustPolicy(t, resilience.Options{MaxActiveRequests: 1, MaxPendingRequests: 1}))
+	if err := a.Acquire(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	w := &waiter{ch: make(chan struct{}, 1)}
+	w.elem = a.waiters.PushBack(w)
+	a.pending.Add(1)
+	a.mu.Unlock()
+	a.Retire()
+	// If cancellation wins the select against the retirement wake, the
+	// waiter was already dequeued but never owned an active slot.
+	if err := a.abandon(w, context.Canceled); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if got := a.Active(); got != 1 || a.Pending() != 0 {
+		t.Fatalf("canceled retired waiter changed active=%d pending=%d", got, a.Pending())
+	}
+	a.Release()
+	if got := a.Active(); got != 0 {
+		t.Fatalf("releasing the actual owner left %d slots active", got)
+	}
+}
+
 // TestAdmissionCapBoundary checks the exact boundary rather than a value well
 // past it: the limit is inclusive, and the first rejection is the limit+1th
 // request.

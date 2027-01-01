@@ -36,7 +36,10 @@ import { usePermission } from "@/auth/usePermission.ts";
 import { AdmissionFinding, PressureFinding } from "./PressureFinding.tsx";
 import { HTTP3Finding } from "./HTTP3Finding.tsx";
 import { LongLivedFinding } from "./LongLivedFinding.tsx";
-import { findingContextForAskJul, useDiagnosisHandoff } from "@/features/operations/diagnosisHandoff.ts";
+import {
+  findingContextForAskJul,
+  useDiagnosisHandoff,
+} from "@/features/operations/diagnosisHandoff.ts";
 import { setPendingDraft } from "@/lib/configDraftHandoff.ts";
 import { restoreRouteSelection } from "@/lib/routePatch.ts";
 import { previewPatchBatchDraft } from "@/lib/useRunPatchBatch.ts";
@@ -154,6 +157,12 @@ function EvidenceLine({
       <li>
         {pool.members} serving members ({pool.dynamic ? "discovered" : "static"}); probe interval{" "}
         {pool.probe_interval_ms} ms
+        {pool.fallback && (
+          <>
+            ; new dispatch policy: {pool.fallback.state.replaceAll("_", " ")} (fallback{" "}
+            <code>{pool.fallback.upstream}</code>), sampled {pool.fallback.observed_at}
+          </>
+        )}
       </li>
     );
   }
@@ -305,7 +314,8 @@ function Finding({
   const poolQuestion = d.scope.question === "upstream";
   const reloadQuestion = d.scope.question === "reload";
   const diskQuestion = d.scope.question === "disk";
-  const requestQuestion = d.scope.question !== "traffic" && allowsDiagnosisHandoff(d.scope.question);
+  const requestQuestion =
+    d.scope.question !== "traffic" && allowsDiagnosisHandoff(d.scope.question);
   const evidenceLabel = poolQuestion
     ? "Serving pool health"
     : reloadQuestion
@@ -318,11 +328,11 @@ function Finding({
             ? "Traffic-control evidence"
             : d.scope.question === "pacing_pool"
               ? "Observed pool activity"
-            : d.scope.question === "tls"
-              ? "Installed listener evidence"
-              : d.scope.question === "backend_tls"
-                ? "Installed backend evidence"
-                : "Observed request";
+              : d.scope.question === "tls"
+                ? "Installed listener evidence"
+                : d.scope.question === "backend_tls"
+                  ? "Installed backend evidence"
+                  : "Observed request";
   const isPolicy = (e: DiagnosisEvidence) => e.cache_policy !== undefined;
   const isDecision = (e: DiagnosisEvidence) => e.fact === "decision";
   const simulated = d.evidence.filter((e) => e.type === "simulated" && !isPolicy(e));
@@ -715,6 +725,12 @@ function DiscoveryFinding({ finding }: { readonly finding: Diagnosis }) {
         </p>
       ) : null}
       {d.recovered_at ? <p>Recovered at {d.recovered_at}.</p> : null}
+      {d.fallback && (
+        <p>
+          Fallback <code>{d.fallback.upstream}</code>; new dispatch policy:{" "}
+          {d.fallback.state.replaceAll("_", " ")}; sampled {d.fallback.observed_at}.
+        </p>
+      )}
       {d.membership ? (
         <>
           {d.membership.empty_installed_at && (
@@ -1770,8 +1786,8 @@ export function DiagnosePanel() {
           [...identity.permissions].sort(),
         ]);
   const previousIdentity = useRef(identityKey);
-  const [question, setQuestion] = useState<DiagnoseQuestion>(
-    () => (linkedPacing ? "pacing_pool" : handoffDiagnosis?.scope.question ?? "route"),
+  const [question, setQuestion] = useState<DiagnoseQuestion>(() =>
+    linkedPacing ? "pacing_pool" : (handoffDiagnosis?.scope.question ?? "route"),
   );
   const [selected, setSelected] = useState(linkedPacing || Boolean(handoffDiagnosis));
   const [pickerOpen, setPickerOpen] = useState(!linkedPacing && !handoffDiagnosis);
@@ -1831,7 +1847,9 @@ export function DiagnosePanel() {
   const [sentBoot, setSentBoot] = useState("");
   const [targetVersion, setTargetVersion] = useState("");
   const [targetBoot, setTargetBoot] = useState("");
-  const [finding, setFinding] = useState<Diagnosis | undefined>(() => linkedPacing ? undefined : handoffDiagnosis);
+  const [finding, setFinding] = useState<Diagnosis | undefined>(() =>
+    linkedPacing ? undefined : handoffDiagnosis,
+  );
   const [proposal, setProposal] = useState<RouteCorrectionProposal>();
   const [proposalIntent, setProposalIntent] = useState<ProposalIntent>();
   const [error, setError] = useState("");
@@ -2098,13 +2116,19 @@ export function DiagnosePanel() {
           setError("Diagnosis unavailable: the response answered a different question.");
           return;
         }
-        if (pacingPoolQuestion && (d.scope.pool !== input.pool || d.scope.pacing_direction !== input.pacing_direction)) {
+        if (
+          pacingPoolQuestion &&
+          (d.scope.pool !== input.pool || d.scope.pacing_direction !== input.pacing_direction)
+        ) {
           setError("Diagnosis unavailable: the response described a different pacing pool.");
           return;
         }
         setFinding(d);
-        if (allowsDiagnosisHandoff(question) && allowsDiagnosisHandoff(d.scope.question) &&
-            (question !== "traffic" || findingContextForAskJul(d)))
+        if (
+          allowsDiagnosisHandoff(question) &&
+          allowsDiagnosisHandoff(d.scope.question) &&
+          (question !== "traffic" || findingContextForAskJul(d))
+        )
           saveDiagnosis(d);
       }
     } catch (err) {
@@ -2442,8 +2466,8 @@ export function DiagnosePanel() {
           {pacingPoolQuestion ? (
             <>
               <p className="text-xs text-jul-muted sm:col-span-2">
-                Select one named pool and direction. This check needs observability:read and
-                does not read request history.
+                Select one named pool and direction. This check needs observability:read and does
+                not read request history.
               </p>
               {field("Pacing pool", "pacing-pool", pacingPool, setPacingPool)}
               <label className="flex flex-col gap-1 text-xs text-jul-muted">
@@ -2813,7 +2837,9 @@ export function DiagnosePanel() {
           <p role="status" className={loading ? undefined : "sr-only"}>
             {loading ? "Diagnosing…" : finding ? "Pool diagnosis ready." : ""}
           </p>
-        ) : loading ? <p role="status">Diagnosing…</p> : null}
+        ) : loading ? (
+          <p role="status">Diagnosing…</p>
+        ) : null}
         {error ? <p role="alert">{error}</p> : null}
         {finding ? (
           <Finding

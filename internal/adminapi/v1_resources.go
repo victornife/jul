@@ -133,6 +133,26 @@ type Upstream struct {
 	// ServingGroup is primary, standby or none; absent without standby members
 	// or before the runtime has reported on the pool.
 	ServingGroup string `json:"serving_group,omitempty"`
+	// FallbackUpstream is the configured fallback pool name, not dispatch
+	// evidence. The live observation is optional.
+	FallbackUpstream string            `json:"fallback_upstream,omitempty"`
+	Fallback         *UpstreamFallback `json:"fallback,omitempty"`
+}
+
+// UpstreamFallback is an observation of the choice for new dispatches. It
+// does not prove successful application traffic or bypass capacity limits.
+type UpstreamFallback struct {
+	Upstream string `json:"upstream"`
+	// State is primary, fallback, stabilizing, primary_probe,
+	// emergency_primary, or none.
+	State             string `json:"state"`
+	ObservedAt        string `json:"observed_at"`
+	ActivatedAt       string `json:"activated_at,omitempty"`
+	PrimaryReadySince string `json:"primary_ready_since,omitempty"`
+	// DiscoveryState separates installed membership from the most recent
+	// worker outcome. An error never establishes authoritative_empty.
+	DiscoveryState   string `json:"discovery_state"`
+	DiscoveryOutcome string `json:"discovery_outcome,omitempty"`
 }
 
 // UpstreamHash is an upstream's affinity-key policy (ADR 0021).

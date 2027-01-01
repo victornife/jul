@@ -294,8 +294,12 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 	kubernetesEmptyPools := 0
 	drainedMembers, drainedPools := 0, 0
 	standbyMembers, standbyPools := 0, 0
+	fallbackPools := 0
 	for i := range c.Upstreams {
 		up := &c.Upstreams[i]
+		if up.FallbackUpstream != "" {
+			fallbackPools++
+		}
 		drained, standby := 0, 0
 		for _, server := range up.Servers {
 			if server.Maintenance {
@@ -622,6 +626,7 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 		{Group: "Upstreams", Name: "Upstream pools", Active: len(c.Upstreams) > 0, Detail: countDetailIf(len(c.Upstreams), "pool")},
 		{Group: "Upstreams", Name: "Member maintenance", Active: drainedMembers > 0, Detail: drainDetail},
 		{Group: "Upstreams", Name: "Standby members", Active: standbyMembers > 0, Detail: standbyDetail},
+		{Group: "Upstreams", Name: "Dynamic HTTP fallback", Active: fallbackPools > 0, Detail: countDetailIf(fallbackPools, "configured pool pair")},
 		{Group: "Upstreams", Name: "Active health checks", Active: healthPools > 0, Detail: countDetailIf(healthPools, "pool")},
 		{Group: "Upstreams", Name: "Health probe headers / Host", Active: healthRequestPools > 0, Detail: countDetailIf(healthRequestPools, "pool")},
 		{Group: "Upstreams", Name: "WebSocket upstream HTTP/3", Active: s.deps.HTTP3Compiled && websocketH3Upstreams > 0, Detail: websocketH3UpstreamDetail(s.deps.HTTP3Compiled, websocketH3Upstreams)},

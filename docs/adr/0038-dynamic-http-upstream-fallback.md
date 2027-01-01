@@ -35,17 +35,22 @@ Choose a pool before the first backend attempt. Use the existing maintenance,
 active health and circuit admission gates; pool limits, per-member capacity,
 retry budgets and request-specific affinity do not establish pool eligibility.
 A selected pool that is saturated returns its normal admission outcome,
-without spilling to the other pool. Claim pool and member ownership before
-dispatch, checking publication and eligibility again after a queued grant.
+without spilling to the other pool. Reserve logical capacity before pacing;
+claim the member and recheck publication and eligibility after a queued
+grant and before dispatch. If the choice changed before this claim, transfer
+ownership only when the new pool has immediate capacity. Do not wait in a
+second queue while holding pacing resources.
 Retries stay within the initially admitted pool and obey the existing
 deadline, replay and budget rules. No application response or rejected retry
 can reroute that exchange across origins. Existing body and upgraded-session
 owners release their slots as before.
+Static fallback dispatch and retries use the handler generation's membership,
+so an exchange cannot reach a static member added by a later reload.
 
 | Observation at first dispatch | Group for new work |
 | --- | --- |
 | Eligible primary before fallback activation | Primary |
-| No eligible primary; eligible fallback | Fallback; mark activation |
+| No eligible primary; eligible fallback | Fallback; mark activation only on a successful claim |
 | Neither eligible | Normal unavailable response; no network attempt |
 | Fallback activated; recovered primary has not stabilized | Fallback |
 | Fallback activated; only half-open primary probes are eligible | Admit only existing circuit-authorized probes to primary |
@@ -58,7 +63,12 @@ or verdict. Membership and health/circuit publication must invalidate the
 continuous-eligibility interval even if no request observed an intervening
 loss. A paired claim must be ordered with that publication. Exhaustion of
 half-open probe slots affects eligibility; ordinary saturation does not.
-No timer wakes requests or creates synthetic probes.
+Paired dispatch advances an expired half-open period to cooldown using the
+existing circuit transition, even when every probe slot is still held.
+Readiness belongs to the primary pool as a whole; a publication with eligible
+members before and after does not reset it. No timer wakes requests or creates
+synthetic probes.
+Diagnostic reads do not activate or clear the guard.
 
 The relationship and stabilization state belong to the serving, process-local
 pool pair. Preserve the guard across unrelated reloads that retain the same
@@ -66,8 +76,16 @@ pair. Replacement, changing or removing the relation, rollback to a
 different pair, and process restart create a new boundary. A replacement
 discovery worker publishes only through the existing generation fence; its
 failure is not a transition in installed membership. Abort must not install
-candidate membership or reset live recovery. A superseded relation cannot
-admit new work; work already admitted retains ownership.
+candidate membership or reset live recovery. The old relation remains
+available until the handler publication handoff, then stops admitting new
+work. Changes to reused pools take effect together at that handoff, including
+static reserve maintenance and primary discovery reseeding. A worker
+revoked by an auxiliary egress change is fenced before the new policy is
+published; its last installed members remain available until cutover.
+Already-admitted work retains its pool, and permitted retries continue
+there until its handler generation retires; ordinary request-context and
+backend eligibility restrictions still apply. Retirement already observed
+at a retry decision cannot discard an otherwise relayable origin response.
 
 ### Discovery, trust and configuration authority
 

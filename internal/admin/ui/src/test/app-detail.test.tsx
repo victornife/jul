@@ -269,6 +269,33 @@ describe("AppDetail one-operation handoff", () => {
     expect(screen.getByText("standby")).toBeInTheDocument();
     expect(screen.getByText("standby — no primary is eligible")).toBeInTheDocument();
   });
+
+  it("distinguishes fallback stabilization from an unavailable runtime observation", () => {
+    const configured = { fallback_upstream: "maintenance-page" };
+    const closed = () => undefined;
+    const { rerender } = render(<AppDetail app={app(configured)} onClose={closed} />, {
+      wrapper: Wrapper,
+    });
+    expect(screen.getByText("maintenance-page")).toBeInTheDocument();
+    expect(screen.getByText("Unavailable")).toBeInTheDocument();
+
+    rerender(
+      <AppDetail
+        app={app({
+          ...configured,
+          fallback: {
+            upstream: "maintenance-page",
+            state: "stabilizing",
+            observed_at: "2027-01-01T00:00:01Z",
+            discovery_state: "worker",
+          },
+        })}
+        onClose={closed}
+      />,
+    );
+    expect(screen.getByText("Fallback eligible; primary recovery stabilizing")).toBeInTheDocument();
+    expect(screen.queryByText("Unavailable")).not.toBeInTheDocument();
+  });
 });
 
 describe("AppDetail WebSocket protocol", () => {
@@ -357,5 +384,14 @@ describe("AppDetail reference-aware deletion", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: "Remove App/upstream api?" })).toBeNull();
     expect(takePendingDraft()).toBeNull();
+  });
+
+  it("blocks deleting a fallback with no direct routes", () => {
+    render(<AppDetail app={app({ fallback_for: "dynamic-primary" })} onClose={() => undefined} />, {
+      wrapper: Wrapper,
+    });
+    expect(screen.getByRole("button", { name: "Delete App / upstream…" })).toBeDisabled();
+    expect(screen.getByText(/names this App as its fallback/)).toHaveTextContent("dynamic-primary");
+    expect(requests).toHaveLength(0);
   });
 });

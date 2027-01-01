@@ -4,6 +4,7 @@
  */
 
 import { z } from "zod";
+import { UpstreamFallbackSchema } from "./schemas.ts";
 
 export const DiagnosisTargetSchema = z.object({
   kind: z.string().optional(),
@@ -144,6 +145,7 @@ export const DiagnosisEvidenceSchema = z.object({
       members: z.number(),
       dynamic: z.boolean(),
       probe_interval_ms: z.number(),
+      fallback: UpstreamFallbackSchema.optional(),
     })
     .optional(),
   member_health: z
@@ -526,6 +528,7 @@ const DiagnosisDiscoverySchema = z.object({
   accepted_age_ms: z.number().optional(),
   accepted_membership_changed: z.boolean().optional(),
   recovered_at: z.string().optional(),
+  fallback: UpstreamFallbackSchema.optional(),
   membership: z
     .object({
       source: z.string(),

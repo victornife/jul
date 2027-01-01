@@ -246,6 +246,40 @@ func TestV1UpstreamByName(t *testing.T) {
 	}
 }
 
+func TestV1UpstreamFallbackRequiresMatchingRuntimeObservation(t *testing.T) {
+	cfg := &config.Config{Upstreams: []config.UpstreamConfig{{Name: "primary", FallbackUpstream: "reserve"}}}
+	live := &adminapi.UpstreamFallback{
+		Upstream: "reserve", State: "fallback", DiscoveryState: "authoritative_empty",
+		ObservedAt: "2027-01-01T00:00:01Z",
+	}
+	s := newTestServer(t, config.AdminConfig{}, Deps{
+		LoadConfig: func() (*config.Config, error) { return cfg, nil },
+		Upstreams:  func() []UpstreamStatus { return []UpstreamStatus{{Name: "primary", Fallback: live}} },
+	})
+	read := func() adminapi.Upstream {
+		return decodeInto[adminapi.UpstreamResponse](t, getV1(t, s, "/api/v1/upstreams/primary", "")).Upstream
+	}
+	if got := read(); got.FallbackUpstream != "reserve" || got.Fallback == nil || *got.Fallback != *live {
+		t.Fatalf("missing live observation: %+v", got)
+	}
+	live = &adminapi.UpstreamFallback{Upstream: "old-reserve"}
+	if got := read(); got.FallbackUpstream != "reserve" || got.Fallback != nil {
+		t.Fatalf("mismatched runtime data falsely reported: %+v", got)
+	}
+}
+
+func TestAppsProjectionIncludesFallbackDependencyWithoutDirectRoute(t *testing.T) {
+	cfg := &config.Config{Upstreams: []config.UpstreamConfig{
+		{Name: "primary", FallbackUpstream: "reserve"},
+		{Name: "reserve"},
+	}}
+	got := projectApps(cfg, nil)
+	if got[0].FallbackUpstream != "reserve" || got[0].FallbackFor != "" ||
+		got[1].FallbackFor != "primary" || len(got[1].RoutesUsing) != 0 {
+		t.Fatalf("incorrect reserve dependency: %+v", got)
+	}
+}
+
 // TestV1CollectionsDoNotPaginate is §24a's other half: history is the only
 // unbounded collection, and every other one returns in full because paginating
 // a route list would make an operator page through their own configuration.

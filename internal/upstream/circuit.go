@@ -168,6 +168,10 @@ func (a admission) ok() bool { return a.epoch != 0 }
 // candidates, and claiming a half-open probe slot for every candidate would
 // spend the allowance on backends that are then not chosen.
 func (c *circuit) eligible() bool {
+	return c.sampleEligibility(false, nil)
+}
+
+func (c *circuit) sampleEligibility(checkExpiry bool, notifications *[]func()) bool {
 	if c.closedEpoch.Load() != 0 {
 		return true
 	}
@@ -181,6 +185,17 @@ func (c *circuit) eligible() bool {
 	case phaseOpen:
 		return !c.now().Before(c.openUntil)
 	default:
+		if checkExpiry {
+			now := c.now()
+			if !now.Before(c.halfOpenUntil) {
+				if notifications != nil {
+					if notify := c.openLocked(now); notify != nil {
+						*notifications = append(*notifications, notify)
+					}
+				}
+				return false
+			}
+		}
 		return c.maxProbes <= 0 || c.probesInFlight < c.maxProbes
 	}
 }
@@ -188,8 +203,16 @@ func (c *circuit) eligible() bool {
 // admit claims the right to send one request, returning the generation it
 // belongs to. A zero admission means the circuit refused.
 func (c *circuit) admit() admission {
+	a, notify := c.admitQuiet()
+	if notify != nil {
+		notify()
+	}
+	return a
+}
+
+func (c *circuit) admitQuiet() (admission, func()) {
 	if epoch := c.closedEpoch.Load(); epoch != 0 {
-		return admission{epoch: epoch}
+		return admission{epoch: epoch}, nil
 	}
 
 	var notify func()
@@ -224,10 +247,7 @@ func (c *circuit) admit() admission {
 		}
 	}
 	c.mu.Unlock()
-	if notify != nil {
-		notify()
-	}
-	return res
+	return res, notify
 }
 
 // success records a completed request, reporting whether this call is the one
@@ -364,17 +384,22 @@ func (c *circuit) closeLocked() func() {
 // health checker uses it on a transition to healthy: an out-of-band prover of
 // liveness outranks stale traffic failures.
 func (c *circuit) forceClose() bool {
-	c.mu.Lock()
-	if c.phase == phaseClosed && c.fails.Load() == 0 {
-		c.mu.Unlock()
-		return false
-	}
-	notify := c.closeLocked()
-	c.mu.Unlock()
+	changed, notify := c.forceCloseQuiet()
 	if notify != nil {
 		notify()
 	}
-	return true
+	return changed
+}
+
+func (c *circuit) forceCloseQuiet() (bool, func()) {
+	c.mu.Lock()
+	if c.phase == phaseClosed && c.fails.Load() == 0 {
+		c.mu.Unlock()
+		return false, nil
+	}
+	notify := c.closeLocked()
+	c.mu.Unlock()
+	return true, notify
 }
 
 // state reports the operator-facing verdict.

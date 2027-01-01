@@ -406,6 +406,15 @@ func (f *HandlerFactory) Prepare(ctx context.Context, c *config.Config) (handler
 	f.moduleMu.Unlock()
 	f.publishInspectionRequirement(genID, gen.inspectionReq)
 
+	var poolCutover func(upstream.SnapshotMap, func())
+	handoff := server.RegisterHandlerCutover(ctx, func(snapshots upstream.SnapshotMap, publish func()) {
+		if poolCutover == nil {
+			publish()
+			return
+		}
+		defer f.mu.Unlock()
+		poolCutover(snapshots, publish)
+	})
 	committed := false
 	commitFn = func() (upstream.SnapshotMap, func()) {
 		if committed {
@@ -415,7 +424,11 @@ func (f *HandlerFactory) Prepare(ctx context.Context, c *config.Config) (handler
 			panic("cannot publish handler generation with borrowed plugins")
 		}
 		committed = true
-		retireHandlers := gen.Commit()
+		var commitPools func()
+		if handoff {
+			commitPools = func() { poolCutover = f.PoolReg.CommitForPublication() }
+		}
+		retireHandlers := gen.commit(commitPools)
 		f.livePluginSet = gen.pluginSet
 		if f.Cache != nil {
 			commitErr := f.Cache.CommitRoutePoliciesWithCutover(gen.cacheRoutePolicies, config.CacheCutoverMode(ctx))
@@ -454,7 +467,9 @@ func (f *HandlerFactory) Prepare(ctx context.Context, c *config.Config) (handler
 			commitTriage()
 			f.Metrics.SetHostLabel(c.Observability.Metrics.HostLabel)
 		}
-		f.mu.Unlock()
+		if poolCutover == nil {
+			f.mu.Unlock()
+		}
 		return snapshots, combineRetirement(retireHandlers, retiredEgress)
 	}
 	abortFn = func() {
@@ -668,6 +683,11 @@ func (f *HandlerFactory) buildHandlers(ctx context.Context, c *config.Config, ge
 			withoutName = tlsSource.ReloadTLSWithoutName()
 		}
 		loaded := server.LoadedHandlerInput{RouteID: reloadRouteID, Identity: identity, RootCAs: roots, TLSWithoutName: withoutName}
+		if source, ok := h.(interface {
+			FallbackReloadInputIdentity() (string, *x509.CertPool)
+		}); ok {
+			loaded.FallbackTLSIdentity, loaded.FallbackRootCAs = source.FallbackReloadInputIdentity()
+		}
 		if tlsSource, ok := h.(interface {
 			InstalledBackendTLS() *backendtls.TransportEvidence
 		}); ok && loc.RouteID != nil && !loc.Withdrawn {
@@ -1463,6 +1483,9 @@ func upstreamKeysUsed(c *config.Config, upstreams map[string]config.UpstreamConf
 			if loc.ProxyPass != "" {
 				if u, err := url.Parse(loc.ProxyPass); err == nil && u.Host != "" {
 					add(u.Host, u.Scheme)
+					if fallback := upstreams[u.Host].FallbackUpstream; fallback != "" {
+						add(fallback, u.Scheme)
+					}
 				}
 			}
 			if loc.GRPCTranscode != nil && loc.GRPCTranscode.Target != "" {

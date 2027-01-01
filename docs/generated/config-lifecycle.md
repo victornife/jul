@@ -17,11 +17,11 @@ are deterministic renderings of it. Conceptual reload behavior is described in
 
 | Measure | Count |
 | --- | --- |
-| Schema paths (containers included) | 605 |
-| Schema leaves (configurable values) | 505 |
-| Registry entries | 505 |
+| Schema paths (containers included) | 606 |
+| Schema leaves (configurable values) | 506 |
+| Registry entries | 506 |
 | Startup-consumed entries | 49 |
-| Class `hot_reload` | 443 |
+| Class `hot_reload` | 444 |
 | Class `restart_required` | 49 |
 | Class `new_listener_only` | 7 |
 | Class `ignored_deprecated` | 4 |
@@ -568,6 +568,7 @@ value is compared as a digest so no secret material leaves the process.
 | `upstreams.*.discovery.target` | `hot_reload` | `discovery` | — | the per-pool discovery refresher is restarted with the pool on each successful reload |
 | `upstreams.*.discovery.type` | `hot_reload` | `discovery` | — | the per-pool discovery refresher is restarted with the pool on each successful reload |
 | `upstreams.*.fail_timeout` | `hot_reload` | `resilience` | — | the bound is retuned on each backend in place while circuit state, the failure count and any half-open probe already in flight are preserved: rebuilding the breaker would forget which backends are currently out of rotation, and a reload during an incident would put every one of them back under full load at once |
+| `upstreams.*.fallback_upstream` | `hot_reload` | `upstream` | — | the upstream registry stages and swaps pools on each successful reload |
 | `upstreams.*.hash.algorithm` | `hot_reload` | `upstream` | — | the upstream registry stages and swaps pools on each successful reload |
 | `upstreams.*.hash.fallback` | `hot_reload` | `upstream` | — | the upstream registry stages and swaps pools on each successful reload |
 | `upstreams.*.hash.key` | `hot_reload` | `upstream` | — | the upstream registry stages and swaps pools on each successful reload |

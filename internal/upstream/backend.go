@@ -225,17 +225,36 @@ func (b *Backend) Identity() BackendIdentity {
 // otherwise Jul would probe with real user requests a backend it already knows
 // is down.
 func (b *Backend) available(int64) bool {
-	return !b.maintenance.Load() && b.activeHealthy.Load() && b.circuit.eligible()
+	return b.healthEligible() && b.circuit.eligible()
+}
+
+func (b *Backend) healthEligible() bool {
+	return !b.maintenance.Load() && b.activeHealthy.Load()
+}
+
+func (b *Backend) dispatchEligible(notifications *[]func()) bool {
+	return b.healthEligible() && b.circuit.sampleEligibility(true, notifications)
 }
 
 // admit claims the right to send one request to this backend, returning the
 // generation that authorised it. An invalid Attempt means the circuit refused,
 // which happens when the probe allowance was taken between the filter and here.
 func (b *Backend) admit() (Attempt, bool) {
+	return b.admitWithNotifications(nil)
+}
+
+func (b *Backend) admitWithNotifications(notifications *[]func()) (Attempt, bool) {
 	if b.maintenance.Load() || !b.activeHealthy.Load() {
 		return Attempt{}, false
 	}
-	adm := b.circuit.admit()
+	adm, notify := b.circuit.admitQuiet()
+	if notify != nil {
+		if notifications == nil {
+			notify()
+		} else {
+			*notifications = append(*notifications, notify)
+		}
+	}
 	if !adm.ok() {
 		return Attempt{}, false
 	}

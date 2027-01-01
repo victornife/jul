@@ -88,9 +88,17 @@ export function AppResilience({ name }: { readonly name: string }) {
                   : `${String(pool.retry_budget.remaining)} remaining (${String(pool.retry_budget.percent)}%)`}
               </dd>
               <dt>Application retry statuses (pool default)</dt>
-              <dd>{pool.limits.retry_on?.length ? pool.limits.retry_on.join(", ") : "none (transport only)"}</dd>
+              <dd>
+                {pool.limits.retry_on?.length
+                  ? pool.limits.retry_on.join(", ")
+                  : "none (transport only)"}
+              </dd>
               <dt>Application circuit statuses</dt>
-              <dd>{pool.limits.circuit_on?.length ? pool.limits.circuit_on.join(", ") : "none (transport only)"}</dd>
+              <dd>
+                {pool.limits.circuit_on?.length
+                  ? pool.limits.circuit_on.join(", ")
+                  : "none (transport only)"}
+              </dd>
               <dt>Circuit threshold</dt>
               <dd>{pool.limits.circuit_max_fails} failures</dd>
               <dt>Circuit cooldown</dt>
@@ -350,7 +358,8 @@ function AppDangerZone({ app }: { readonly app: AppProjection }) {
   const [preview, setPreview] = useState<PendingPatchDraft | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const references = app.routes_using ?? [];
-  const blocked = references.length > 0;
+  const fallbackFor = app.fallback_for;
+  const blocked = references.length > 0 || Boolean(fallbackFor);
   const shownReferences = references.slice(0, 8);
   const remainingReferences = references.length - shownReferences.length;
   const error = localError ?? describePatchBatchError(batch.error);
@@ -358,7 +367,7 @@ function AppDangerZone({ app }: { readonly app: AppProjection }) {
 
   useEffect(() => {
     setPreview(null);
-  }, [app.name, referenceKey]);
+  }, [app.name, referenceKey, fallbackFor]);
 
   async function previewDeletion(): Promise<void> {
     if (!canWrite || blocked) return;
@@ -390,7 +399,7 @@ function AppDangerZone({ app }: { readonly app: AppProjection }) {
         </p>
       </div>
 
-      {blocked && (
+      {references.length > 0 && (
         <div className="space-y-2 rounded-md border border-jul-warning/40 bg-jul-warning/10 p-3">
           <p className="text-xs text-jul-text">
             Delete is blocked because {references.length} projected{" "}
@@ -410,6 +419,12 @@ function AppDangerZone({ app }: { readonly app: AppProjection }) {
             Open Routes to repoint dependencies →
           </Link>
         </div>
+      )}
+      {fallbackFor && (
+        <p className="rounded-md border border-jul-warning/40 bg-jul-warning/10 p-3 text-xs text-jul-text">
+          Delete is blocked because <span className="font-mono">{fallbackFor}</span> names this App
+          as its fallback. Remove or repoint that reference in Configuration first.
+        </p>
       )}
 
       <button
@@ -445,6 +460,15 @@ const SERVING_GROUP_LABEL = {
   primary: "primary members",
   standby: "standby — no primary is eligible",
   none: "none — no member is eligible",
+} as const;
+
+const FALLBACK_STATE_LABEL = {
+  primary: "Primary eligible",
+  fallback: "Fallback eligible; primary unavailable",
+  stabilizing: "Fallback eligible; primary recovery stabilizing",
+  primary_probe: "Primary recovery probe eligible",
+  emergency_primary: "Primary eligible during stabilization; fallback unavailable",
+  none: "Neither pool eligible",
 } as const;
 
 export interface AppDetailProps {
@@ -565,6 +589,24 @@ export function AppDetail({ app, onClose }: AppDetailProps) {
           <Row label="Backends" value={backendsValue} />
           {app.serving_group && (
             <Row label="Serving group" value={SERVING_GROUP_LABEL[app.serving_group]} />
+          )}
+          {app.fallback_upstream && (
+            <>
+              <Row label="Configured fallback" value={app.fallback_upstream} />
+              <Row
+                label="New dispatch policy"
+                value={app.fallback ? FALLBACK_STATE_LABEL[app.fallback.state] : "Unavailable"}
+              />
+              {app.fallback && (
+                <>
+                  <Row
+                    label="Installed primary discovery"
+                    value={app.fallback.discovery_state.replaceAll("_", " ")}
+                  />
+                  <Row label="Policy observed at" value={app.fallback.observed_at} />
+                </>
+              )}
+            </>
           )}
           <Row
             label="Health checks"
