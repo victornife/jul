@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -181,6 +182,47 @@ func TestDiagnoseUpstreamUsesBoundPoolEvidence(t *testing.T) {
 				t.Fatal("upstream finding must not be accepted for Ask Jul handoff")
 			}
 		})
+	}
+}
+
+func TestDiagnoseUpstreamReportsFallbackWithoutReplacingPoolConclusion(t *testing.T) {
+	f := newDiagnoseFixture()
+	f.cfg.Upstreams = []config.UpstreamConfig{
+		{Name: "origin", FallbackUpstream: "reserve", Discovery: &config.DiscoveryConfig{Type: "kubernetes"}},
+		{Name: "reserve", Servers: []config.UpstreamServer{{Address: "127.0.0.1:18084"}}},
+	}
+	observed := f.activated.Add(30 * time.Second).UTC().Truncate(time.Second)
+	activated := observed.Add(-time.Second)
+	live := &upstream.FallbackStatus{
+		Upstream: "reserve", State: "fallback", ObservedAt: observed, ActivatedAt: activated,
+		DiscoveryState: "authoritative_empty", DiscoveryOutcome: upstream.DiscoveryAcceptedEmpty,
+	}
+	deps := f.deps()
+	deps.PoolHealth = func(_ uint64, _ upstream.PoolSnapshotKey, _ int) (upstream.PoolHealth, bool, func() bool) {
+		return upstream.PoolHealth{Dynamic: true, Fallback: live}, true, func() bool { return true }
+	}
+	s := newTestServer(t, config.AdminConfig{}, deps)
+	const body = `{"question":"upstream","pool":"origin"}`
+	code, d, _ := diagnoseRequest(t, s, body, t.Context())
+	if code != http.StatusOK || d.Code != adminapi.DiagnosisUpstreamNoEligible ||
+		d.Conclusion != adminapi.ConclusionObserved || d.Scope.Pool != "origin" {
+		t.Fatalf("fallback eligibility replaced the primary's health conclusion: %d %+v", code, d)
+	}
+	if len(d.Evidence) != 1 || d.Evidence[0].PoolHealth == nil {
+		t.Fatalf("expected only pool evidence for the empty primary: %+v", d.Evidence)
+	}
+	pool := d.Evidence[0].PoolHealth
+	want := adminapi.UpstreamFallback{
+		Upstream: "reserve", State: "fallback",
+		ObservedAt: observed.Format(time.RFC3339), ActivatedAt: activated.Format(time.RFC3339),
+		DiscoveryState: "authoritative_empty", DiscoveryOutcome: "accepted_empty",
+	}
+	if !pool.Dynamic || pool.Members != 0 || pool.Fallback == nil || *pool.Fallback != want {
+		t.Fatalf("incorrect installed-empty and prospective dispatch evidence: %+v, fallback=%+v", pool, pool.Fallback)
+	}
+	if d.NextCheck.Docs != "docs/upstreams.md#dynamic-http-fallback" ||
+		!slices.ContainsFunc(d.Limitations, func(s string) bool { return strings.Contains(s, "prospective dispatch") }) {
+		t.Fatalf("missing safe interpretation or operator guidance: %+v", d)
 	}
 }
 
