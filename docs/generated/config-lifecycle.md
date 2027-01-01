@@ -17,11 +17,11 @@ are deterministic renderings of it. Conceptual reload behavior is described in
 
 | Measure | Count |
 | --- | --- |
-| Schema paths (containers included) | 602 |
-| Schema leaves (configurable values) | 502 |
-| Registry entries | 502 |
+| Schema paths (containers included) | 605 |
+| Schema leaves (configurable values) | 505 |
+| Registry entries | 505 |
 | Startup-consumed entries | 49 |
-| Class `hot_reload` | 440 |
+| Class `hot_reload` | 443 |
 | Class `restart_required` | 49 |
 | Class `new_listener_only` | 7 |
 | Class `ignored_deprecated` | 4 |
@@ -557,6 +557,7 @@ value is compared as a digest so no secret material leaves the process.
 | `upstreams.*.discovery.consul.tls.server_name` | `hot_reload` | `backend_tls` | — | the resolved policy is part of the pool's identity, so a changed policy — including a certificate rotated in place — rebuilds the pool and its probe client on the next successful reload |
 | `upstreams.*.discovery.consul.token` | `hot_reload` | `discovery` | digest | the per-pool discovery refresher is restarted with the pool on each successful reload |
 | `upstreams.*.discovery.kubernetes.api_server` | `hot_reload` | `discovery` | — | the per-pool discovery refresher is restarted with the pool on each successful reload |
+| `upstreams.*.discovery.kubernetes.authoritative_empty` | `hot_reload` | `discovery` | — | the per-pool discovery refresher is restarted with the pool on each successful reload |
 | `upstreams.*.discovery.kubernetes.ca_file` | `hot_reload` | `discovery` | — | the per-pool discovery refresher is restarted with the pool on each successful reload |
 | `upstreams.*.discovery.kubernetes.insecure_skip_tls_verify` | `hot_reload` | `discovery` | — | the per-pool discovery refresher is restarted with the pool on each successful reload |
 | `upstreams.*.discovery.kubernetes.namespace` | `hot_reload` | `discovery` | — | the per-pool discovery refresher is restarted with the pool on each successful reload |
@@ -601,6 +602,8 @@ value is compared as a digest so no secret material leaves the process.
 | `upstreams.*.resilience.retry_deadline` | `hot_reload` | `resilience` | — | the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent |
 | `upstreams.*.resilience.retry_on` | `hot_reload` | `resilience` | — | the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent |
 | `upstreams.*.servers.*.address` | `hot_reload` | `upstream` | — | the upstream registry stages and swaps pools on each successful reload |
+| `upstreams.*.servers.*.backup` | `hot_reload` | `upstream` | — | the upstream registry stages and swaps pools on each successful reload |
+| `upstreams.*.servers.*.maintenance` | `hot_reload` | `upstream` | — | the upstream registry stages and swaps pools on each successful reload |
 | `upstreams.*.servers.*.weight` | `hot_reload` | `upstream` | — | the upstream registry stages and swaps pools on each successful reload |
 | `upstreams.*.strategy` | `hot_reload` | `upstream` | — | the upstream registry stages and swaps pools on each successful reload |
 | `upstreams.*.websocket_upstream_protocol` | `hot_reload` | `proxy_pass` | — | the handler tree is rebuilt from the effective config on each successful reload |

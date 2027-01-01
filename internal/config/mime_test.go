@@ -109,7 +109,7 @@ func TestExpirationValidation(t *testing.T) {
 	} {
 		d := Duration(tc.duration)
 		loc := LocationConfig{Expires: &d, CacheControl: tc.cc, Root: "/tmp", Match: MatchConfig{Type: "prefix", Path: "/"}}
-		errs := validateLocation(loc, "test", nil, nil)
+		errs := validateLocation(loc, "test", nil, nil, true)
 		if (len(errs) == 0) != tc.valid {
 			t.Fatalf("%+v: %v", tc, errs)
 		}

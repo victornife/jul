@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -172,10 +173,31 @@ func validateUpstreamValues(c UpstreamConfig, where string) []error {
 	if err := validateNonNegativeDuration(where+".fail_timeout", c.FailTimeout); err != nil {
 		errs = append(errs, err)
 	}
+	addresses := make(map[string]int, len(c.Servers))
+	for _, server := range c.Servers {
+		addresses[server.Address]++
+	}
 	for i, server := range c.Servers {
 		if err := validateNonNegativeInt(fmt.Sprintf("%s.servers[%d].weight", where, i), server.Weight); err != nil {
 			errs = append(errs, err)
 		}
+		// Discovery replaces the member set, so intent written on a seed would
+		// silently stop applying at the first refresh.
+		if server.Maintenance && discoveryEnabled(c.Discovery) {
+			errs = append(errs, fmt.Errorf("%s.servers[%d]: maintenance is supported for static members only, not with [upstreams.discovery]", where, i))
+		}
+		if server.Maintenance && addresses[server.Address] > 1 {
+			errs = append(errs, fmt.Errorf("%s.servers[%d]: maintenance needs a member address that is listed once", where, i))
+		}
+		if server.Backup && discoveryEnabled(c.Discovery) {
+			errs = append(errs, fmt.Errorf("%s.servers[%d]: backup is supported for static members only, not with [upstreams.discovery]", where, i))
+		}
+		if server.Backup && addresses[server.Address] > 1 {
+			errs = append(errs, fmt.Errorf("%s.servers[%d]: backup needs a member address that is listed once", where, i))
+		}
+	}
+	if len(c.Servers) > 0 && !slices.ContainsFunc(c.Servers, func(s UpstreamServer) bool { return !s.Backup }) {
+		errs = append(errs, fmt.Errorf("%s.servers: at least one member must not be backup", where))
 	}
 	return errs
 }

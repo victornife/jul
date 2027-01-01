@@ -105,6 +105,32 @@ func (r *Router) ExplainListener(addr, host string, req *http.Request) Explanati
 	return explainServer(srv, req)
 }
 
+// SelectListener reports declaration coordinates for an ordinary HTTP request
+// without tracing rejected candidates, applying rewrites, or mutating req.
+// A missing server or application location has index -1. policyOnly denotes
+// the HEAD fallback that would run pacing policy without an application match.
+func (r *Router) SelectListener(addr string, req *http.Request) (serverIndex, locationIndex int, policyOnly bool) {
+	ar := r.byAddr[addr]
+	if ar == nil {
+		return -1, -1, false
+	}
+	srv, _ := ar.match(req.Host)
+	if srv == nil {
+		return -1, -1, false
+	}
+	if srv.redirectHTTPS != 0 && req.TLS == nil {
+		return srv.index, -1, false
+	}
+	request := *req
+	u := *req.URL
+	request.URL = &u
+	canonicalizeRequest(&request)
+	if loc := srv.selectLocation(&request); loc != nil {
+		return srv.index, loc.index, false
+	}
+	return srv.index, -1, srv.headPacingRefusal(&request, u.Path, nil) != nil
+}
+
 // ListenersForHost returns, sorted, every listen address that would accept a
 // request for host, by server_name or as the address's default server.
 func (r *Router) ListenersForHost(host string) []string {

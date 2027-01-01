@@ -21,7 +21,7 @@ it. Conceptual explanations, operating guidance and examples stay in
 > may pass `jul check` while `jul lint` reports an error-severity finding —
 > lint policy is never converted into structural invalidity.
 
-Coverage: 502 configurable leaves.
+Coverage: 505 configurable leaves.
 
 ## `admin.audit_log_file` {#admin-audit_log_file}
 
@@ -5847,6 +5847,21 @@ APIServer overrides the API server base URL (default from the in-cluster KUBERNE
 | Why | the per-pool discovery refresher is restarted with the pool on each successful reload |
 | Requires | `kubernetes` |
 
+## `upstreams.*.discovery.kubernetes.authoritative_empty` {#upstreams-x-discovery-kubernetes-authoritative_empty}
+
+AuthoritativeEmpty withdraws serving membership and any configured seed when a complete, validated Kubernetes snapshot has no ready targets.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `discovery` |
+| Why | the per-pool discovery refresher is restarted with the pool on each successful reload |
+| Requires | `kubernetes` |
+| Constraint | true requires Kubernetes discovery |
+| Zero/empty semantics | omitted/false retains installed membership when no targets are returned |
+| Active when | Kubernetes discovery |
+
 ## `upstreams.*.discovery.kubernetes.ca_file` {#upstreams-x-discovery-kubernetes-ca_file}
 
 CAFile overrides the API server CA bundle (default: the mounted service-account CA).
@@ -6444,6 +6459,28 @@ Address is the backend's host:port (or unix socket path).
 | | |
 | --- | --- |
 | Type | `string` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `upstream` |
+| Why | the upstream registry stages and swaps pools on each successful reload |
+
+## `upstreams.*.servers.*.backup` {#upstreams-x-servers-x-backup}
+
+Backup makes the member a standby: it is selected only when no primary (non-backup) member is eligible.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Lifecycle | `hot_reload` |
+| Subsystem | `upstream` |
+| Why | the upstream registry stages and swaps pools on each successful reload |
+
+## `upstreams.*.servers.*.maintenance` {#upstreams-x-servers-x-maintenance}
+
+Maintenance withdraws the member from new selections while its admitted exchanges finish.
+
+| | |
+| --- | --- |
+| Type | `bool` |
 | Lifecycle | `hot_reload` |
 | Subsystem | `upstream` |
 | Why | the upstream registry stages and swaps pools on each successful reload |

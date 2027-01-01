@@ -1,0 +1,19 @@
+# Kubernetes API access must allow listing EndpointSlices in the namespace.
+# Validate: jul check --config testdata/discovery-kubernetes-empty.toml
+# Serve using a kubernetes-tagged build and the in-cluster API credentials.
+[[servers]]
+listen = "127.0.0.1:8080"
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  proxy_pass = "http://catalog"
+
+[[upstreams]]
+name = "catalog"
+  [upstreams.discovery]
+  type = "kubernetes"
+  refresh = "15s"
+    [upstreams.discovery.kubernetes]
+    namespace = "default"
+    service = "catalog"
+    port = "http"
+    authoritative_empty = true

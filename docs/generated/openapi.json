@@ -10209,6 +10209,9 @@
                     "type": "integer",
                     "format": "int64"
                   },
+                  "empty_installed_at": {
+                    "type": "string"
+                  },
                   "ordinary_eligible": {
                     "type": "integer",
                     "format": "int64"
@@ -11860,10 +11863,16 @@
               "backend": {
                 "type": "string"
               },
+              "backup": {
+                "type": "boolean"
+              },
               "circuit": {
                 "type": "string"
               },
               "eligible": {
+                "type": "boolean"
+              },
+              "maintenance": {
                 "type": "boolean"
               },
               "probe_direct_fail_since": {
@@ -13595,6 +13604,9 @@
                         "api_server": {
                           "type": "string"
                         },
+                        "authoritative_empty": {
+                          "type": "boolean"
+                        },
                         "ca_file": {
                           "type": "string"
                         },
@@ -13806,6 +13818,9 @@
                 "location_index": {
                   "type": "integer",
                   "format": "int64"
+                },
+                "maintenance": {
+                  "type": "boolean"
                 },
                 "match_ordinal": {
                   "type": "integer",
@@ -18893,6 +18908,9 @@
           "name": {
             "type": "string"
           },
+          "serving_group": {
+            "type": "string"
+          },
           "strategy": {
             "type": "string"
           }
@@ -18908,6 +18926,9 @@
         "properties": {
           "address": {
             "type": "string"
+          },
+          "backup": {
+            "type": "boolean"
           },
           "in_flight": {
             "type": "integer",

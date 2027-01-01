@@ -1,0 +1,17 @@
+# Member maintenance: 127.0.0.1:9001 receives no new requests while admitted
+# exchanges finish. Remove "maintenance" and reload to return it to rotation.
+# See docs/upstreams.md#member-maintenance.
+
+[[servers]]
+listen = ":8080"
+
+  [[servers.locations]]
+  match = { type = "prefix", path = "/" }
+  proxy_pass = "http://app"
+
+[[upstreams]]
+name = "app"
+servers = [
+  "127.0.0.1:9001 maintenance",
+  "127.0.0.1:9002",
+]

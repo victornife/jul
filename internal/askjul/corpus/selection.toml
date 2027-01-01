@@ -86,6 +86,12 @@ heading = "Kubernetes"
 capabilities = ["kubernetes"]
 
 [[topics]]
+id = "discovery-kubernetes-authoritative-empty"
+source = "docs/service-discovery.md"
+heading = "Authoritative empty membership"
+capabilities = ["kubernetes"]
+
+[[topics]]
 id = "discovery-hot-reload"
 source = "docs/service-discovery.md"
 heading = "Hot reload"
@@ -665,6 +671,8 @@ exclude = [
 source = "docs/cli.md"
 prefix = "cli"
 exclude = [
+  # The candidate-only fixture contract lives in the operator guide.
+  "`jul route-assert`",
   "`jul ask`",
   "`jul lint`",
   "`jul fmt`",
@@ -795,6 +803,8 @@ prefix = "upstreams"
 split = ["Retry", "Admission and overload control"]
 exclude = [
   "Contents",
+  "Member maintenance",
+  "Primary and standby members",
   "Requests versus sockets",
   "Passive-health attribution",
   "Reload",

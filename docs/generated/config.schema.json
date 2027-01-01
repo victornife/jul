@@ -3494,6 +3494,14 @@
                       "kubernetes"
                     ]
                   },
+                  "authoritative_empty": {
+                    "description": "AuthoritativeEmpty withdraws serving membership and any configured seed when a complete, validated Kubernetes snapshot has no ready targets",
+                    "type": "boolean",
+                    "x-jul-capability": [
+                      "kubernetes"
+                    ],
+                    "x-jul-constraint": "true requires Kubernetes discovery"
+                  },
                   "ca_file": {
                     "description": "CAFile overrides the API server CA bundle (default: the mounted service-account CA)",
                     "type": "string",
@@ -3844,6 +3852,14 @@
                     "address": {
                       "description": "Address is the backend's host:port (or unix socket path)",
                       "type": "string"
+                    },
+                    "backup": {
+                      "description": "Backup makes the member a standby: it is selected only when no primary (non-backup) member is eligible",
+                      "type": "boolean"
+                    },
+                    "maintenance": {
+                      "description": "Maintenance withdraws the member from new selections while its admitted exchanges finish",
+                      "type": "boolean"
                     },
                     "weight": {
                       "description": "Weight biases backend selection under weighted-round-robin; higher values receive proportionally more requests",

@@ -5,6 +5,8 @@ package config
 
 import (
 	"bytes"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -155,6 +157,64 @@ func TestUpstreamServerMarshalTextWithWeight(t *testing.T) {
 	}
 }
 
+func TestUpstreamServerMaintenanceOption(t *testing.T) {
+	var u UpstreamServer
+	if err := u.UnmarshalText([]byte("127.0.0.1:3000 maintenance weight=5")); err != nil {
+		t.Fatal(err)
+	}
+	if want := (UpstreamServer{Address: "127.0.0.1:3000", Weight: 5, Maintenance: true}); u != want {
+		t.Fatalf("parsed %+v, want %+v", u, want)
+	}
+	if b, _ := u.MarshalText(); string(b) != "127.0.0.1:3000 weight=5 maintenance" {
+		t.Fatalf("marshal = %q", b)
+	}
+
+	member := UpstreamServer{Address: "127.0.0.1:3000", Maintenance: true}
+	for name, tc := range map[string]struct {
+		up   UpstreamConfig
+		want string
+	}{
+		"static":    {up: UpstreamConfig{Servers: []UpstreamServer{member}}},
+		"discovery": {up: UpstreamConfig{Servers: []UpstreamServer{member}, Discovery: &DiscoveryConfig{Type: "dns"}}, want: "static members only"},
+		"duplicate": {up: UpstreamConfig{Servers: []UpstreamServer{member, {Address: member.Address}}}, want: "listed once"},
+	} {
+		got := errors.Join(validateUpstreamValues(tc.up, "upstreams[0]")...)
+		if (got == nil) != (tc.want == "") || (got != nil && !strings.Contains(got.Error(), tc.want)) {
+			t.Errorf("%s: error = %v, want %q", name, got, tc.want)
+		}
+	}
+}
+
+func TestUpstreamServerBackupOption(t *testing.T) {
+	var u UpstreamServer
+	if err := u.UnmarshalText([]byte("127.0.0.1:3000 backup maintenance weight=5")); err != nil {
+		t.Fatal(err)
+	}
+	if want := (UpstreamServer{Address: "127.0.0.1:3000", Weight: 5, Maintenance: true, Backup: true}); u != want {
+		t.Fatalf("parsed %+v, want %+v", u, want)
+	}
+	if b, _ := u.MarshalText(); string(b) != "127.0.0.1:3000 weight=5 backup maintenance" {
+		t.Fatalf("marshal = %q", b)
+	}
+
+	primary := UpstreamServer{Address: "127.0.0.1:3000"}
+	standby := UpstreamServer{Address: "127.0.0.1:3001", Backup: true}
+	for name, tc := range map[string]struct {
+		up   UpstreamConfig
+		want string
+	}{
+		"static":     {up: UpstreamConfig{Servers: []UpstreamServer{primary, standby}}},
+		"discovery":  {up: UpstreamConfig{Servers: []UpstreamServer{primary, standby}, Discovery: &DiscoveryConfig{Type: "dns"}}, want: "static members only"},
+		"duplicate":  {up: UpstreamConfig{Servers: []UpstreamServer{standby, {Address: standby.Address}}}, want: "listed once"},
+		"no primary": {up: UpstreamConfig{Servers: []UpstreamServer{standby}}, want: "must not be backup"},
+	} {
+		got := errors.Join(validateUpstreamValues(tc.up, "upstreams[0]")...)
+		if (got == nil) != (tc.want == "") || (got != nil && !strings.Contains(got.Error(), tc.want)) {
+			t.Errorf("%s: error = %v, want %q", name, got, tc.want)
+		}
+	}
+}
+
 func TestUpstreamServerRoundTrip(t *testing.T) {
 	cases := []string{
 		"127.0.0.1:3000",
@@ -173,6 +233,58 @@ func TestUpstreamServerRoundTrip(t *testing.T) {
 		}
 		if u.Address != reparsed.Address || u.Weight != reparsed.Weight {
 			t.Fatalf("round-trip mismatch for %q", c)
+		}
+	}
+}
+
+func TestMemberIntentRejectsUnqualifiedConsumers(t *testing.T) {
+	for _, role := range []string{"maintenance", "backup", ""} {
+		for _, tc := range []struct{ name, consumer string }{
+			{"HTTP", `[[servers]]
+listen = "127.0.0.1:8080"
+[[servers.locations]]
+proxy_pass = "http://api"`},
+			{"TCP", `[[stream]]
+listen = "127.0.0.1:9000"
+proxy_pass = "api"`},
+			{"SNI", `[[stream]]
+listen = "127.0.0.1:9000"
+sni_routes = {"example.com" = "api"}`},
+			{"ALPN", `[[stream]]
+listen = "127.0.0.1:9000"
+alpn_routes = [{server_name="*",protocols=["h2"],proxy_pass="api"}]`},
+			{"FastCGI", `[[servers]]
+listen = "127.0.0.1:8080"
+[[servers.locations]]
+fastcgi_pass = "api"`},
+			{"uWSGI", `[[servers]]
+listen = "127.0.0.1:8080"
+[[servers.locations]]
+uwsgi_pass = "api"`},
+			{"transcode", `[[servers]]
+listen = "127.0.0.1:8080"
+[[servers.locations]]
+[servers.locations.grpc_transcode]
+target = "api"`},
+		} {
+			t.Run(role+"/"+tc.name, func(t *testing.T) {
+				suffix := ""
+				if role != "" {
+					suffix = " " + role
+				}
+				cfg, err := Parse([]byte(`[[upstreams]]
+name="api"
+servers=["127.0.0.1:9001` + suffix + `","127.0.0.1:9002"]
+` + tc.consumer))
+				if err != nil {
+					t.Fatal(err)
+				}
+				errs := validateMemberIntentConsumers(cfg)
+				want := role != "" && tc.name != "HTTP"
+				if (len(errs) > 0) != want {
+					t.Fatalf("errors=%v want rejection=%t", errs, want)
+				}
+			})
 		}
 	}
 }

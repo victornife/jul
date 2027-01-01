@@ -18,7 +18,7 @@ const endpoint = "/api/v1/diagnose";
 const name = "fixture-discovery.test";
 const addresses = ["127.0.0.2", "127.0.0.3"] as const;
 const marker = "fixture-private-provider-token";
-type Mode = "failed" | "empty" | "a" | "b";
+type Mode = "failed" | "empty" | "pagination-error" | "permission-denied" | "a" | "b";
 
 async function bind(server: Server, host = "127.0.0.1", port = 0) {
   const listening = once(server, "listening");
@@ -52,8 +52,10 @@ function stable(d: Diagnosis) {
   };
 }
 
-for (const provider of ["dns", "dns_srv", "consul", "kubernetes", "lean"] as const) {
-  test(`Discovery Diagnose follows real ${provider} refreshes and serving membership`, async ({ page }) => {
+for (const lane of ["dns", "dns_srv", "consul", "kubernetes", "kubernetes-authoritative-empty", "lean"] as const) {
+  const provider = lane === "kubernetes-authoritative-empty" ? "kubernetes" : lane;
+  const authoritativeEmpty = lane === "kubernetes-authoritative-empty";
+  test(`Discovery Diagnose follows real ${lane} refreshes and serving membership`, async ({ page }) => {
     test.setTimeout(150_000);
     const root = resolve(import.meta.dirname, "../../../..");
     const cli = process.env.JUL_DISCOVERY_LEAN_BIN;
@@ -70,7 +72,7 @@ for (const provider of ["dns", "dns_srv", "consul", "kubernetes", "lean"] as con
     const providerLog = resolve(dir, "provider.queries");
     // The same disposable fixtures exercise both authorities without relying on
     // the managed server's implicit admin token for the denied lookup.
-    const authority = provider === "dns" || provider === "consul" ? "file_owned" : "managed";
+    const authority = provider === "dns" || provider === "consul" || authoritativeEmpty ? "file_owned" : "managed";
     let mode: Mode = "failed";
     let providerCalls = 0;
     let healthA = true;
@@ -106,13 +108,32 @@ for (const provider of ["dns", "dns_srv", "consul", "kubernetes", "lean"] as con
         res.writeHead(503).end(marker);
         return;
       }
+      if (mode === "permission-denied") {
+        res.writeHead(403).end();
+        return;
+      }
+      const continuation = new URL(req.url, "http://127.0.0.1").searchParams.get("continue");
+      if (continuation && mode === "pagination-error") {
+        res.writeHead(410).end();
+        return;
+      }
       const address = addresses[mode === "b" ? 1 : 0];
       const id = `${marker}-${mode}`;
       const port = originAPort;
       const empty = mode === "empty";
+      const slice = { addressType: "IPv4", ports: [{ name: "http", port }],
+        endpoints: [{ addresses: [address], conditions: { ready: !empty }, targetRef: { uid: id } }] };
       const body = provider === "consul"
         ? (empty ? [] : [{ Service: { ID: id, Address: address, Port: port, Weights: { Passing: 1 } } }])
-        : { items: empty ? [] : [{ ports: [{ name: "http", port }], endpoints: [{ addresses: [address], conditions: { ready: true }, targetRef: { uid: id } }] }] };
+        : {
+          kind: "EndpointSliceList", apiVersion: "discovery.k8s.io/v1",
+          metadata: {
+            resourceVersion: "1",
+            ...(!continuation && authoritativeEmpty && (empty || mode === "pagination-error") ? { continue: "page-two" } : {}),
+          },
+          items: continuation ? [{ addressType: "IPv4", endpoints: null }] :
+            (mode === "pagination-error" || (empty && !authoritativeEmpty)) ? [] : [slice],
+        };
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(body));
     });
     const adminPortHolder = createServer();
@@ -145,7 +166,8 @@ for (const provider of ["dns", "dns_srv", "consul", "kubernetes", "lean"] as con
   namespace = "default"
   service = "catalog"
   port = "http"
-  token = "${marker}"`;
+  token = "${marker}"
+  ${authoritativeEmpty ? "authoritative_empty = true" : ""}`;
       const config = (refresh = "4s", providerAllowed = true) => `
 [global]
 config_authority = "${authority}"
@@ -186,7 +208,7 @@ match = { type = "exact", path = "/static" }
 proxy_pass = "http://control"
 [[upstreams]]
 name = "catalog"
-${provider === "lean" ? `servers = ["${addresses[0]}:${String(originAPort)}"]` : ""}
+${provider === "lean" || authoritativeEmpty ? `servers = ["${addresses[0]}:${String(originAPort)}"]` : ""}
 ${provider === "dns" ? `[upstreams.resilience]
 max_fails = 1
 fail_timeout = "5s"
@@ -209,7 +231,7 @@ name = "control"
 servers = ["${addresses[1]}:${String(originAPort)}"]
 `;
       await writeFile(configPath, config(), { mode: 0o600 });
-      await setMode("failed");
+      await setMode(authoritativeEmpty ? "empty" : "failed");
       const record = (chunk: Buffer) => { output = (output + chunk.toString()).slice(-32_768); };
       if (dns) {
         await writeFile(providerLog, "");
@@ -295,6 +317,9 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
             await expect(evidence).toContainText(native.discovery.provider);
             await expect(evidence).toContainText(`${String(native.discovery.membership?.total)} (`);
             const membership = native.discovery.membership;
+            if (membership?.empty_installed_at) {
+              await expect(evidence).toContainText("Authoritative empty membership installed at");
+            }
             if (membership?.ordinary_eligible !== undefined) {
               await expect(evidence).toContainText(`${String(membership.ordinary_eligible)} ordinary eligible; ${String(membership.probe_eligible)} recovery probe eligible`);
             }
@@ -324,6 +349,7 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
       }
       const state = (retained: boolean, total: number) => (d: Diagnosis) => {
         expect(d.discovery).toMatchObject({ provider, consul_compiled: true, kubernetes_compiled: true, membership: { retained, total } });
+        if (total > 0 || !authoritativeEmpty) expect(d.discovery?.membership?.empty_installed_at).toBeUndefined();
       };
       const liveMembers = async (d: Diagnosis, address: string, ordinary = 1, probes = 0, backendState = "available") => {
         const handoff = d.next_check.jul?.find((c) => c.api.startsWith("GET /api/upstreams/"));
@@ -338,9 +364,23 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
           backends: [expect.objectContaining({ address: `${host}:${String(originAPort)}`, state: backendState })],
         })]);
       };
+      const installedEmpty = (retained: boolean) => (d: Diagnosis) => {
+        state(retained, 0)(d);
+        expect(d.discovery?.membership).toMatchObject({
+          empty_installed_at: expect.any(String), ordinary_eligible: 0, probe_eligible: 0, samples: [],
+        });
+      };
+      if (authoritativeEmpty) {
+        await parity("catalog", "discovery.accepted_empty", installedEmpty(false));
+        expect((await client.get(servingURL)).status()).toBe(503);
+        await setMode("failed");
+      }
       await parity("catalog", "discovery.refresh_failed", (d) => {
-        state(false, 0)(d);
-        expect(d.discovery?.accepted_at).toBeUndefined();
+        if (authoritativeEmpty) installedEmpty(true)(d);
+        else {
+          state(false, 0)(d);
+          expect(d.discovery?.accepted_at).toBeUndefined();
+        }
       });
       await traffic();
       await setMode("a");
@@ -394,20 +434,97 @@ servers = ["${addresses[1]}:${String(originAPort)}"]
       const wrongScheme = await client.get("/api/upstreams/catalog/resilience?scheme=https");
       expect(wrongScheme.status()).toBe(404);
       expect((await restricted.get("/api/upstreams/catalog/resilience?scheme=http")).status()).toBe(200);
-      await setMode("empty");
-      await parity("catalog", "discovery.refresh_empty", state(true, 1));
-      await traffic("origin-a");
+      if (authoritativeEmpty) {
+        const beforeWithdrawal = await read("catalog");
+        const sameWorker = (d: Diagnosis) => {
+          expect(d.discovery?.worker).toBe(beforeWithdrawal.discovery?.worker);
+          expect(d.discovery?.activation_id).toBe(beforeWithdrawal.discovery?.activation_id);
+        };
+        await setMode("pagination-error");
+        await parity("catalog", "discovery.refresh_failed", async (d) => {
+          state(true, 1)(d);
+          await liveMembers(d, addresses[0]);
+        });
+        const { promise, resolve: release } = Promise.withResolvers<void>();
+        heldProbe = promise;
+        const before = originACalls;
+        const inFlight = client.get(servingURL, { timeout: 25_000 }).then(
+          (response) => ({ response }), (error: unknown) => ({ error }),
+        );
+        try {
+          await expect.poll(() => originACalls).toBe(before + 1);
+          await setMode("empty");
+          await parity("catalog", "discovery.accepted_empty", (d) => {
+            installedEmpty(false)(d);
+            sameWorker(d);
+            expect(d.discovery?.membership?.empty_installed_at).toBe(d.discovery?.accepted_at);
+          });
+          for (let i = 0; i < 3; i++) expect((await client.get(servingURL)).status()).toBe(503);
+          expect(originACalls).toBe(before + 1);
+        } finally {
+          heldProbe = undefined;
+          release();
+        }
+        const admitted = await inFlight;
+        if ("error" in admitted) throw admitted.error;
+        expect(admitted.response.status()).toBe(200);
+        expect(await admitted.response.text()).toBe("origin-a");
+        const direct = await client.get(`http://${addresses[0]}:${String(originAPort)}`);
+        expect(direct.status()).toBe(200);
+        expect(await direct.text()).toBe("origin-a");
+        const text = execFileSync(cli, ["diagnose", "--question", "discovery", "--pool", "catalog", "--endpoint", adminURL], {
+          cwd: root, env: { ...env, JUL_TOKEN: token }, timeout: 5000, encoding: "utf8",
+        });
+        expect(text).toContain("Members: 0");
+        expect(text).toContain("Authoritative empty membership installed at");
+        const metrics = await client.get("/metrics");
+        expect(metrics.status()).toBe(200);
+        expect(await metrics.text()).toMatch(/^jul_discovery_installed_empty\{pool="catalog"\} 1$/m);
+        expect(await metrics.text()).toMatch(/^jul_upstream_backends\{pool="catalog"\} 0$/m);
+        expect(await metrics.text()).toMatch(/^jul_upstream_backends_healthy\{pool="catalog"\} 0$/m);
+        const live = await client.get("/api/upstreams/catalog/resilience?scheme=http");
+        expect(live.status()).toBe(200);
+        expect(await live.json()).toEqual([expect.objectContaining({ name: "catalog", eligible: 0, backends: null })]);
+        const withdrawal = await read("catalog");
+        expect(withdrawal.discovery?.recovered_at).toBeTruthy();
+        await setMode("a");
+        await parity("catalog", "discovery.recovered", async (d) => {
+          state(false, 1)(d);
+          sameWorker(d);
+          expect(d.discovery?.recovered_at).toBe(withdrawal.discovery?.recovered_at);
+          await liveMembers(d, addresses[0]);
+        });
+        await traffic("origin-a");
+        expect(await (await client.get("/metrics")).text()).toMatch(/^jul_discovery_installed_empty\{pool="catalog"\} 0$/m);
+        await setMode("empty");
+        await parity("catalog", "discovery.accepted_empty", installedEmpty(false));
+        await setMode("permission-denied");
+        await parity("catalog", "discovery.permission_denied", (d) => {
+          installedEmpty(true)(d);
+          expect(d.discovery?.membership?.empty_installed_at).toBe(d.discovery?.accepted_at);
+        });
+        expect((await client.get(servingURL)).status()).toBe(503);
+      } else {
+        await setMode("empty");
+        await parity("catalog", "discovery.refresh_empty", state(true, 1));
+        await traffic("origin-a");
+      }
       await setMode("failed");
       await parity("catalog", "discovery.refresh_failed", async (d) => {
-        state(true, 1)(d);
-        await liveMembers(d, addresses[0]);
+        if (authoritativeEmpty) installedEmpty(true)(d);
+        else {
+          state(true, 1)(d);
+          await liveMembers(d, addresses[0]);
+        }
       });
-      await traffic("origin-a");
-      healthA = false;
-      await parity("catalog", "discovery.refresh_failed", (d) => {
-        state(true, 1)(d);
-        expect(d.discovery?.membership).toMatchObject({ eligible: 0, samples: [{ active: "unhealthy", eligible: false }] });
-      });
+      if (!authoritativeEmpty) {
+        await traffic("origin-a");
+        healthA = false;
+        await parity("catalog", "discovery.refresh_failed", (d) => {
+          state(true, 1)(d);
+          expect(d.discovery?.membership).toMatchObject({ eligible: 0, samples: [{ active: "unhealthy", eligible: false }] });
+        });
+      }
       await traffic();
       await setMode("b");
       await parity("catalog", "discovery.recovered", async (d) => {

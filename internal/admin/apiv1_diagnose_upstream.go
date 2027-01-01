@@ -155,7 +155,7 @@ func (s *Server) diagnoseUpstream(ctx context.Context, r *http.Request, scope ad
 			label = redact.Mask
 		}
 		ev := adminapi.DiagnosisEvidence{Type: "observed", Source: source, Generation: target.Generation,
-			MemberHealth: &adminapi.DiagnosisMemberHealth{Backend: label, Active: member.Active, Circuit: string(member.Circuit), AtCapacity: member.AtCapacity, Eligible: member.Eligible}}
+			MemberHealth: &adminapi.DiagnosisMemberHealth{Backend: label, Active: member.Active, Circuit: string(member.Circuit), AtCapacity: member.AtCapacity, Maintenance: member.Maintenance, Backup: member.Backup, Eligible: member.Eligible}}
 		if !member.ProbeAt.IsZero() {
 			if member.ProbeAt.Before(live.ActivatedAt) || member.ProbeAt.After(now) || now.Sub(member.ProbeAt)-got.health.Interval > got.health.Interval {
 				ev.MemberHealth.Active = "stale"

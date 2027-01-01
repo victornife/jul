@@ -894,6 +894,8 @@ func upstreamEntries() []Entry {
 		"upstreams.*.name",
 		"upstreams.*.servers.*.address",
 		"upstreams.*.servers.*.weight",
+		"upstreams.*.servers.*.maintenance",
+		"upstreams.*.servers.*.backup",
 		"upstreams.*.strategy",
 	)
 	out = append(out, hot("upstreams.*.websocket_upstream_protocol", SubProxyPass, reasonHandlerRebuild))
@@ -953,6 +955,7 @@ func upstreamEntries() []Entry {
 		"upstreams.*.discovery.consul.service",
 		"upstreams.*.discovery.consul.tag",
 		"upstreams.*.discovery.kubernetes.api_server",
+		"upstreams.*.discovery.kubernetes.authoritative_empty",
 		"upstreams.*.discovery.kubernetes.ca_file",
 		"upstreams.*.discovery.kubernetes.insecure_skip_tls_verify",
 		"upstreams.*.discovery.kubernetes.namespace",

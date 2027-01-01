@@ -151,6 +151,67 @@ func validateUDPStreamBackends(c *Config) []error {
 	return errs
 }
 
+func validateDiscoveryConsumers(c *Config) []error {
+	httpOnly := make(map[string]bool)
+	for _, up := range c.Upstreams {
+		if d := up.Discovery; d != nil && d.Kubernetes != nil && d.Kubernetes.AuthoritativeEmpty {
+			httpOnly[up.Name] = true
+		}
+	}
+	if len(httpOnly) == 0 {
+		return nil
+	}
+	var errs []error
+	for i, st := range c.Streams {
+		for _, target := range streamTargets(st) {
+			if httpOnly[target] {
+				errs = append(errs, fmt.Errorf("stream[%d]: upstream %q enables kubernetes.authoritative_empty, which is only supported for HTTP pools", i, target))
+			}
+		}
+	}
+	for i, srv := range c.Servers {
+		for j, loc := range srv.Locations {
+			if httpOnly[loc.FastCGIPass] || httpOnly[loc.UWSGIPass] ||
+				loc.GRPCTranscode != nil && httpOnly[loc.GRPCTranscode.Target] {
+				errs = append(errs, fmt.Errorf("servers[%d].locations[%d]: kubernetes.authoritative_empty is not supported on an upstream used by FastCGI, uWSGI or gRPC transcoding", i, j))
+			}
+		}
+	}
+	return errs
+}
+
+// validateMemberIntentConsumers rejects member intent on unqualified protocols.
+func validateMemberIntentConsumers(c *Config) []error {
+	httpOnly := make(map[string]bool)
+	for _, up := range c.Upstreams {
+		for _, member := range up.Servers {
+			if member.Maintenance || member.Backup {
+				httpOnly[up.Name] = true
+				break
+			}
+		}
+	}
+	if len(httpOnly) == 0 {
+		return nil
+	}
+	var errs []error
+	for i, st := range c.Streams {
+		for _, target := range streamTargets(st) {
+			if httpOnly[target] {
+				errs = append(errs, fmt.Errorf("stream[%d]: upstream %q enables member maintenance or backup, which is only supported for HTTP reverse-proxy pools", i, target))
+			}
+		}
+	}
+	for i, srv := range c.Servers {
+		for j, loc := range srv.Locations {
+			if httpOnly[loc.FastCGIPass] || httpOnly[loc.UWSGIPass] || loc.GRPCTranscode != nil && httpOnly[loc.GRPCTranscode.Target] {
+				errs = append(errs, fmt.Errorf("servers[%d].locations[%d]: member maintenance or backup is not supported on an upstream used by FastCGI, uWSGI or gRPC transcoding", i, j))
+			}
+		}
+	}
+	return errs
+}
+
 // validateStreamTrustedProxies checks the trusted-proxy set that governs an
 // inbound PROXY header.
 //
@@ -304,9 +365,13 @@ func validateDiscovery(d *DiscoveryConfig, where string) []error {
 		return nil
 	}
 	var errs []error
-	switch strings.ToLower(strings.TrimSpace(d.Type)) {
+	typ := strings.ToLower(strings.TrimSpace(d.Type))
+	if d.Kubernetes != nil && d.Kubernetes.AuthoritativeEmpty && typ != "kubernetes" {
+		errs = append(errs, fmt.Errorf("%s: kubernetes.authoritative_empty requires type = %q", where, "kubernetes"))
+	}
+	switch typ {
 	case "", "static":
-		return nil
+		return errs
 	case "dns":
 		if strings.TrimSpace(d.Target) == "" {
 			errs = append(errs, fmt.Errorf("%s: 'target' is required for dns discovery (want host:port)", where))
@@ -359,13 +424,16 @@ func validateDiscovery(d *DiscoveryConfig, where string) []error {
 // rejection, or it is unusable and the emergency path disappears. `jul lint`
 // reports it as an error instead. Self-contradictory combinations are still
 // hard errors, and those come from backendtls.Validate.
-func validateBackendTLS(c *BackendTLSConfig, where string) []error {
+func validateBackendTLS(c *BackendTLSConfig, where string, checkFiles bool) []error {
 	if c == nil {
 		return nil
 	}
 	var errs []error
 	for _, err := range backendtls.Validate(c.Options()) {
 		errs = append(errs, fmt.Errorf("%s.%v", where, err))
+	}
+	if !checkFiles {
+		return errs
 	}
 	for _, f := range []struct {
 		field, path string

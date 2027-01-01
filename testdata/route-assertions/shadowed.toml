@@ -1,0 +1,57 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+[global]
+config_authority = "file_owned"
+
+[[upstreams]]
+name = "catalog"
+servers = ["127.0.0.1:18082"]
+
+[[upstreams]]
+name = "writer"
+servers = ["127.0.0.1:18083"]
+
+[[servers]]
+listen = "127.0.0.1:18081"
+server_names = ["shop.example.test"]
+
+  [[servers.locations]]
+  route_id = "api"
+  match = { type = "prefix", path = "/api/" }
+  return = 204
+
+  [[servers.locations]]
+  route_id = "catalog"
+  match = { type = "prefix", path = "/api/catalog/" }
+  proxy_pass = "http://catalog"
+
+  # This new exact route takes the write request before its intended route.
+  [[servers.locations]]
+  route_id = "read-item"
+  match = { type = "exact", path = "/api/catalog/item" }
+  proxy_pass = "http://catalog"
+
+  [[servers.locations]]
+  route_id = "write-item"
+  match = { type = "exact", path = "/api/catalog/item", methods = ["POST"], headers = [{ name = "X-Mode", op = "exact", value = "write" }], query = [{ name = "view", op = "exact", value = "full detail" }] }
+  proxy_pass = "http://writer"
+
+[[servers]]
+listen = "127.0.0.1:18081"
+server_names = ["*.example.test"]
+
+  [[servers.locations]]
+  route_id = "other"
+  match = { type = "prefix", path = "/" }
+  return = 204
+
+  [[servers.locations]]
+  route_id = "article"
+  match = { type = "regex", path = "^/article/[0-9]+$", methods = ["GET"] }
+  return = 204
+
+  [[servers.locations]]
+  route_id = "refresh"
+  match = { type = "exact", path = "/cache", headers = [{ name = "Cache-Control", op = "exact", value = "no-cache" }] }
+  return = 204

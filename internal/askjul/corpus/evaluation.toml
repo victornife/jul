@@ -3163,7 +3163,7 @@ id = "discovery-dns-empty-refresh-lean"
 query = "If DNS returns no backends during a refresh, what stays in service and how can I verify the current set?"
 build = "lean"
 expected_status = "disabled"
-expected_sources = ["discovery-how-it-works", "egress-errors", "troubleshoot-service-discovery", "upstreams-the-verified-name"]
+expected_sources = ["config-upstreams", "discovery-how-it-works", "troubleshoot-service-discovery", "upstreams-the-verified-name"]
 required_facts = ["*zero* targets", "jul_upstream_backends", "jul_discovery_errors_total"]
 
 [[open_cases]]
@@ -3171,8 +3171,17 @@ id = "discovery-kubernetes-only"
 query = "How can I discover a Service's ready EndpointSlice backends when Jul is built with Kubernetes support?"
 build = "lean+kubernetes"
 expected_status = "disabled"
-expected_sources = ["discovery-how-it-works", "discovery-kubernetes", "troubleshoot-service-discovery"]
+expected_sources = ["discovery-how-it-works", "discovery-kubernetes", "discovery-kubernetes-authoritative-empty", "troubleshoot-service-discovery"]
 required_facts = ["EndpointSlices", "ready endpoint"]
+
+[[open_cases]]
+id = "discovery-kubernetes-authoritative-empty-full"
+query = "How do I enable Kubernetes authoritative empty membership for scale-to-zero, and does failed pagination withdraw backends?"
+build = "full"
+expected_status = "disabled"
+expected_sources = ["discovery-kubernetes-authoritative-empty", "troubleshoot-service-discovery"]
+expected_lead_source = "discovery-kubernetes-authoritative-empty"
+required_facts = ["authoritative_empty = true", "incomplete pagination retain installed membership"]
 
 [[conversation_cases]]
 id = "discovery-switch-follow-up"
@@ -3210,13 +3219,13 @@ expected_context_use = "none"
 [[conversation_cases.turns]]
 query = "How does Kubernetes EndpointSlice discovery choose ready backends?"
 expected_status = "disabled"
-expected_sources = ["discovery-behaviour-matrix", "discovery-how-it-works", "discovery-kubernetes", "troubleshoot-service-discovery"]
+expected_sources = ["discovery-behaviour-matrix", "discovery-kubernetes", "discovery-kubernetes-authoritative-empty", "troubleshoot-service-discovery"]
 expected_context_use = "omitted"
 
 [[conversation_cases.turns]]
 query = "And if that Kubernetes list call fails on a later EndpointSlice page, does Jul keep the last good set or publish partial results?"
 expected_status = "disabled"
-expected_sources = ["discovery-behaviour-matrix", "discovery-how-it-works", "discovery-kubernetes", "troubleshoot-service-discovery"]
+expected_sources = ["discovery-behaviour-matrix", "discovery-kubernetes", "discovery-kubernetes-authoritative-empty", "troubleshoot-service-discovery"]
 required_facts = ["prior backend set", "partial list"]
 expected_context_use = "included"
 

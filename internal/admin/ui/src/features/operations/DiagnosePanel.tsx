@@ -173,6 +173,8 @@ function EvidenceLine({
         <code>{member.backend}</code>: active {member.active}; circuit {member.circuit};{" "}
         {member.eligible ? "eligible" : "excluded"}
         {member.at_capacity ? " (at capacity)" : ""}
+        {member.maintenance ? " (maintenance)" : ""}
+        {member.backup ? " (standby)" : ""}
         {member.probe_passed !== undefined
           ? `; last probe ${member.probe_passed ? "passed" : "failed"} at ${ev.time ?? "unknown time"}`
           : ""}
@@ -715,6 +717,9 @@ function DiscoveryFinding({ finding }: { readonly finding: Diagnosis }) {
       {d.recovered_at ? <p>Recovered at {d.recovered_at}.</p> : null}
       {d.membership ? (
         <>
+          {d.membership.empty_installed_at && (
+            <p>Authoritative empty membership installed at {d.membership.empty_installed_at}.</p>
+          )}
           <p>
             Members: {d.membership.total} ({d.membership.source});{" "}
             {d.membership.retained ? "retained" : "not retained"};{" "}

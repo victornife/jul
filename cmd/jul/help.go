@@ -237,6 +237,7 @@ Serve an app (local server process):
 
 Validate, format, and migrate config (local; does not contact an admin endpoint):
   jul check             Validate structure, runtime preflight, and static roots
+  jul route-assert      Run offline routing assertions against an explicit candidate
   jul lint              Report validation errors, deprecations, and best-practice warnings
   jul fmt               Format config into canonical TOML (-w rewrites local file; --diff checks)
   jul posture           Evaluate the 7-area gateway security posture offline
@@ -527,6 +528,20 @@ func allHelpTopics() []helpTopic {
 				"jul check --config server.toml",
 				"jul check --config server.toml --json",
 				"jul check --config candidate.toml --skip-static-roots",
+			},
+		},
+		{
+			Key:     "route-assert",
+			Summary: "run checked-in route assertions against an explicit candidate",
+			Usage:   []string{"jul route-assert --config candidate.toml --fixtures assertions.toml [--json]"},
+			Scope:   "Local · no listener, upstream, admin endpoint, or secret resolution.",
+			Details: []string{
+				"Tests route selection and configured actions only. Specify listen in a fixture case when multiple HTTP listeners can accept the host.",
+				"Exit codes: 0 all assertions pass, 1 assertion mismatch, 2 invalid input or indeterminate selection.",
+			},
+			FlagSet: func() *flag.FlagSet { fs, _ := newRouteAssertFlagSet(); return fs },
+			Examples: []string{
+				"jul route-assert --config candidate.toml --fixtures assertions.toml --json",
 			},
 		},
 		{

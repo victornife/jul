@@ -843,6 +843,14 @@
       "active_when": "jwt configured"
     },
     {
+      "go_field": "KubernetesDiscovery.AuthoritativeEmpty",
+      "path": "upstreams[].discovery.kubernetes.authoritative_empty",
+      "kind": "boolean",
+      "constraint": "true requires Kubernetes discovery",
+      "zero_semantics": "omitted/false retains installed membership when no targets are returned",
+      "active_when": "Kubernetes discovery"
+    },
+    {
       "go_field": "LocationCachePolicy.BypassAnyCookie",
       "path": "servers[].locations[].cache_policy.bypass_any_cookie",
       "kind": "boolean",

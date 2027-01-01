@@ -1020,6 +1020,7 @@ export const BackendStateSchema = z.enum([
   "circuit_half_open",
   "health_unhealthy",
   "at_capacity",
+  "maintenance",
 ]);
 export type BackendState = z.infer<typeof BackendStateSchema>;
 
@@ -1031,6 +1032,7 @@ export const BackendProjectionSchema = z.object({
   // shows as unknown rather than guessing.
   state: BackendStateSchema.optional(),
   inflight: z.number().optional(),
+  backup: z.boolean().optional(),
 });
 export type BackendProjection = z.infer<typeof BackendProjectionSchema>;
 
@@ -1062,6 +1064,8 @@ export const AppProjectionSchema = z.object({
   health_check_interval: z.string().optional(),
   discovery_target: z.string().optional(),
   serving_discovery: z.object({ last_success: z.string().optional() }).optional(),
+  // Present only for a pool with standby members.
+  serving_group: z.enum(["primary", "standby", "none"]).optional(),
   routes_using: z.array(z.string()).optional(),
   warnings: z.array(z.string()).optional(),
   // Guided App-editor seed fields. Non-secret health-check and discovery
@@ -1093,6 +1097,7 @@ export const AppProjectionSchema = z.object({
       api_server: z.string().optional(),
       ca_file: z.string().optional(),
       insecure_skip_tls_verify: z.boolean().optional(),
+      authoritative_empty: z.boolean().optional(),
       has_token: z.boolean().optional(),
     })
     .optional(),
@@ -3401,6 +3406,12 @@ export type ConfigPatch =
   | { op: "route_rename"; listen: string; server_names: string[]; new_server_names: string[] }
   | { op: "upstream_add_backend"; upstream: string; address: string; weight?: number }
   | { op: "upstream_remove_backend"; upstream: string; address: string }
+  | {
+      op: "upstream_set_member_maintenance";
+      upstream: string;
+      address: string;
+      maintenance: boolean;
+    }
   | { op: "upstream_set_strategy"; upstream: string; strategy: string; hash?: HashPatch }
   | {
       op: "upstream_set_websocket_protocol";
@@ -3582,6 +3593,7 @@ export type DiscoveryPatch = {
     api_server?: string;
     ca_file?: string;
     insecure_skip_tls_verify?: boolean;
+    authoritative_empty?: boolean;
   };
 };
 

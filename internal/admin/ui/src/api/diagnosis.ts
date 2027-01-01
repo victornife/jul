@@ -152,6 +152,8 @@ export const DiagnosisEvidenceSchema = z.object({
       active: z.string(),
       circuit: z.string(),
       at_capacity: z.boolean(),
+      maintenance: z.boolean().optional(),
+      backup: z.boolean().optional(),
       eligible: z.boolean(),
       probe_passed: z.boolean().optional(),
       probe_http_status: z.number().optional(),
@@ -528,6 +530,7 @@ const DiagnosisDiscoverySchema = z.object({
     .object({
       source: z.string(),
       retained: z.boolean(),
+      empty_installed_at: z.string().optional(),
       total: z.number(),
       truncated: z.boolean(),
       eligible: z.number().optional(),

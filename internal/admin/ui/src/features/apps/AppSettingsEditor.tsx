@@ -482,6 +482,13 @@ export function DiscoveryEditor({ app, onClose }: AppEditorDrawerProps) {
                 set("k8sInsecure", v);
               }}
             />
+            <Toggle
+              label="Withdraw all backends when a complete Kubernetes refresh has no ready targets"
+              checked={draft.k8sAuthoritativeEmpty}
+              onChange={(v) => {
+                set("k8sAuthoritativeEmpty", v);
+              }}
+            />
           </div>
         )}
 

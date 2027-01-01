@@ -82,7 +82,8 @@ type patchRequest struct {
 	AdmissionPolicyName string                         `json:"admission_policy_name,omitempty"` // admission_policy_remove
 	AdmissionPolicy     *admissionPolicyPatch          `json:"admission_policy,omitempty"`      // admission_policy_set
 	RouteAdmission      *routeAdmissionPatch           `json:"route_admission,omitempty"`       // route_set_admission_policy
-	Address             string                         `json:"address,omitempty"`               // upstream_add_backend / upstream_remove_backend
+	Address             string                         `json:"address,omitempty"`               // upstream_add_backend / upstream_remove_backend / upstream_set_member_maintenance
+	Maintenance         *bool                          `json:"maintenance,omitempty"`           // upstream_set_member_maintenance
 	Weight              int                            `json:"weight,omitempty"`                // upstream_add_backend (defaults to 1)
 	Strategy            string                         `json:"strategy,omitempty"`              // upstream_set_strategy
 	// Hash is the [upstreams.hash] block for upstream_set_strategy and
@@ -628,6 +629,7 @@ type k8sDiscoveryFields struct {
 	Namespace             string `json:"namespace,omitempty"`
 	Service               string `json:"service,omitempty"`
 	Port                  string `json:"port,omitempty"`
+	AuthoritativeEmpty    *bool  `json:"authoritative_empty,omitempty"`
 	APIServer             string `json:"api_server,omitempty"`
 	CAFile                string `json:"ca_file,omitempty"`
 	InsecureSkipTLSVerify bool   `json:"insecure_skip_tls_verify,omitempty"`

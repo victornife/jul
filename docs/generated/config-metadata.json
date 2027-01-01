@@ -4,8 +4,8 @@
   "generated_by": "internal/configcontract",
   "regenerate_command": "make config-contract-generate",
   "counts": {
-    "schema_paths": 602,
-    "schema_leaves": 502,
+    "schema_paths": 605,
+    "schema_leaves": 505,
     "resources": 9
   },
   "capability_build_tags": {
@@ -6816,6 +6816,25 @@
       "description": "APIServer overrides the API server base URL (default from the in-cluster KUBERNETES_SERVICE_HOST/PORT environment)",
       "anchor": "upstreams-x-discovery-kubernetes-api_server"
     },
+    "upstreams.*.discovery.kubernetes.authoritative_empty": {
+      "kind": "scalar",
+      "scalar": "bool",
+      "go_type": "bool",
+      "optional": false,
+      "dynamic": true,
+      "subsystem": "discovery",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the per-pool discovery refresher is restarted with the pool on each successful reload",
+      "capabilities": [
+        "kubernetes"
+      ],
+      "value_kind": "boolean",
+      "constraint": "true requires Kubernetes discovery",
+      "zero_semantics": "omitted/false retains installed membership when no targets are returned",
+      "active_when": "Kubernetes discovery",
+      "description": "AuthoritativeEmpty withdraws serving membership and any configured seed when a complete, validated Kubernetes snapshot has no ready targets",
+      "anchor": "upstreams-x-discovery-kubernetes-authoritative_empty"
+    },
     "upstreams.*.discovery.kubernetes.ca_file": {
       "kind": "scalar",
       "scalar": "string",
@@ -7532,6 +7551,30 @@
       "lifecycle_reason": "the upstream registry stages and swaps pools on each successful reload",
       "description": "Address is the backend's host:port (or unix socket path)",
       "anchor": "upstreams-x-servers-x-address"
+    },
+    "upstreams.*.servers.*.backup": {
+      "kind": "scalar",
+      "scalar": "bool",
+      "go_type": "bool",
+      "optional": false,
+      "dynamic": true,
+      "subsystem": "upstream",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the upstream registry stages and swaps pools on each successful reload",
+      "description": "Backup makes the member a standby: it is selected only when no primary (non-backup) member is eligible",
+      "anchor": "upstreams-x-servers-x-backup"
+    },
+    "upstreams.*.servers.*.maintenance": {
+      "kind": "scalar",
+      "scalar": "bool",
+      "go_type": "bool",
+      "optional": false,
+      "dynamic": true,
+      "subsystem": "upstream",
+      "lifecycle_class": "hot_reload",
+      "lifecycle_reason": "the upstream registry stages and swaps pools on each successful reload",
+      "description": "Maintenance withdraws the member from new selections while its admitted exchanges finish",
+      "anchor": "upstreams-x-servers-x-maintenance"
     },
     "upstreams.*.servers.*.weight": {
       "kind": "scalar",

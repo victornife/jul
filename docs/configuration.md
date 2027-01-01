@@ -1356,7 +1356,9 @@ strategy = "round_robin"
 | `[kubernetes]` | table | `namespace`, `service`, `port`, `api_server`, `token`, `ca_file`, `insecure_skip_tls_verify` |
 
 Metrics: `jul_upstream_backends{pool}` (current backend count) and
-`jul_discovery_errors_total{pool}` (failed/empty resolves; last-good kept).
+`jul_discovery_errors_total{pool}` (failed or non-authoritative empty resolves;
+installed membership kept). See [Kubernetes authoritative empty membership](service-discovery.md#authoritative-empty-membership)
+for the opt-in scale-to-zero policy.
 
 ---
 

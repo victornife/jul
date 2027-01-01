@@ -363,8 +363,15 @@ func TestStatusAPI(t *testing.T) {
 			},
 		}, {
 			Name:     "sessions",
+			Servers:  []config.UpstreamServer{{Address: "127.0.0.1:9001", Maintenance: true}, {Address: "127.0.0.1:9002"}, {Address: "127.0.0.1:9003", Backup: true}},
 			Strategy: "consistent_hash",
 			Hash:     &config.HashConfig{Key: "cookie", Name: "sid"},
+		}, {
+			Name:      "web",
+			Discovery: &config.DiscoveryConfig{Type: "kubernetes", Kubernetes: &config.KubernetesDiscovery{AuthoritativeEmpty: true}},
+		}, {
+			Name:      "worker",
+			Discovery: &config.DiscoveryConfig{Type: "kubernetes", Kubernetes: &config.KubernetesDiscovery{}},
 		}},
 		Compression:    config.CompressionConfig{Enabled: config.Bool(true), Encoders: []string{"gzip", "br"}},
 		Observability:  config.ObservabilityConfig{Metrics: config.MetricsConfig{RouteLabel: true}},
@@ -417,6 +424,9 @@ func TestStatusAPI(t *testing.T) {
 		} else if !v {
 			t.Errorf("capability %q = inactive, want active", name)
 		}
+		if got := statusRows["Service discovery"].Detail; got != "3 pools (dns, kubernetes); authoritative empty enabled on 1 pool" {
+			t.Errorf("service discovery detail = %q, want count of pools opting into authoritative empty", got)
+		}
 	}
 	if got := statusRows["Application quotas"].Detail; got != "1 policy; 1 attached route" {
 		t.Errorf("application quota status detail = %q, want bounded policy and route counts", got)
@@ -435,6 +445,12 @@ func TestStatusAPI(t *testing.T) {
 		!strings.Contains(got, "diagnose:disk") || !strings.Contains(got, "diagnose:tls-check") ||
 		!strings.Contains(got, "route auth uses a stable route ID and observability:read") {
 		t.Errorf("configuration diagnosis status detail = %q", got)
+	}
+	if got := statusRows["Member maintenance"]; !got.Active || got.Detail != "1 member in 1 pool" {
+		t.Errorf("member maintenance status = %+v, want one drained member", got)
+	}
+	if got := statusRows["Standby members"]; !got.Active || got.Detail != "1 member in 1 pool" {
+		t.Errorf("standby members status = %+v, want one standby member", got)
 	}
 	wantInactive := []string{"FastCGI / uWSGI", "gRPC passthrough", "L4 stream proxy", "WASM plugins", "Secret references", "Web application firewall (WAF)"}
 	for _, name := range wantInactive {

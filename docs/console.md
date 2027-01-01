@@ -417,7 +417,7 @@ remains authoritative. See [Build-tag degradation](#build-tag-degradation).
 | Response cache, Rate limiting, Compression | `/traffic` |
 | Access control (auth), Web application firewall | `/security` |
 | TLS, Automatic HTTPS (ACME), Mutual TLS | `/tls` |
-| Upstream pools, Active health checks, Service discovery, Consistent-hash affinity | `/apps` |
+| Upstream pools, Member maintenance, Standby members, Active health checks, Service discovery, Consistent-hash affinity | `/apps` |
 | WASM plugins | `/plugins` |
 | L4 stream proxy | `/streams` |
 | gRPC transcoding | `/transcode` |
@@ -447,28 +447,29 @@ may have tripped it, or it may simply be full — and collapsing those into
 
 | `state` | Dot | Meaning |
 | --- | --- | --- |
-| `available` | green | Serving. Eligible for selection. |
+| `available` | green | Ready for selection in the serving tier; a healthy idle standby is not serving capacity. |
 | `circuit_open` | red | Tripped by consecutive live-traffic failures. Not selected until `fail_timeout` elapses. |
 | `circuit_half_open` | amber | Recovering. A limited number of probe requests are allowed through to test it. |
 | `health_unhealthy` | red | Ejected by an active health check. |
 | `at_capacity` | amber | Healthy, but already at `max_active_per_backend`. |
+| `maintenance` | amber | Withdrawn by configuration ([member maintenance](upstreams.md#member-maintenance)). Outranks every other state. |
 | *(absent)* | grey | **Unknown** — no live status yet, e.g. the pool is configured but not routed. |
 
 Unknown is deliberately distinct from failing: a backend nobody has observed is
 not the same as one observed to be down.
 
-Each pool also carries a `verdict` — `healthy`, `degraded`, `down`, or
-`unknown` — rolled up from its backends. It is computed by the server rather
-than in the browser so the Console and any API client cannot disagree during an
-incident ([ADR 0014](adr/0014-operability-surfaces.md)). A pool is `degraded`
-when at least one backend is available and at least one is not, so a single
-healthy backend never masks a tripped one.
+A [standby member](upstreams.md#primary-and-standby-members) is labelled
+`standby`, and the App detail of a pool that has one shows its serving group.
 
-The Apps list header shows a plain count of the same states, e.g. `2/3
-available`, for a glance at a page that lists many pools at once. That count is
-arithmetic over states the server already classified — not a second, competing
-verdict computation — and it is expected to always agree with the pool's
-`verdict`; the authoritative degraded/healthy/down decision stays server-side.
+The server computes the pool `verdict` (`healthy`, `degraded`, `down`, or
+`unknown`) for both Console and API ([ADR 0014](adr/0014-operability-surfaces.md)).
+An available backend never masks a failed one. With standbys, only the serving
+tier counts toward ordinary capacity: failover is degraded, and a saturated
+serving tier is down even if idle standbys are ready.
+
+The Apps list displays the state count (e.g. `2/3 available`) for ordinary pools;
+standby pools show the serving group and server verdict instead, not a count
+that mistakes idle standby readiness for serving capacity.
 
 Backed by `GET /api/apps`.
 

@@ -35,6 +35,7 @@ func TestAdaptResilienceMapsEveryFieldToTheRightPlace(t *testing.T) {
 			upstream.StateCircuitHalfOpen: 0,
 			upstream.StateHealthUnhealthy: 0,
 			upstream.StateAtCapacity:      0,
+			upstream.StateMaintenance:     0,
 		},
 		Limits: upstream.ResilienceLimits{
 			MaxActiveRequests:        101,

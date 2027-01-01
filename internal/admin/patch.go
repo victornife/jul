@@ -443,6 +443,27 @@ func applyPatch(c *config.Config, req patchRequest) (string, error) {
 		up.Servers = append(up.Servers[:idx], up.Servers[idx+1:]...)
 		return fmt.Sprintf("upstream %s removed backend %s", req.Upstream, addr), nil
 
+	case "upstream_set_member_maintenance":
+		up, err := findUpstream(c, req.Upstream)
+		if err != nil {
+			return "", err
+		}
+		if req.Maintenance == nil {
+			return "", fmt.Errorf("upstream_set_member_maintenance: maintenance (true or false) is required")
+		}
+		addr := strings.TrimSpace(req.Address)
+		for i, s := range up.Servers {
+			if s.Address != addr {
+				continue
+			}
+			up.Servers[i].Maintenance = *req.Maintenance
+			if *req.Maintenance {
+				return fmt.Sprintf("upstream %s draining backend %s for maintenance", req.Upstream, addr), nil
+			}
+			return fmt.Sprintf("upstream %s returned backend %s to service", req.Upstream, addr), nil
+		}
+		return "", fmt.Errorf("upstream %q has no backend %q", req.Upstream, addr)
+
 	case "upstream_set_websocket_protocol":
 		up, err := findUpstream(c, req.Upstream)
 		if err != nil {

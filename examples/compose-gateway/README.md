@@ -23,9 +23,12 @@ jul (project jul-example-gateway) ── network jul-example-apps_default ──
 
 ## Requirements and pinned inputs
 
-- Linux with Docker Engine (rootful, without user-namespace remapping), Compose
-  v2, `openssl` and `curl`. Docker Desktop and rootless engines are not covered:
-  their file ownership differs.
+- Linux with Docker Engine (rootful, without user-namespace remapping), Docker
+  Compose v2.23.1 or later, `openssl` and `curl`. Check with `docker compose
+  version`: the app fixture uses inline `configs.content`, introduced in
+  [Compose 2.23.1](https://docs.docker.com/reference/compose-file/configs/).
+  Docker Desktop and rootless engines are not covered: their file ownership
+  differs.
 - Jul is built **from source** with the repository [Dockerfile](../../Dockerfile),
   whose base images are pinned by digest. No official image is published yet
   ([#446](https://github.com/victornife/jul/issues/446)). Check out the release

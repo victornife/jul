@@ -1,0 +1,76 @@
+# Copyright 2026 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+version = 1
+
+[[cases]]
+name = "write-item"
+listen = "127.0.0.1:18081"
+host = "shop.example.test"
+method = "POST"
+path = "/api/catalog/item"
+raw_query = "view=summary&view=full+detail"
+headers = [{ name = "X-Mode", value = "read" }, { name = "x-mode", value = " write " }]
+expect = { matched = true, route_id = "write-item", action = "proxy", upstream = "writer" }
+
+[[cases]]
+name = "longest-prefix"
+host = "SHOP.example.test:18081"
+method = "GET"
+path = "/api/catalog/list"
+expect = { matched = true, route_id = "catalog", upstream = "catalog" }
+
+[[cases]]
+name = "header-miss"
+host = "shop.example.test"
+method = "POST"
+path = "/api/catalog/item"
+raw_query = "view=full+detail"
+expect = { matched = true, route_id = "catalog", upstream = "catalog" }
+
+[[cases]]
+name = "query-miss"
+host = "shop.example.test"
+method = "POST"
+path = "/api/catalog/item"
+raw_query = "view=summary"
+headers = [{ name = "X-Mode", value = "write" }]
+expect = { matched = true, route_id = "catalog", upstream = "catalog" }
+
+[[cases]]
+name = "method-miss"
+host = "shop.example.test"
+method = "GET"
+path = "/api/catalog/item"
+raw_query = "view=full+detail"
+headers = [{ name = "X-Mode", value = "write" }]
+expect = { matched = true, route_id = "catalog", upstream = "catalog" }
+
+[[cases]]
+name = "configured-return"
+host = "shop.example.test"
+method = "GET"
+path = "/api/ping"
+expect = { matched = true, route_id = "api", action = "return", upstream = "" }
+
+[[cases]]
+name = "no-match"
+host = "shop.example.test"
+method = "GET"
+path = "/not-configured/"
+expect = { matched = false }
+
+[[cases]]
+name = "regex-before-root"
+host = "kb.example.test"
+method = "HEAD"
+path = "/old/../article/%31"
+expect = { matched = true, route_id = "article", action = "return" }
+
+[[cases]]
+name = "http1-pragma-normalization"
+host = "kb.example.test"
+method = "GET"
+path = "/cache"
+headers = [{ name = "Pragma", value = "no-cache" }]
+expect = { matched = true, route_id = "refresh", action = "return" }

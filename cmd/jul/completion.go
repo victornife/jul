@@ -63,7 +63,7 @@ _jul() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev=""
     if [ "${COMP_CWORD}" -gt 0 ]; then prev="${COMP_WORDS[COMP_CWORD-1]}"; fi
-    subcmds="help serve check doctor posture waf support-bundle version-key lint fmt run healthcheck import version capabilities completion ask plan diff apply stage status rollback export postcondition diagnostics diagnose propose cache"
+    subcmds="help serve check route-assert doctor posture waf support-bundle version-key lint fmt run healthcheck import version capabilities completion ask plan diff apply stage status rollback export postcondition diagnostics diagnose propose cache"
     remote_common="--endpoint --profile --token-file --ca-file --client-cert --client-key --timeout --json --verbose -h --help"
     if [ "${COMP_CWORD}" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "${subcmds} -config --config -check --check -version --version -h -help --help" -- "${cur}") ); return 0
@@ -139,6 +139,7 @@ _jul() {
         apply) COMPREPLY=( $(compgen -W "${remote_common} --config --base-version --idempotency-key --confirm-admin --cache-cutover --poll-timeout --adopt-external --adopt-mode" -- "${cur}") ) ;;
         stage) COMPREPLY=( $(compgen -W "${remote_common} --config --base-version --idempotency-key --confirm-admin --poll-timeout" -- "${cur}") ) ;;
         rollback) COMPREPLY=( $(compgen -W "${remote_common} --history-id --base-version --diagnosis-serving-version --diagnosis-boot-id --diagnosis-generation --idempotency-key --confirm-admin --cache-cutover --poll-timeout" -- "${cur}") ) ;;
+        route-assert) COMPREPLY=( $(compgen -W "--config --fixtures --json -h --help" -- "${cur}") ) ;;
         postcondition) COMPREPLY=( $(compgen -W "${remote_common} --file" -- "${cur}") ) ;;
         export|diagnostics) COMPREPLY=( $(compgen -W "${remote_common}" -- "${cur}") ) ;;
         diagnose) COMPREPLY=( $(compgen -W "${remote_common} --host --path --method --scheme --listen --request-id --intended-target --sent-under-version --sent-under-boot --target-version --target-boot" -- "${cur}") ) ;;
@@ -153,7 +154,7 @@ const zshCompletion = `#compdef jul
 # jul zsh completion. Load with:  source <(jul completion zsh)
 _jul() {
     local -a subcmds remote_common
-    subcmds=(help serve check doctor posture waf support-bundle version-key lint fmt run healthcheck import version capabilities completion ask plan diff apply stage status rollback export postcondition diagnostics diagnose propose cache)
+    subcmds=(help serve check route-assert doctor posture waf support-bundle version-key lint fmt run healthcheck import version capabilities completion ask plan diff apply stage status rollback export postcondition diagnostics diagnose propose cache)
     remote_common=(--endpoint --profile --token-file --ca-file --client-cert --client-key --timeout --json --verbose -h --help)
     if (( CURRENT == 2 )); then _describe -t commands 'jul command' subcmds; return; fi
     case ${words[CURRENT-1]} in
@@ -208,6 +209,7 @@ _jul() {
         doctor) compadd -- -config --config -json --json -strict --strict -check-network --check-network -timeout --timeout -per-check-timeout --per-check-timeout -h --help ;;
         posture) compadd -- -config --config -json --json -timeout --timeout -h --help ;;
         support-bundle) compadd -- -config --config -output --output -json --json -check-network --check-network -include-logs --include-logs -log-tail-bytes --log-tail-bytes -timeout --timeout -per-collector-timeout --per-collector-timeout -max-artifact-bytes --max-artifact-bytes -max-uncompressed-bytes --max-uncompressed-bytes -max-compressed-bytes --max-compressed-bytes -h --help ;;
+        route-assert) compadd -- --config --fixtures --json -h --help ;;
         plan) compadd -- $remote_common --config --base-version ;;
         diff) compadd -- $remote_common --config --history-id --base-version ;;
         status) compadd -- $remote_common --apply-id ;;
@@ -229,6 +231,7 @@ complete -c jul -f
 complete -c jul -n __fish_use_subcommand -a help -d 'Show command overview or focused command help'
 complete -c jul -n __fish_use_subcommand -a serve -d 'Run the server (explicit form)'
 complete -c jul -n __fish_use_subcommand -a check -d 'Structural and stateless runtime preflight'
+complete -c jul -n __fish_use_subcommand -a route-assert -d 'Test routing against an explicit candidate offline'
 complete -c jul -n __fish_use_subcommand -a doctor -d 'Run deterministic read-only diagnostics'
 complete -c jul -n __fish_use_subcommand -a posture -d 'Evaluate the 7-area gateway security posture'
 complete -c jul -n __fish_use_subcommand -a waf -d 'Evaluate WAF policies, manifests, assets, or events'
@@ -255,7 +258,7 @@ complete -c jul -n __fish_use_subcommand -a diagnostics -d 'Show reduced remote 
 complete -c jul -n __fish_use_subcommand -a diagnose -d 'Explain one request against serving routes and access-log evidence'
 complete -c jul -n __fish_use_subcommand -a propose -d 'Review or export the fixed S1 route-correction patch'
 complete -c jul -n __fish_use_subcommand -a cache -d 'Inspect or purge scoped response-cache entries'
-complete -c jul -n '__fish_seen_subcommand_from help; and test (count (commandline -opc)) -eq 2' -a 'help serve check doctor posture waf support-bundle version-key lint fmt run healthcheck import version capabilities completion ask plan diff apply stage status rollback export postcondition diagnostics diagnose propose cache'
+complete -c jul -n '__fish_seen_subcommand_from help; and test (count (commandline -opc)) -eq 2' -a 'help serve check route-assert doctor posture waf support-bundle version-key lint fmt run healthcheck import version capabilities completion ask plan diff apply stage status rollback export postcondition diagnostics diagnose propose cache'
 complete -c jul -n '__fish_seen_subcommand_from help; and test (count (commandline -opc)) -eq 3; and __fish_seen_subcommand_from cache' -a 'inspect purge'
 complete -c jul -n '__fish_seen_subcommand_from help; and test (count (commandline -opc)) -eq 3; and __fish_seen_subcommand_from waf' -a 'evaluate manifest verify-assets events'
 complete -c jul -n '__fish_seen_subcommand_from help; and test (count (commandline -opc)) -eq 3; and __fish_seen_subcommand_from import' -a 'nginx'
@@ -272,6 +275,9 @@ complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcom
 complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from doctor' -l json -d 'Emit JSON'
 complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from doctor' -l strict -d 'Fail on warnings'
 complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from doctor' -l check-network -d 'Enable network-capable checks'
+complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from route-assert' -l config -Fr -d 'Candidate TOML file'
+complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from route-assert' -l fixtures -Fr -d 'TOML assertion suite'
+complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from route-assert' -l json -d 'Emit stable JSON results'
 complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from support-bundle' -l config -r -d 'Configuration file'
 complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from support-bundle' -l output -r -d 'Output archive'
 complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcommand_from support-bundle' -l json -d 'Emit JSON status'
@@ -306,7 +312,7 @@ complete -c jul -n 'not __fish_seen_subcommand_from help; and __fish_seen_subcom
 const powershellCompletion = `# jul PowerShell completion. Load with:  jul completion powershell | Out-String | Invoke-Expression
 Register-ArgumentCompleter -Native -CommandName jul -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
-    $verbs = @('help','serve','check','doctor','posture','waf','support-bundle','version-key','lint','fmt','run','healthcheck','import','version','capabilities','completion','ask','plan','diff','apply','stage','status','rollback','export','postcondition','diagnostics','diagnose','propose','cache')
+    $verbs = @('help','serve','check','route-assert','doctor','posture','waf','support-bundle','version-key','lint','fmt','run','healthcheck','import','version','capabilities','completion','ask','plan','diff','apply','stage','status','rollback','export','postcondition','diagnostics','diagnose','propose','cache')
     $elements = $commandAst.CommandElements
     $tokenCount = $elements.Count
     if ($wordToComplete -ne '') { $tokenCount = $tokenCount - 1 }
@@ -318,6 +324,7 @@ Register-ArgumentCompleter -Native -CommandName jul -ScriptBlock {
     $sub = & $argVal $elements[1]
     $remote = @('--endpoint','--profile','--token-file','--ca-file','--client-cert','--client-key','--timeout','--json','--verbose','-h','--help')
     $candidates = switch ($sub) {
+        'route-assert' { @('--config','--fixtures','--json','-h','--help') }
         'help' {
             if ($tokenCount -eq 2) { $verbs }
             elseif ($tokenCount -eq 3) {

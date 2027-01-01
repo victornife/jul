@@ -259,6 +259,7 @@ type AppProjection struct {
 	HealthCheckIntvl       string                `json:"health_check_interval,omitempty"`
 	DiscoveryTarget        string                `json:"discovery_target,omitempty"`
 	ServingDiscovery       *DiscoveryObservation `json:"serving_discovery,omitempty"`
+	ServingGroup           string                `json:"serving_group,omitempty"`
 	RoutesUsing            []string              `json:"routes_using,omitempty"`
 	Warnings               []string              `json:"warnings,omitempty"`
 
@@ -299,6 +300,7 @@ type K8sDiscoveryView struct {
 	Namespace             string `json:"namespace,omitempty"`
 	Service               string `json:"service,omitempty"`
 	Port                  string `json:"port,omitempty"`
+	AuthoritativeEmpty    bool   `json:"authoritative_empty,omitempty"`
 	APIServer             string `json:"api_server,omitempty"`
 	CAFile                string `json:"ca_file,omitempty"`
 	InsecureSkipTLSVerify bool   `json:"insecure_skip_tls_verify,omitempty"`
@@ -319,8 +321,10 @@ type BackendProjection struct {
 	// replaces a *bool, which had three values for five states and had to
 	// conflate "the health checker ejected it" with "its circuit is open" — two
 	// conditions calling for opposite operator responses.
-	State    string `json:"state,omitempty"`
-	Inflight int64  `json:"inflight,omitempty"`
+	State string `json:"state,omitempty"`
+	// Inflight is nil when unobserved, distinct from an observed zero.
+	Inflight *int64 `json:"inflight,omitempty"`
+	Backup   bool   `json:"backup,omitempty"`
 }
 
 // TLSProjection is certificate/TLS state for the TLS & Certificates panel.

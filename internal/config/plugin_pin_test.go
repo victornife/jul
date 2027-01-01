@@ -31,11 +31,11 @@ func TestParseSHA256Pin(t *testing.T) {
 }
 
 func TestValidatePluginsRejectsMalformedPin(t *testing.T) {
-	errs := validatePlugins(map[string]PluginConfig{"p": {Inline: "AGFzbQEAAAA=", SHA256: "not-a-digest"}})
+	errs := validatePlugins(map[string]PluginConfig{"p": {Inline: "AGFzbQEAAAA=", SHA256: "not-a-digest"}}, true)
 	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "[plugins.p]: sha256") {
 		t.Fatalf("errs = %v", errs)
 	}
-	if errs := validatePlugins(map[string]PluginConfig{"p": {Inline: "AGFzbQEAAAA=", SHA256: strings.Repeat("a", 64)}}); len(errs) != 0 {
+	if errs := validatePlugins(map[string]PluginConfig{"p": {Inline: "AGFzbQEAAAA=", SHA256: strings.Repeat("a", 64)}}, true); len(errs) != 0 {
 		t.Fatalf("valid pin rejected: %v", errs)
 	}
 }

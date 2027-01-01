@@ -1346,8 +1346,13 @@ type KubernetesDiscovery struct {
 	// (required).
 	Service string `toml:"service"`
 	// Port selects the endpoint port by name or number. When empty the first
-	// port of each EndpointSlice is used.
+	// port of each EndpointSlice is used, or a single unambiguous TCP port
+	// is required when AuthoritativeEmpty is enabled.
 	Port string `toml:"port"`
+	// AuthoritativeEmpty withdraws serving membership and any configured seed
+	// when a complete, validated Kubernetes snapshot has no ready targets.
+	// Failed snapshots retain the last installed membership. Default false.
+	AuthoritativeEmpty bool `toml:"authoritative_empty"`
 	// APIServer overrides the API server base URL (default from the in-cluster
 	// KUBERNETES_SERVICE_HOST/PORT environment).
 	APIServer string `toml:"api_server"`
@@ -1410,6 +1415,12 @@ type HealthCheckConfig struct {
 type UpstreamServer struct {
 	Address string `toml:"address"`
 	Weight  int    `toml:"weight"`
+	// Maintenance withdraws the member from new selections while its admitted
+	// exchanges finish. It is operator intent, independent of health.
+	Maintenance bool `toml:"maintenance"`
+	// Backup makes the member a standby: it is selected only when no primary
+	// (non-backup) member is eligible.
+	Backup bool `toml:"backup"`
 }
 
 // TLSConfig configures TLS for a server block.

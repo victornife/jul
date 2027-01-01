@@ -581,6 +581,8 @@ type DiagnosisMemberHealth struct {
 	ProbeDirectFailSince string `json:"probe_direct_fail_since,omitempty"`
 	Circuit              string `json:"circuit"`
 	AtCapacity           bool   `json:"at_capacity"`
+	Maintenance          bool   `json:"maintenance,omitempty"`
+	Backup               bool   `json:"backup,omitempty"`
 	Eligible             bool   `json:"eligible"`
 }
 
