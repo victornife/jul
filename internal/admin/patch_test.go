@@ -4,6 +4,8 @@
 package admin
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"jul/internal/config"
@@ -429,6 +431,60 @@ func TestApplyPatchUpstreamAddRemoveBackend(t *testing.T) {
 	}
 	if len(c.Upstreams[0].Servers) != 1 {
 		t.Errorf("backend not removed: %+v", c.Upstreams[0].Servers)
+	}
+}
+
+func TestApplyPatchUpstreamMemberMaintenance(t *testing.T) {
+	c := patchTestConfig()
+	before := c.Upstreams[0].Servers[0]
+	op := patchRequest{Op: "upstream_set_member_maintenance", Upstream: "pool", Address: before.Address}
+	if _, err := applyPatch(c, op); err == nil {
+		t.Fatal("accepted a request with no maintenance value")
+	}
+	for _, want := range []bool{true, false} {
+		op.Maintenance = &want
+		if _, err := applyPatch(c, op); err != nil {
+			t.Fatalf("maintenance=%v: %v", want, err)
+		}
+		if got := c.Upstreams[0].Servers[0]; got.Maintenance != want || got.Weight != before.Weight {
+			t.Fatalf("member = %+v, want maintenance=%v with weight kept", got, want)
+		}
+	}
+	op.Address = "10.9.9.9:1"
+	if _, err := applyPatch(c, op); err == nil {
+		t.Fatal("accepted an unknown member")
+	}
+}
+
+func TestDiffNamesMemberDrain(t *testing.T) {
+	base, next := patchTestConfig(), patchTestConfig()
+	next.Upstreams[0].Servers[0].Maintenance = true
+	var got []string
+	for _, entry := range DiffConfigs(base, next).Modifications {
+		got = append(got, entry.Detail)
+	}
+	if !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "Drain backend ") }) {
+		t.Fatalf("diff details = %q, want a drain entry", got)
+	}
+}
+
+func TestDiffNamesMemberRoleChange(t *testing.T) {
+	primary, standby := patchTestConfig(), patchTestConfig()
+	standby.Upstreams[0].Servers[0].Backup = true
+	for _, tc := range []struct {
+		before, after *config.Config
+		want          string
+	}{
+		{primary, standby, "Make backend "},
+		{standby, primary, "Promote backend "},
+	} {
+		var got []string
+		for _, entry := range DiffConfigs(tc.before, tc.after).Modifications {
+			got = append(got, entry.Detail)
+		}
+		if !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, tc.want) }) {
+			t.Errorf("diff details = %q, want %q", got, tc.want)
+		}
 	}
 }
 

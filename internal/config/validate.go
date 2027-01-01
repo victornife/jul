@@ -260,6 +260,8 @@ func validate(c *Config, checkFiles bool) error {
 	errs = append(errs, validateUDPStreamBackends(c)...)
 	errs = append(errs, validateStreamResilience(c)...)
 	errs = append(errs, validateStreamHash(c)...)
+	errs = append(errs, validateDiscoveryConsumers(c)...)
+	errs = append(errs, validateMemberIntentConsumers(c)...)
 
 	return errors.Join(errs...)
 }

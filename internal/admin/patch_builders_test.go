@@ -134,14 +134,18 @@ func TestBuildDiscovery(t *testing.T) {
 			t.Errorf("consul = %+v (token must be preserved from prev)", d.Consul)
 		}
 	})
-	t.Run("kubernetes preserves token on same type", func(t *testing.T) {
-		prev := &config.DiscoveryConfig{Type: "kubernetes", Kubernetes: &config.KubernetesDiscovery{Token: "secret-bearer"}}
+	t.Run("kubernetes preserves token and empty policy on same type when omitted", func(t *testing.T) {
+		prev := &config.DiscoveryConfig{Type: "kubernetes", Kubernetes: &config.KubernetesDiscovery{Token: "secret-bearer", AuthoritativeEmpty: true}}
 		d, _, err := buildDiscovery(upstreamDiscovery{Type: "kubernetes", Kubernetes: &k8sDiscoveryFields{Service: "api"}}, prev)
 		if err != nil {
 			t.Fatalf("err = %v", err)
 		}
-		if d.Kubernetes == nil || d.Kubernetes.Service != "api" || d.Kubernetes.Token != "secret-bearer" {
-			t.Errorf("kubernetes = %+v (token must be preserved from prev)", d.Kubernetes)
+		if d.Kubernetes == nil || d.Kubernetes.Service != "api" || d.Kubernetes.Token != "secret-bearer" || !d.Kubernetes.AuthoritativeEmpty {
+			t.Errorf("kubernetes = %+v (token and policy must be preserved from prev)", d.Kubernetes)
+		}
+		d, _, err = buildDiscovery(upstreamDiscovery{Type: "kubernetes", Kubernetes: &k8sDiscoveryFields{Service: "api", AuthoritativeEmpty: new(false)}}, prev)
+		if err != nil || d.Kubernetes.AuthoritativeEmpty || d.Kubernetes.Token != "secret-bearer" {
+			t.Errorf("explicit opt-out changed the token or did not disable the policy; err=%v", err)
 		}
 	})
 	t.Run("type change discards previous token", func(t *testing.T) {

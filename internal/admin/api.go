@@ -31,6 +31,7 @@ type UpstreamStatus struct {
 	Strategy         string                `json:"strategy"`
 	Backends         []BackendStatus       `json:"backends"`
 	ServingDiscovery *DiscoveryObservation `json:"serving_discovery,omitempty"`
+	ServingGroup     string                `json:"serving_group,omitempty"`
 }
 
 // DiscoveryObservation reports the last accepted result for a serving dynamic
@@ -45,11 +46,12 @@ type BackendStatus struct {
 	Network string `json:"network,omitempty"`
 	Weight  int    `json:"weight"`
 	// State is the bounded reason this backend can or cannot take traffic:
-	// available, circuit_open, circuit_half_open, health_unhealthy or
-	// at_capacity. It replaces a boolean that could not tell an ejected backend
-	// from one whose circuit is open.
+	// available, circuit_open, circuit_half_open, health_unhealthy,
+	// at_capacity or maintenance. It replaces a boolean that could not tell an
+	// ejected backend from one whose circuit is open.
 	State    string `json:"state"`
 	Inflight int64  `json:"inflight"`
+	Backup   bool   `json:"backup,omitempty"`
 }
 
 // CertStatus is the console view of one configured certificate. It never

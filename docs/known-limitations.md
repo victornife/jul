@@ -743,6 +743,11 @@ bound. L4 sessions have their separate shutdown owner and timeout policy.
   `jul_discovery_errors_total`, and retains the last-good backend set; on a
   first failed resolution there is no previously discovered backend to keep.
   Check the discovery error log and RBAC when the pool remains empty.
+- **Kubernetes scale-to-zero is opt-in.** Enable
+  [authoritative empty membership](service-discovery.md#authoritative-empty-membership)
+  for IPv4/IPv6 EndpointSlice lists to withdraw all members on a successful
+  zero-ready snapshot. Failed or ambiguous results do not authorize a
+  withdrawal. Other providers still keep the installed set on empty answers.
 
 ---
 

@@ -130,8 +130,10 @@ func AdaptUpstreams(in []upstream.PoolStatus) []admin.UpstreamStatus {
 				Weight:   b.Weight,
 				State:    string(b.State),
 				Inflight: b.Inflight,
+				Backup:   b.Backup,
 			})
 		}
+		ps.ServingGroup = worseServingGroup(ps.ServingGroup, p.ServingGroup)
 		byName[p.Name] = ps
 	}
 	out := make([]admin.UpstreamStatus, 0, len(byName))
@@ -140,6 +142,16 @@ func AdaptUpstreams(in []upstream.PoolStatus) []admin.UpstreamStatus {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// worseServingGroup keeps the more degraded of two schemes' serving groups.
+func worseServingGroup(a, b string) string {
+	for _, group := range []string{upstream.ServingNone, upstream.ServingStandby, upstream.ServingPrimary} {
+		if a == group || b == group {
+			return group
+		}
+	}
+	return ""
 }
 
 // AdaptCerts maps the server certificate summaries onto the admin console's view
@@ -186,6 +198,7 @@ func AdaptResilience(in []upstream.PoolResilience) []admin.PoolResilience {
 		ap := admin.PoolResilience{
 			Name:          p.Name,
 			Scheme:        p.Scheme,
+			ServingGroup:  p.ServingGroup,
 			Active:        p.Active,
 			Pending:       p.Pending,
 			Connections:   p.Connections,
@@ -224,6 +237,7 @@ func AdaptResilience(in []upstream.PoolResilience) []admin.PoolResilience {
 				State:           string(b.State),
 				Fails:           b.Fails,
 				ProbesRemaining: b.ProbesRemaining,
+				Backup:          b.Backup,
 			}
 			if !b.OpenUntil.IsZero() {
 				ab.OpenUntil = b.OpenUntil.UTC().Format(time.RFC3339)

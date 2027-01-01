@@ -161,6 +161,82 @@ func TestRegistryDiscoveryFreshnessOmitsStaticAndReplacedPools(t *testing.T) {
 	}
 }
 
+func TestRegistryDiscoveryFreshnessAcrossServingSchemes(t *testing.T) {
+	discovery := discoveryCfg("kubernetes", "")
+	targets := []Target{{Address: "10.0.0.1:80"}}
+	fake := &fakeDiscoverer{}
+	fake.set(targets, nil)
+	d := authoritativeEmptyDiscoverer{fake}
+	members, healthy := -1, -1
+	r := NewRegistry(RegistryOptions{
+		NewDiscoverer:     func(config.DiscoveryConfig, DialFunc) (Discoverer, error) { return d, nil },
+		OnBackends:        func(_ string, n int) { members = n },
+		OnBackendsHealthy: func(_ string, n int) { healthy = n },
+	})
+	defer r.CloseAll()
+
+	r.Begin()
+	httpPool, err := r.For(t.Context(), discovery, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpsPool, err := r.For(t.Context(), discovery, "https")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Commit()
+
+	httpCtx, httpEpoch := httpPool.beginDiscoveryGeneration("kubernetes", 1)
+	httpsCtx, httpsEpoch := httpsPool.beginDiscoveryGeneration("kubernetes", 1)
+	first := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	now := first
+	errs := 0
+	hooks := DiscoveryHooks{
+		Now: func() time.Time { return now }, OnError: func(string) { errs++ },
+		OnBackends: r.opts.OnBackends, OnBackendsHealthy: r.opts.OnBackendsHealthy,
+	}
+	check := func(at time.Time, empty bool) {
+		t.Helper()
+		got := r.DiscoveryFreshness()
+		if len(got) != 1 || got[0].Name != discovery.Name || !got[0].LastSuccess.Equal(at) || got[0].InstalledEmpty != empty {
+			t.Fatalf("freshness = %+v, want one pool at %v, installed empty %t", got, at, empty)
+		}
+	}
+
+	fake.set(nil, nil)
+	httpPool.refreshOnce(httpCtx, httpEpoch, d, hooks, nil)
+	check(time.Time{}, false)
+	if members != 1 || healthy != 1 {
+		t.Fatalf("gauges = %d/%d while https still has a member", members, healthy)
+	}
+	now = first.Add(time.Minute)
+	httpsPool.refreshOnce(httpsCtx, httpsEpoch, d, hooks, nil)
+	check(first, true)
+	if members != 0 || healthy != 0 {
+		t.Fatalf("gauges = %d/%d after both schemes withdrew", members, healthy)
+	}
+	if len(httpPool.Backends()) != 0 || len(httpsPool.Backends()) != 0 || errs != 0 {
+		t.Fatal("accepted empty results should withdraw both origins without counting a discovery failure")
+	}
+
+	fake.set(nil, errKubernetesDiscoveryPermission)
+	httpPool.refreshOnce(httpCtx, httpEpoch, d, hooks, nil)
+	check(first, true)
+	h, _ := httpPool.Snapshot().ReadDiscoveryHealth(4)
+	if h.Discovery.Outcome != DiscoveryPermissionDenied || !h.Discovery.EmptyInstalledAt.Equal(first) || errs != 1 {
+		t.Fatalf("permission denial lost withdrawal evidence: health = %+v, errors = %d", h, errs)
+	}
+
+	fake.set(targets, nil)
+	now = first.Add(2 * time.Minute)
+	httpPool.refreshOnce(httpCtx, httpEpoch, d, hooks, nil)
+	check(first.Add(time.Minute), false)
+	h, _ = httpPool.Snapshot().ReadDiscoveryHealth(4)
+	if h.Total != 1 || !h.Discovery.RecoveredAt.Equal(now) || !h.Discovery.EmptyInstalledAt.IsZero() {
+		t.Fatalf("accepted targets did not restore membership: %+v", h)
+	}
+}
+
 func TestRegistryReplacesPoolOnStrategyChange(t *testing.T) {
 	r := NewRegistry(RegistryOptions{})
 
@@ -295,15 +371,17 @@ func TestRegistryPreflightSeedsDiscoveryPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("For: %v", err)
 	}
+	if got := backendEvents.Load(); got != 0 {
+		t.Fatalf("staged discovery changed serving backend telemetry: %d writes", got)
+	}
 	r.Commit()
 	defer r.CloseAll()
 
 	if got := len(p.Backends()); got != 2 {
 		t.Fatalf("preflight discovery seed backends = %d, want 2", got)
 	}
-	// One call from the preflight seed in For, plus one from Commit.
-	if got := backendEvents.Load(); got != 2 {
-		t.Fatalf("OnBackends called %d times, want 2", got)
+	if got := backendEvents.Load(); got != 1 {
+		t.Fatalf("OnBackends called %d times, want 1 at publication", got)
 	}
 
 	// Activate starts the periodic refresher. The pool already has backends,

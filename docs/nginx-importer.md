@@ -199,7 +199,7 @@ max-age, and wildcard-origin-plus-credentials remain blocking.
 | Directive | Status | Notes |
 | --- | --- | --- |
 | `server` | ✅ | Address and weight preserved; `down` omits the member with a finding. |
-| `server ... backup` | ❌ | Assessment reports `NGX_UPSTREAM_SERVER_OPTION`. Plain import warns on stderr and adds a source-line TODO to the generated TOML. An emitted member is a regular backend and can receive requests while primaries are healthy. Remove that member from the candidate during review or provide standby behavior outside Jul before cutover. `--strict` exits 3. |
+| `server ... backup` | ❌ | Assessment reports `NGX_UPSTREAM_SERVER_OPTION`. Plain import warns on stderr and adds a source-line TODO to the generated TOML. An emitted member is a regular backend and can receive requests while primaries are healthy. During review, add Jul's [`backup` member option](upstreams.md#primary-and-standby-members) by hand after checking its selection rules, or remove that member from the candidate. `--strict` exits 3. |
 | `server ... max_fails=N fail_timeout=T` | ✅ (consistent) / ⚠️ (disagreeing) | See [passive health (`max_fails`/`fail_timeout`)](#passive-health-max_failsfail_timeout) below. |
 | `least_conn` | ✅ | Maps to `least_conn`. |
 | `ip_hash` | ⚠️ | Maps to `consistent_hash` on `client_ip`; placement differs from NGINX (see [upstream affinity](nginx-assessment.md#upstream-affinity)). |

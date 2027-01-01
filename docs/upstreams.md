@@ -129,6 +129,8 @@ concurrency and full command with the results.
 - [Disabling verification](#disabling-verification)
 - [Where the policy may be declared](#where-the-policy-may-be-declared)
 - [Reload behaviour](#reload-behaviour)
+- [Member maintenance](#member-maintenance)
+- [Primary and standby members](#primary-and-standby-members)
 - [Health checks and backend trust](#health-checks-and-backend-trust)
 
 ## Pool basics
@@ -934,6 +936,136 @@ lifecycle fingerprint digests the **contents** of `ca_file`, `client_cert` and
 configuration, is therefore detected correctly — even while the action remains a
 restart. Detection and action are separable, and getting detection right early
 costs nothing. See [reload-semantics.md](reload-semantics.md).
+
+## Member maintenance
+
+Add `maintenance` to one static member to take it out of rotation before you
+patch or restart it:
+
+```toml
+[[upstreams]]
+name = "app"
+servers = [
+  "10.0.0.11:8080 maintenance",
+  "10.0.0.12:8080",
+]
+```
+
+The table form is `{ address = "10.0.0.11:8080", maintenance = true }`.
+
+**Who writes it.** The intent lives in configuration, so it follows the
+configuration authority you already use. A file-owned node: edit the file and
+reload. A managed node: use **Apps → Drain / Resume** in the Console, or the
+`upstream_set_member_maintenance` patch operation, then review and apply:
+
+```json
+{ "op": "upstream_set_member_maintenance", "upstream": "app",
+  "address": "10.0.0.11:8080", "maintenance": true }
+```
+
+Because it is configuration, it survives restarts and unrelated reloads, and
+rolling back to an earlier revision restores that revision's intent.
+
+**Walkthrough.**
+
+1. Apply the drain. From that moment no new request, retry, queued request or
+   affinity key is sent to the member; hashed keys move to the remaining members
+   and return after you resume.
+2. Watch the member in **Apps** or `GET /api/v1/upstreams`:
+   `state` is `maintenance` and the in-flight count counts the
+   exchanges admitted before the drain that are still running. If the member
+   serves through multiple transport schemes, the count is summed across those
+   schemes; a blank state means their live states disagree. Do not stop a
+   member with unknown state. Diagnose (`POST /api/v1/diagnose`) can
+   explain selection eligibility, but is not a drain-completion counter.
+3. When `in_flight` reaches `0`, stop or patch the instance.
+4. Remove `maintenance` (or choose **Resume**). The member keeps its identity,
+   in-flight accounting and circuit history. Resume does not override health
+   checks or an open circuit.
+
+**Limits.**
+
+- Drain itself never cuts an admitted exchange. Server-sent events, gRPC streams,
+  WebSocket and other upgraded connections count until they end, so a long-lived
+  one can keep `in_flight` above zero indefinitely. Close it at the application.
+- If every member is in maintenance, requests fail with the same gateway error as
+  a pool with no eligible backend. Jul never falls back to a drained member.
+- Change only the drain state while a drain is in progress. A change that also
+  rebuilds the pool, such as a new strategy or `backend_tls` policy, starts new
+  counters while earlier exchanges finish on the old pool.
+- Active health checks keep probing a drained member.
+- Static members only: it is rejected with `[upstreams.discovery]`, and the
+  drained address must be listed once in the pool.
+- Qualified for HTTP reverse-proxy pools. Configuration rejects maintenance
+  on pools also used by L4 `[[stream]]`, FastCGI, uWSGI or gRPC transcoding;
+  those consumers are outside this tranche.
+- The state is per Jul process. Drain each instance of a fleet separately.
+
+## Primary and standby members
+
+Add `backup` to a static member to keep it idle while any primary can serve:
+
+```toml
+[[upstreams]]
+name = "app"
+servers = [
+  "10.0.0.11:8080",
+  "10.0.0.12:8080",
+  "10.0.0.20:8080 backup",
+]
+
+[upstreams.health_check]
+enabled = true
+path = "/healthz"
+```
+
+The table form is `{ address = "10.0.0.20:8080", backup = true }`. Every member
+without the option is a primary, and a pool needs at least one.
+
+**Selection.**
+
+- Primaries receive all new selections while at least one is *eligible*: not in
+  maintenance, passing its active health check and admitted by its circuit.
+- With no eligible primary, standby members receive them. With no eligible
+  member at all, requests fail with the usual gateway error.
+- The pool's `strategy`, including `consistent_hash`, applies inside whichever
+  group is serving. Affinity keys move to standby on failover and return to
+  their primary on failback.
+- **Saturation is not failure.** Primaries that are all at
+  `max_active_per_backend` answer as a full pool does; requests do not spill to
+  standby.
+- A retry that the policy already permits may use a standby once every eligible
+  primary has been tried.
+- A recovering primary takes its half-open probes; while those slots are in use,
+  other requests continue on standby.
+
+**Failover and failback** are automatic and affect new selections only.
+Admitted requests, streams and upgraded connections finish where they started.
+Without a health check, a dead primary is detected by live-traffic failures, so
+some requests can fail before the circuit opens. A member that keeps passing and
+failing moves traffic each time; tune `healthy_threshold`,
+`unhealthy_threshold` and `fail_timeout` if that happens.
+
+**Observing it.** Members report `backup`, and a pool that has standby members
+reports `serving_group` as `primary`, `standby` or `none` in
+`GET /api/v1/upstreams` and **Apps**. For a name shared by multiple serving
+schemes, the name-scoped view reports the most degraded group; inspect each
+scheme in the resilience API for its own state. Diagnose and eligibility
+counts exclude standby members while a primary group is serving, even when
+the primaries are at capacity. A partial Diagnose membership view cannot
+establish standby eligibility. Individual health and circuit state remain
+independent of group selection.
+
+**Changing roles.** Adding or removing `backup` applies on reload and keeps the
+member's identity, in-flight accounting and circuit history. It combines with
+`maintenance`.
+
+**Limits.** Static members only: `backup` is rejected with
+`[upstreams.discovery]`, and the address must be listed once. Groups are two
+levels only, without priorities or weighted splitting between them. The pool's
+`backend_tls` policy applies to both. Qualified for HTTP reverse-proxy pools;
+configuration rejects these roles on pools also used by L4 `[[stream]]`,
+FastCGI, uWSGI or gRPC transcoding. Dedicated gRPC qualification is separate.
 
 ## Health checks and backend trust
 

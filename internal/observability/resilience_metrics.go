@@ -76,7 +76,7 @@ func newResilienceCollector() *resilienceCollector {
 			"Backends currently able to take a request, labeled by pool.",
 			[]string{"pool"}, nil),
 		circuit: prometheus.NewDesc("jul_upstream_circuit_state",
-			"Backends per circuit state, labeled by pool and state (available/circuit_open/circuit_half_open/health_unhealthy/at_capacity).",
+			"Backends per circuit state, labeled by pool and state (available/circuit_open/circuit_half_open/health_unhealthy/at_capacity/maintenance).",
 			[]string{"pool", "state"}, nil),
 	}
 }

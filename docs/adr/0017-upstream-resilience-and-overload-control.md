@@ -825,6 +825,64 @@ the intended semantic for a logically replaced workload.
 remains address-based, because it concerns *dialing*. The two keys answer different questions and are
 deliberately different.
 
+### Authoritative zero-ready Kubernetes membership (#885)
+
+The existing polling worker remains the membership owner. Kubernetes pools may
+opt into `authoritative_empty = true`; the default and other providers keep
+last-good membership on empty answers. Changing the default would turn an
+upgrade into a possible withdrawal for deployments relying on configured seeds
+or permissive port selection. Active probes cannot express readiness withdrawal
+for an origin that still accepts connections.
+
+The provider, not the pool, determines whether a result is authoritative.
+The opt-in requires one complete, version-consistent, bounded EndpointSlice
+list, with valid IP addresses and unambiguous serving TCP ports. A missing,
+denied, partial, malformed or superseded result is not a withdrawal. The pool
+therefore uses the same generation-fenced atomic membership update for nonempty
+and authoritative empty snapshots. New attempts use the new set. Already
+selected attempts keep their ownership; a subsequent refresh failure never
+reinstates withdrawn addresses. Preflight can replace seeds, but a staged
+egress-worker replacement does not mutate live membership before publication.
+
+An accepted empty set differs from one that has never discovered any member.
+Diagnose reports its installation time and current-worker result separately.
+Existing trust controls, transport retirement and fixed-interval polling are
+unchanged. See [the operating contract and verification](../service-discovery.md#authoritative-empty-membership).
+
+### Static member maintenance (#877)
+
+Maintenance is configuration intent, not an ephemeral health override. The
+existing reload transaction publishes the role and reuses the backend identity
+and accounting on a compatible reload. Selection must recheck withdrawal
+after admission; existing exchanges retain their in-flight ownership. Resume
+does not bypass health or circuit policy. A concurrent incompatible rebuild can
+reset visible counters, so operators must change drain state on its own.
+
+The qualified scope is static named HTTP reverse-proxy pools only; reject
+discovery, ambiguous duplicate membership and unqualified protocol consumers
+rather than accept an unenforced drain. Apps and the resource API sum a
+member's in-flight count across serving schemes, report observed zero, and
+leave conflicting state unknown. Drain completion is per process, not fleet
+wide. See [member maintenance](../upstreams.md#member-maintenance).
+
+### Primary and standby static members (#886)
+
+Use two member tiers rather than representing backup as a low weight. The
+existing selector, strategy, affinity, retry budget and circuit policy operate
+within the selected tier; no ordinary capacity spills to standby merely
+because all primaries are at their concurrency limit. Standby is eligible when
+no primary is usable, with automatic failback for new selections. Exhausted
+half-open probe slots and maintenance affect usability, while ordinary
+saturation does not change tiers. Role-only compatible reloads preserve
+identity and prior exchange accounting.
+
+Reject discovery and unqualified consumers as for maintenance. Report
+member readiness separately from the serving tier, and derive ordinary
+eligibility, pool verdicts and recovery-probe counts from tier-aware
+observations. A bounded incomplete Diagnose view cannot assert standby is
+eligible. Do not equate this contract with NGINX's backup directive without
+qualification. See [primary and standby members](../upstreams.md#primary-and-standby-members).
+
 ## Public configuration
 
 ```toml

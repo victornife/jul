@@ -82,12 +82,12 @@ subsystems:
   worker_threads: "The GOMAXPROCS cap applied to the process."
 
 counts:
-  schema_paths: 602
-  schema_leaves: 502
-  registry_entries: 502
+  schema_paths: 605
+  schema_leaves: 505
+  registry_entries: 505
   startup_consumed: 49
   by_class:
-    hot_reload: 440
+    hot_reload: 443
     restart_required: 49
     new_listener_only: 7
     ignored_deprecated: 4
@@ -1944,6 +1944,10 @@ fields:
     class: hot_reload
     subsystem: discovery
     reason: "the per-pool discovery refresher is restarted with the pool on each successful reload"
+  - path: "upstreams.*.discovery.kubernetes.authoritative_empty"
+    class: hot_reload
+    subsystem: discovery
+    reason: "the per-pool discovery refresher is restarted with the pool on each successful reload"
   - path: "upstreams.*.discovery.kubernetes.ca_file"
     class: hot_reload
     subsystem: discovery
@@ -2119,6 +2123,14 @@ fields:
     subsystem: resilience
     reason: "the retry settings are read from the live policy at the start of each request, so a changed value governs the next request; a sequence already in flight keeps the values it started under, because changing an attempt budget underneath a running retry would make the deadline arithmetic incoherent"
   - path: "upstreams.*.servers.*.address"
+    class: hot_reload
+    subsystem: upstream
+    reason: "the upstream registry stages and swaps pools on each successful reload"
+  - path: "upstreams.*.servers.*.backup"
+    class: hot_reload
+    subsystem: upstream
+    reason: "the upstream registry stages and swaps pools on each successful reload"
+  - path: "upstreams.*.servers.*.maintenance"
     class: hot_reload
     subsystem: upstream
     reason: "the upstream registry stages and swaps pools on each successful reload"

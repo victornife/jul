@@ -401,6 +401,27 @@ func backendProjectionKey(network, address string) string {
 	return network + "\x00" + address
 }
 
+// indexLiveBackends combines the same configured member across serving schemes.
+// Drain completion is per member: a zero from one scheme must not hide work
+// on another. Divergent states are unknown in this name-scoped view.
+func indexLiveBackends(backends []BackendStatus) map[string]BackendStatus {
+	out := make(map[string]BackendStatus, len(backends))
+	for _, b := range backends {
+		key := backendProjectionKey(b.Network, b.Address)
+		if prev, ok := out[key]; ok {
+			b.Inflight += prev.Inflight
+			if b.State != prev.State {
+				b.State = ""
+			}
+			if b.Weight != prev.Weight {
+				b.Weight = 0
+			}
+		}
+		out[key] = b
+	}
+	return out
+}
+
 func configuredBackendIdentity(raw string) (network, address string) {
 	if strings.HasPrefix(raw, "unix:") {
 		return "unix", strings.TrimPrefix(raw, "unix:")
@@ -470,6 +491,7 @@ func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjecti
 					Namespace:             kd.Namespace,
 					Service:               kd.Service,
 					Port:                  kd.Port,
+					AuthoritativeEmpty:    kd.AuthoritativeEmpty,
 					APIServer:             kd.APIServer,
 					CAFile:                kd.CAFile,
 					InsecureSkipTLSVerify: kd.InsecureSkipTLSVerify,
@@ -479,19 +501,17 @@ func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjecti
 		}
 		livePool := live[up.Name]
 		ap.ServingDiscovery = livePool.ServingDiscovery
-		liveMap := make(map[string]BackendStatus, len(livePool.Backends))
-		for _, b := range livePool.Backends {
-			liveMap[backendProjectionKey(b.Network, b.Address)] = b
-		}
+		ap.ServingGroup = livePool.ServingGroup
+		liveMap := indexLiveBackends(livePool.Backends)
 		seen := make(map[string]bool, len(up.Servers))
 		for _, b := range up.Servers {
 			network, address := configuredBackendIdentity(b.Address)
 			key := backendProjectionKey(network, address)
 			seen[key] = true
-			bp := BackendProjection{Address: b.Address, Network: network, Weight: b.Weight}
+			bp := BackendProjection{Address: b.Address, Network: network, Weight: b.Weight, Backup: b.Backup}
 			if lb, ok := liveMap[key]; ok {
 				bp.State = lb.State
-				bp.Inflight = lb.Inflight
+				bp.Inflight = &lb.Inflight
 			}
 			ap.Backends = append(ap.Backends, bp)
 		}
@@ -508,10 +528,10 @@ func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjecti
 			}
 			bp := BackendProjection{Address: b.Address, Network: network, Weight: b.Weight}
 			bp.State = b.State
-			bp.Inflight = b.Inflight
+			bp.Inflight = &b.Inflight
 			ap.Backends = append(ap.Backends, bp)
 		}
-		ap.Verdict = poolVerdict(ap.Backends)
+		ap.Verdict = poolVerdict(ap.Backends, ap.ServingGroup)
 		ap.Warnings = appWarnings(up)
 		out = append(out, ap)
 	}
@@ -1229,17 +1249,27 @@ const BackendStateAvailable = "available"
 // cannot disagree during an incident (ADR 0014). "unknown" is distinct from
 // "down": a pool with no live state has not been observed, which is not the
 // same as having been observed to be failing.
-func poolVerdict(backends []BackendProjection) string {
+func poolVerdict(backends []BackendProjection, servingGroup string) string {
+	// A live "none" is an observed absence of a serving tier.
+	if servingGroup == "none" {
+		return "down"
+	}
 	if len(backends) == 0 {
 		return "unknown"
 	}
-	known, available := 0, 0
+	known, available, unavailable := 0, 0, 0
 	for _, b := range backends {
 		if b.State == "" {
 			continue
 		}
-		known++
-		if b.State == BackendStateAvailable {
+		// Readiness of an idle tier is not ordinary serving capacity.
+		inServingTier := (servingGroup != "primary" || !b.Backup) && (servingGroup != "standby" || b.Backup)
+		if inServingTier {
+			known++
+		}
+		if b.State != BackendStateAvailable {
+			unavailable++
+		} else if inServingTier {
 			available++
 		}
 	}
@@ -1248,7 +1278,7 @@ func poolVerdict(backends []BackendProjection) string {
 		return "unknown"
 	case available == 0:
 		return "down"
-	case available < known:
+	case unavailable > 0 || servingGroup == "standby":
 		return "degraded"
 	default:
 		return "healthy"

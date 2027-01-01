@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -873,7 +874,20 @@ func (p *Pool) hasUntriedExcluding(ctx context.Context, excluded map[BackendIden
 	now := time.Now().UnixNano()
 	perBackend := p.Policy().MaxActivePerBackend()
 	hasCurrent := current != (BackendIdentity{})
-	for _, b := range p.candidates(ctx) {
+	candidates := p.candidates(ctx)
+	// Mirror selection: standbys count only once no other primary is selectable.
+	standby := !slices.ContainsFunc(candidates, func(b *Backend) bool {
+		id := b.Identity()
+		if b.Backup() || (hasCurrent && id == current) {
+			return false
+		}
+		_, tried := excluded[id]
+		return !tried && b.available(now)
+	})
+	for _, b := range candidates {
+		if b.Backup() != standby {
+			continue
+		}
 		id := b.Identity()
 		if hasCurrent && id == current {
 			continue

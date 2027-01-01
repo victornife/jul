@@ -37,7 +37,28 @@ const dialFailureLogInterval = 10 * time.Second
 type poolMetricGate struct {
 	mu      sync.RWMutex
 	retired bool
+
+	// The gauges are labeled by name alone while each scheme has its own pool.
+	// publishMu serializes reading the live pools with writing the gauge.
+	publishMu sync.Mutex
+	serving   atomic.Pointer[[]*Pool]
 }
+
+// publish reports the largest count across p and the live pools sharing its
+// name, so one scheme cannot report zero while another still has members.
+func (g *poolMetricGate) publish(p *Pool, hook func(string, int), count func(*Pool) int) {
+	g.publishMu.Lock()
+	defer g.publishMu.Unlock()
+	n := count(p)
+	if serving := g.serving.Load(); serving != nil {
+		for _, sibling := range *serving {
+			n = max(n, count(sibling))
+		}
+	}
+	hook(p.name, n)
+}
+
+func backendCount(p *Pool) int { return len(p.Backends()) }
 
 func (g *poolMetricGate) retire() {
 	if g == nil {
@@ -112,6 +133,9 @@ type Pool struct {
 	// checks in Y1-05, discovery refreshers in Y2-05).
 	done      chan struct{}
 	closeOnce sync.Once
+	// Serialize health-count publication with pool retirement. A draining
+	// attempt can still report its outcome but cannot write this live gauge.
+	healthMetricsMu sync.Mutex
 
 	// Discovery is an auxiliary Boundary-C worker whose policy generation can
 	// change while this backend pool stays alive for already-admitted requests.
@@ -123,6 +147,9 @@ type Pool struct {
 	discoveryCancel      context.CancelFunc
 	discoveryLastSuccess atomic.Int64
 	discoveryProgress    DiscoveryProgress
+	// discoveryInstalls counts installed discovery results, so a reload can
+	// tell whether its preflight result has been superseded. Under discoveryMu.
+	discoveryInstalls uint64
 
 	// admission bounds the pool's in-flight logical work and owns the resolved
 	// resilience policy. It is created with the pool and never replaced, which is
@@ -193,7 +220,10 @@ func buildBackends(servers []config.UpstreamServer, scheme string, cp circuitPar
 // unix-socket address produces a backend with no URL: there is nothing
 // meaningful to put in one, and consumers read Network and Address instead.
 func newBackend(s config.UpstreamServer, scheme string, cp circuitParams) *Backend {
-	return newBackendFor(s.Address, s.Weight, "", scheme, cp)
+	b := newBackendFor(s.Address, s.Weight, "", scheme, cp)
+	b.maintenance.Store(s.Maintenance)
+	b.backup.Store(s.Backup)
+	return b
 }
 
 // newBackendFor builds one backend from its resolved parts. id is the
@@ -325,6 +355,17 @@ func (p *Pool) HealthyCount() int {
 		}
 	}
 	return n
+}
+
+func (p *Pool) publishHealthyCount(hook func(string, int)) {
+	p.healthMetricsMu.Lock()
+	defer p.healthMetricsMu.Unlock()
+	select {
+	case <-p.done:
+		return
+	default:
+		p.metricGate.publish(p, hook, (*Pool).HealthyCount)
+	}
 }
 
 // Backends returns the current backend set (for inspection/representative URL).
@@ -581,6 +622,10 @@ func (p *Pool) replaceBackends(next []*Backend) bool {
 		prev[key] = append(prev[key], b)
 	}
 
+	// Resumes are applied before withdrawals, so a reload that swaps which
+	// member is in maintenance never leaves both withdrawn in between.
+	// Promotions precede demotions for the same reason.
+	var withdraw, demote []*Backend
 	for i, b := range next {
 		k := keyFor(b)
 		matches := prev[k]
@@ -589,10 +634,26 @@ func (p *Pool) replaceBackends(next []*Backend) bool {
 			continue
 		}
 		existing := matches[0]
-		changed = changed || existing.Weight() != b.Weight()
+		changed = changed || existing.Weight() != b.Weight() || existing.Maintenance() != b.Maintenance() || existing.Backup() != b.Backup()
 		existing.setWeight(b.Weight())
+		if b.Maintenance() {
+			withdraw = append(withdraw, existing)
+		} else {
+			existing.maintenance.Store(false)
+		}
+		if b.Backup() {
+			demote = append(demote, existing)
+		} else {
+			existing.backup.Store(false)
+		}
 		next[i] = existing
 		prev[k] = matches[1:]
+	}
+	for _, b := range withdraw {
+		b.maintenance.Store(true)
+	}
+	for _, b := range demote {
+		b.backup.Store(true)
 	}
 	p.applyCircuitHook(next)
 	p.backends.Store(&next)
@@ -607,7 +668,9 @@ func (p *Pool) replaceBackends(next []*Backend) bool {
 func (p *Pool) Close() {
 	p.closeOnce.Do(func() {
 		p.StopDiscovery()
+		p.healthMetricsMu.Lock()
 		close(p.done)
+		p.healthMetricsMu.Unlock()
 		p.admission.Retire()
 	})
 }
@@ -662,29 +725,34 @@ func (p *Pool) discoveryGenerationCurrent(epoch uint64) bool {
 // before StopDiscovery acquires the lock, or StopDiscovery advances the epoch
 // first and A is discarded. It can never pass the check under A and write after
 // B has fenced the worker.
-func (p *Pool) applyDiscoveryTargets(epoch uint64, targets []Target, acceptedAt time.Time) bool {
-	if p == nil {
-		return false
-	}
+func (p *Pool) applyDiscoveryTargets(epoch uint64, m discoveryMembership, acceptedAt time.Time, hooks DiscoveryHooks) bool {
 	p.discoveryMu.Lock()
 	defer p.discoveryMu.Unlock()
 	if p.discoveryEpoch.Load() != epoch {
 		return false
 	}
 	progress := &p.discoveryProgress
-	progress.Changed = p.updateTargets(targets)
-	if progress.Outcome != "" && progress.Outcome != DiscoveryAccepted {
+	progress.Changed = p.installDiscoveryMembership(m, "worker", acceptedAt)
+	if progress.Outcome != "" && !progress.Outcome.Accepted() {
 		progress.RecoveredAt = acceptedAt
 	}
 	progress.Outcome, progress.Refreshing = DiscoveryAccepted, false
+	if m.authoritativeEmpty {
+		progress.Outcome = DiscoveryAcceptedEmpty
+	}
 	progress.AcceptedAt, progress.FinishedAt = acceptedAt, acceptedAt
-	progress.MemberSource = "worker"
 	p.discoveryLastSuccess.Store(acceptedAt.UnixNano())
+	if hooks.OnBackends != nil {
+		p.metricGate.publish(p, hooks.OnBackends, backendCount)
+	}
+	if hooks.OnBackendsHealthy != nil {
+		p.publishHealthyCount(hooks.OnBackendsHealthy)
+	}
 	return true
 }
 
 // DiscoveryLastSuccess returns the current discovery worker's last accepted
-// non-empty result. The zero time means that worker has not accepted one.
+// result. The zero time means that worker has not accepted one.
 func (p *Pool) DiscoveryLastSuccess() time.Time {
 	if p == nil {
 		return time.Time{}

@@ -145,6 +145,7 @@ export interface DiscoveryDraft {
   k8sApiServer: string;
   k8sCaFile: string;
   k8sInsecure: boolean;
+  k8sAuthoritativeEmpty: boolean;
   // hasToken is display-only: a secret token is configured and will be
   // preserved unchanged. It is never sent back.
   hasToken: boolean;
@@ -172,6 +173,7 @@ export function seedDiscovery(app: AppProjection): DiscoveryDraft {
     k8sApiServer: k?.api_server ?? "",
     k8sCaFile: k?.ca_file ?? "",
     k8sInsecure: k?.insecure_skip_tls_verify ?? false,
+    k8sAuthoritativeEmpty: k?.authoritative_empty ?? false,
     hasToken: (c?.has_token ?? false) || (k?.has_token ?? false),
   };
 }
@@ -200,6 +202,7 @@ export function discoveryToPatch(d: DiscoveryDraft): DiscoveryPatch {
       ...(d.k8sApiServer.trim() ? { api_server: d.k8sApiServer.trim() } : {}),
       ...(d.k8sCaFile.trim() ? { ca_file: d.k8sCaFile.trim() } : {}),
       insecure_skip_tls_verify: d.k8sInsecure,
+      authoritative_empty: d.k8sAuthoritativeEmpty,
     };
   }
   return patch;

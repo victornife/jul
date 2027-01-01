@@ -56,7 +56,7 @@ func (s *Server) handleUpstreamResilience(w http.ResponseWriter, r *http.Request
 		return
 	}
 	for i := range pools {
-		pools[i].Verdict = poolVerdictFromStates(pools[i].Backends)
+		pools[i].Verdict = poolVerdictFromStates(pools[i].Backends, pools[i].ServingGroup)
 		if pools[i].Verdict == "down" && pools[i].ProbeEligible > 0 {
 			pools[i].Verdict = "recovering"
 		}
@@ -75,12 +75,12 @@ func (s *Server) handleUpstreamResilience(w http.ResponseWriter, r *http.Request
 
 // poolVerdictFromStates provides the ordinary-capacity verdict shared with Apps.
 // Only the live resilience view knows whether a recovery probe can be admitted.
-func poolVerdictFromStates(backends []BackendResilience) string {
+func poolVerdictFromStates(backends []BackendResilience, servingGroup string) string {
 	bp := make([]BackendProjection, 0, len(backends))
 	for _, b := range backends {
-		bp = append(bp, BackendProjection{Address: b.Address, State: b.State})
+		bp = append(bp, BackendProjection{Address: b.Address, State: b.State, Backup: b.Backup})
 	}
-	return poolVerdict(bp)
+	return poolVerdict(bp, servingGroup)
 }
 
 // circuitLimitSources reports which configuration key supplied each circuit

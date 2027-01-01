@@ -141,6 +141,7 @@ const BACKEND_STATE_LABEL: Record<BackendState, string> = {
   circuit_half_open: "circuit half-open — being probed for recovery",
   health_unhealthy: "unhealthy — active health checks are failing",
   at_capacity: "at capacity — max_active_per_backend reached",
+  maintenance: "maintenance — withdrawn by configuration; admitted requests may finish",
 };
 
 const BACKEND_STATE_COLOUR: Record<BackendState, string> = {
@@ -149,6 +150,7 @@ const BACKEND_STATE_COLOUR: Record<BackendState, string> = {
   circuit_half_open: "bg-jul-warning",
   health_unhealthy: "bg-jul-danger",
   at_capacity: "bg-jul-warning",
+  maintenance: "bg-jul-warning",
 };
 
 function HealthState({ state }: { readonly state: BackendState | undefined }) {
@@ -174,6 +176,7 @@ function BackendRow({
   canWrite,
   busy,
   onRemove,
+  onMaintenance,
 }: {
   readonly backend: BackendProjection;
   readonly canRemove: boolean;
@@ -181,7 +184,9 @@ function BackendRow({
   readonly canWrite: boolean;
   readonly busy: boolean;
   readonly onRemove: () => void;
+  readonly onMaintenance: (maintenance: boolean) => void;
 }) {
+  const drained = backend.state === "maintenance";
   const removeTitle = !canWrite
     ? "Requires config:write"
     : canRemove
@@ -193,12 +198,24 @@ function BackendRow({
         <div className="flex items-center gap-2">
           <HealthState state={backend.state} />
           <span className="font-mono text-sm text-jul-text">{backend.address}</span>
+          {backend.backup && <span className="text-xs text-jul-muted">standby</span>}
         </div>
       </td>
       <td className="px-3 py-2 text-sm text-jul-muted">{backend.weight}</td>
       <td className="px-3 py-2 text-sm text-jul-muted">{backend.inflight ?? "—"}</td>
       {showRemove && (
         <td className="px-3 py-2 text-right">
+          <button
+            type="button"
+            disabled={busy || !canWrite}
+            title={canWrite ? undefined : "Requires config:write"}
+            onClick={() => {
+              onMaintenance(!drained);
+            }}
+            className="rounded-md border border-jul-border px-2 py-0.5 text-xs text-jul-text hover:bg-jul-bg disabled:opacity-40"
+          >
+            {drained ? "Resume →" : "Drain →"}
+          </button>{" "}
           <button
             type="button"
             disabled={busy || !canWrite || !canRemove}
@@ -424,6 +441,12 @@ function AppDangerZone({ app }: { readonly app: AppProjection }) {
   );
 }
 
+const SERVING_GROUP_LABEL = {
+  primary: "primary members",
+  standby: "standby — no primary is eligible",
+  none: "none — no member is eligible",
+} as const;
+
 export interface AppDetailProps {
   readonly app: AppProjection;
   readonly onClose: () => void;
@@ -540,6 +563,9 @@ export function AppDetail({ app, onClose }: AppDetailProps) {
             </>
           )}
           <Row label="Backends" value={backendsValue} />
+          {app.serving_group && (
+            <Row label="Serving group" value={SERVING_GROUP_LABEL[app.serving_group]} />
+          )}
           <Row
             label="Health checks"
             value={
@@ -715,6 +741,14 @@ export function AppDetail({ app, onClose }: AppDetailProps) {
                     showRemove={isStatic}
                     canWrite={canWrite}
                     busy={patch.busy}
+                    onMaintenance={(maintenance) => {
+                      patch.run({
+                        op: "upstream_set_member_maintenance",
+                        upstream: app.name,
+                        address: backend.address,
+                        maintenance,
+                      });
+                    }}
                     onRemove={() => {
                       patch.run({
                         op: "upstream_remove_backend",

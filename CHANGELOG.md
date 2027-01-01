@@ -14,11 +14,25 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 - [`jul route-assert`](docs/cli.md#jul-route-assert) runs checked-in routing
   expectations against explicit candidate TOML in CI without starting Jul
   or resolving secrets (#878).
+- Keep static upstream members idle as standbys with the `backup` member option:
+  they are selected only when no primary is eligible, and the pool reports which
+  group is serving. See
+  [primary and standby members](docs/upstreams.md#primary-and-standby-members)
+  (#886).
+- Put a static upstream member into maintenance with the `maintenance` member
+  option or **Apps → Drain** in the Console: it receives no new requests or
+  retries while admitted exchanges finish, and reports state `maintenance` with
+  its in-flight count. See
+  [member maintenance](docs/upstreams.md#member-maintenance) (#877).
 
 ### Fixed
 
 - Flag unsupported NGINX upstream `backup` options in plain import diagnostics
   and generated TOML comments (#884).
+- Kubernetes discovery can opt into withdrawing all members of a named HTTP
+  pool when a complete EndpointSlice list has no ready targets. The default
+  still retains the previous set; failed refreshes never withdraw it. See
+  [service discovery](docs/service-discovery.md#authoritative-empty-membership) (#885).
 
 ## [2.5.0] - 2026-12-29
 

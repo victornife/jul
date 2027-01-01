@@ -9,10 +9,12 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"jul/internal/config"
+	"jul/internal/lifecycle"
 )
 
 type serverWrapper struct {
@@ -1603,7 +1605,21 @@ func diffUpstreamFields(name string, b, a *config.UpstreamConfig, d *ConfigDiff)
 		if _, ok := bb[addr]; !ok {
 			d.add(DiffEntry{Kind: "upstream", Name: name, After: addr, Detail: "Add backend " + addr + " to " + name}, "upstream "+name+" backend "+addr)
 		} else if bb[addr] != ab[addr] {
-			d.mod(DiffEntry{Kind: "upstream", Name: name, Before: fmt.Sprintf("%s weight=%d", addr, bb[addr]), After: fmt.Sprintf("%s weight=%d", addr, ab[addr]), Detail: "Change weight of backend " + addr + " in " + name}, "upstream "+name+" backend "+addr)
+			detail := "Change weight of backend " + addr + " in " + name
+			if bb[addr].Backup != ab[addr].Backup {
+				detail = "Promote backend " + addr + " in " + name + " to primary"
+				if ab[addr].Backup {
+					detail = "Make backend " + addr + " in " + name + " a standby"
+				}
+			}
+			if bb[addr].Maintenance != ab[addr].Maintenance {
+				if ab[addr].Maintenance {
+					detail = "Drain backend " + addr + " in " + name + " for maintenance"
+				} else {
+					detail = "Return backend " + addr + " in " + name + " to service"
+				}
+			}
+			d.mod(DiffEntry{Kind: "upstream", Name: name, Before: backendSummary(bb[addr]), After: backendSummary(ab[addr]), Detail: detail}, "upstream "+name+" backend "+addr)
 		}
 	}
 	for _, addr := range sortedKeys(bb) {
@@ -1745,22 +1761,41 @@ func diffDiscoveryFields(name string, b, a *config.DiscoveryConfig, d *ConfigDif
 		if b.Kubernetes.Port != a.Kubernetes.Port {
 			d.mod(DiffEntry{Kind: "upstream", Name: name, Before: orNone(b.Kubernetes.Port), After: orNone(a.Kubernetes.Port), Detail: "Change Kubernetes port of " + name}, "upstream "+name+" k8s port")
 		}
+		if b.Kubernetes.AuthoritativeEmpty != a.Kubernetes.AuthoritativeEmpty {
+			d.mod(DiffEntry{
+				Kind: "upstream", Name: name,
+				Before: strconv.FormatBool(b.Kubernetes.AuthoritativeEmpty), After: strconv.FormatBool(a.Kubernetes.AuthoritativeEmpty),
+				Detail:         "Change whether Kubernetes can withdraw all backends of " + name,
+				LifecycleClass: lifecycle.HotReloadClass.String(),
+			}, "upstream "+name+" k8s authoritative empty")
+			d.cover("upstreams.*.discovery.kubernetes.authoritative_empty")
+		}
 		if b.Kubernetes.APIServer != a.Kubernetes.APIServer {
 			d.mod(DiffEntry{Kind: "upstream", Name: name, Before: orNone(b.Kubernetes.APIServer), After: orNone(a.Kubernetes.APIServer), Detail: "Change Kubernetes API server of " + name}, "upstream "+name+" k8s api_server")
 		}
 	}
 }
 
-func backendSet(servers []config.UpstreamServer) map[string]int {
-	m := make(map[string]int, len(servers))
+func backendSet(servers []config.UpstreamServer) map[string]config.UpstreamServer {
+	m := make(map[string]config.UpstreamServer, len(servers))
 	for _, s := range servers {
-		w := s.Weight
-		if w == 0 {
-			w = 1
+		if s.Weight == 0 {
+			s.Weight = 1
 		}
-		m[s.Address] = w
+		m[s.Address] = s
 	}
 	return m
+}
+
+func backendSummary(s config.UpstreamServer) string {
+	out := fmt.Sprintf("%s weight=%d", s.Address, s.Weight)
+	if s.Backup {
+		out += " backup"
+	}
+	if s.Maintenance {
+		out += " maintenance"
+	}
+	return out
 }
 
 func discoveryType(d *config.DiscoveryConfig) string {

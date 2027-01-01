@@ -45,10 +45,12 @@ func (p *Pool) Stats() PoolStats {
 		s.ByState[st] = 0
 	}
 	perBackend := p.Policy().MaxActivePerBackend()
-	for _, b := range p.Backends() {
+	backends := p.Backends()
+	servingGroup := ServingGroup(backends)
+	for _, b := range backends {
 		st := effectiveState(b, perBackend)
 		s.ByState[st]++
-		if st == StateAvailable {
+		if st == StateAvailable && (!b.Backup() || servingGroup == ServingStandby) {
 			s.Eligible++
 		}
 	}
@@ -64,6 +66,7 @@ func BackendStates() []BackendState {
 		StateCircuitHalfOpen,
 		StateHealthUnhealthy,
 		StateAtCapacity,
+		StateMaintenance,
 	}
 }
 

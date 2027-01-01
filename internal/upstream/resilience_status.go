@@ -53,13 +53,16 @@ type BackendResilience struct {
 	// State folds in capacity. CircuitStatus already includes active health.
 	State BackendState
 	CircuitStatus
+	Backup bool
 }
 
 // PoolResilience is everything the resilience API reports for one pool.
 type PoolResilience struct {
 	Name   string
 	Scheme string
-	Limits ResilienceLimits
+	// ServingGroup is empty unless the pool declares standby members.
+	ServingGroup string
+	Limits       ResilienceLimits
 
 	Active        int64
 	Pending       int64
@@ -109,13 +112,17 @@ func (p *Pool) Resilience() PoolResilience {
 		out.ByState[st] = 0
 	}
 	perBackend := lim.MaxActivePerBackend
-	for _, b := range p.Backends() {
+	backends := p.Backends()
+	out.ServingGroup = ServingGroup(backends)
+	for _, b := range backends {
 		circuit := b.CircuitStatus()
 		inflight := b.Inflight()
 		atCapacity := perBackend > 0 && inflight >= perBackend
 		st := stateWithCapacity(circuit.State, atCapacity)
 		out.ByState[st]++
 		switch {
+		case b.Backup() && out.ServingGroup != ServingStandby:
+		// Idle standby readiness is not eligibility.
 		case st == StateAvailable:
 			out.Eligible++
 		case st == StateCircuitHalfOpen && circuit.eligible && !atCapacity:
@@ -127,6 +134,7 @@ func (p *Pool) Resilience() PoolResilience {
 			Inflight:      inflight,
 			State:         st,
 			CircuitStatus: circuit,
+			Backup:        b.Backup(),
 		})
 	}
 	return out

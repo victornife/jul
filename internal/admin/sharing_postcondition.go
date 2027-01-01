@@ -350,6 +350,7 @@ func IsPatchOpRepeatable(op patchRequest) bool {
 		"upstream_set_health_check",
 		"upstream_set_resilience",
 		"upstream_set_discovery",
+		"upstream_set_member_maintenance",
 		"plugin_set",
 		"stream_set",
 		"global_set",

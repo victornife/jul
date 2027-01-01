@@ -13,14 +13,16 @@ import (
 // DiscoveryFreshness is the bounded scrape-time view of one configured
 // dynamic upstream.
 type DiscoveryFreshness struct {
-	Pool        string
-	LastSuccess time.Time
+	Pool           string
+	LastSuccess    time.Time
+	InstalledEmpty bool
 }
 
 type discoveryFreshnessSource func() []DiscoveryFreshness
 
 type discoveryFreshnessCollector struct {
 	desc   *prometheus.Desc
+	empty  *prometheus.Desc
 	source atomic.Pointer[discoveryFreshnessSource]
 }
 
@@ -28,7 +30,13 @@ func newDiscoveryFreshnessCollector() *discoveryFreshnessCollector {
 	return &discoveryFreshnessCollector{
 		desc: prometheus.NewDesc(
 			"jul_discovery_last_success_timestamp_seconds",
-			"Unix timestamp of the last non-empty result accepted by the current discovery worker; zero means unknown or never refreshed.",
+			"Unix timestamp of the last result accepted by the current discovery worker; zero means unknown or never refreshed.",
+			[]string{"pool"},
+			nil,
+		),
+		empty: prometheus.NewDesc(
+			"jul_discovery_installed_empty",
+			"Whether all serving schemes of this dynamic pool have authoritative empty membership installed.",
 			[]string{"pool"},
 			nil,
 		),
@@ -37,6 +45,7 @@ func newDiscoveryFreshnessCollector() *discoveryFreshnessCollector {
 
 func (c *discoveryFreshnessCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.desc
+	ch <- c.empty
 }
 
 func (c *discoveryFreshnessCollector) Collect(ch chan<- prometheus.Metric) {
@@ -50,6 +59,11 @@ func (c *discoveryFreshnessCollector) Collect(ch chan<- prometheus.Metric) {
 			value = float64(pool.LastSuccess.UnixNano()) / float64(time.Second)
 		}
 		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, value, pool.Pool)
+		empty := float64(0)
+		if pool.InstalledEmpty {
+			empty = 1
+		}
+		ch <- prometheus.MustNewConstMetric(c.empty, prometheus.GaugeValue, empty, pool.Pool)
 	}
 }
 
