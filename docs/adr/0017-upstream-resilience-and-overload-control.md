@@ -849,6 +849,22 @@ Diagnose reports its installation time and current-worker result separately.
 Existing trust controls, transport retirement and fixed-interval polling are
 unchanged. See [the operating contract and verification](../service-discovery.md#authoritative-empty-membership).
 
+### Static member maintenance (#877)
+
+Maintenance is configuration intent, not an ephemeral health override. The
+existing reload transaction publishes the role and reuses the backend identity
+and accounting on a compatible reload. Selection must recheck withdrawal
+after admission; existing exchanges retain their in-flight ownership. Resume
+does not bypass health or circuit policy. A concurrent incompatible rebuild can
+reset visible counters, so operators must change drain state on its own.
+
+The qualified scope is static named HTTP reverse-proxy pools only; reject
+discovery, ambiguous duplicate membership and unqualified protocol consumers
+rather than accept an unenforced drain. Apps and the resource API sum a
+member's in-flight count across serving schemes, report observed zero, and
+leave conflicting state unknown. Drain completion is per process, not fleet
+wide. See [member maintenance](../upstreams.md#member-maintenance).
+
 ## Public configuration
 
 ```toml

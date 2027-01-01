@@ -970,9 +970,13 @@ rolling back to an earlier revision restores that revision's intent.
 1. Apply the drain. From that moment no new request, retry, queued request or
    affinity key is sent to the member; hashed keys move to the remaining members
    and return after you resume.
-2. Watch the member in **Apps**, `GET /api/v1/upstreams` or
-   `GET /api/v1/diagnose`: `state` is `maintenance` and `in_flight` counts the
-   exchanges admitted before the drain that are still running.
+2. Watch the member in **Apps** or `GET /api/v1/upstreams`:
+   `state` is `maintenance` and the in-flight count counts the
+   exchanges admitted before the drain that are still running. If the member
+   serves through multiple transport schemes, the count is summed across those
+   schemes; a blank state means their live states disagree. Do not stop a
+   member with unknown state. Diagnose (`POST /api/v1/diagnose`) can
+   explain selection eligibility, but is not a drain-completion counter.
 3. When `in_flight` reaches `0`, stop or patch the instance.
 4. Remove `maintenance` (or choose **Resume**). The member keeps its identity,
    in-flight accounting and circuit history. Resume does not override health
@@ -980,7 +984,7 @@ rolling back to an earlier revision restores that revision's intent.
 
 **Limits.**
 
-- Jul never cuts an admitted exchange. Server-sent events, gRPC streams,
+- Drain itself never cuts an admitted exchange. Server-sent events, gRPC streams,
   WebSocket and other upgraded connections count until they end, so a long-lived
   one can keep `in_flight` above zero indefinitely. Close it at the application.
 - If every member is in maintenance, requests fail with the same gateway error as
@@ -991,8 +995,9 @@ rolling back to an earlier revision restores that revision's intent.
 - Active health checks keep probing a drained member.
 - Static members only: it is rejected with `[upstreams.discovery]`, and the
   drained address must be listed once in the pool.
-- Qualified for HTTP reverse-proxy pools. L4 `[[stream]]` drain is not yet
-  qualified.
+- Qualified for HTTP reverse-proxy pools. Configuration rejects maintenance
+  on pools also used by L4 `[[stream]]`, FastCGI, uWSGI or gRPC transcoding;
+  those consumers are outside this tranche.
 - The state is per Jul process. Drain each instance of a fleet separately.
 
 ## Health checks and backend trust

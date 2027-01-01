@@ -4,6 +4,8 @@
 package admin
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -309,5 +311,46 @@ listen = "127.0.0.1:8443"
 	got := decodeInto[adminapi.RoutesResponse](t, getV1(t, s, "/api/v1/routes", ""))
 	if !got.Routes[0].Auth {
 		t.Error("the route does not report that auth is attached")
+	}
+}
+
+// A drain may use more than one transport scheme for the same static member.
+func TestMaintenanceProjectionsAggregateServingSchemes(t *testing.T) {
+	cfg := &config.Config{Upstreams: []config.UpstreamConfig{{Name: "api", Servers: []config.UpstreamServer{{Address: "127.0.0.1:9001", Weight: 1, Maintenance: true}}}}}
+	for _, tc := range []struct {
+		name, secondState, wantState string
+		first, second                int64
+		secondWeight                 int
+	}{
+		{"busy_first", "maintenance", "maintenance", 3, 0, 1},
+		{"busy_second", "maintenance", "maintenance", 0, 3, 1},
+		{"mixed", "available", "", 1, 2, 2},
+		{"complete", "maintenance", "maintenance", 0, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := UpstreamStatus{Name: "api", Backends: []BackendStatus{
+				{Address: "127.0.0.1:9001", State: "maintenance", Inflight: tc.first, Weight: 1},
+				{Address: "127.0.0.1:9001", Network: "tcp", State: tc.secondState, Inflight: tc.second, Weight: tc.secondWeight},
+			}}
+			s := newTestServer(t, config.AdminConfig{}, Deps{LoadConfig: func() (*config.Config, error) { return cfg, nil }, Upstreams: func() []UpstreamStatus { return []UpstreamStatus{live} }})
+			api := s.v1Upstreams(cfg)[0].Backends[0]
+			app := projectApps(cfg, map[string]UpstreamStatus{"api": live})[0].Backends[0]
+			want := tc.first + tc.second
+			raw, err := json.Marshal(app)
+			if err != nil || !strings.Contains(string(raw), fmt.Sprintf(`"inflight":%d`, want)) {
+				t.Fatalf("missing observed count: %s (%v)", raw, err)
+			}
+			if api.InFlight != want || app.Inflight == nil || *app.Inflight != want || api.State != tc.wantState || app.State != tc.wantState || api.Weight != 1 {
+				t.Fatalf("API=%+v Apps=%+v want total=%d state=%q", api, app, want, tc.wantState)
+			}
+		})
+	}
+}
+func TestAppsProjectionDoesNotInventDrainCount(t *testing.T) {
+	cfg := &config.Config{Upstreams: []config.UpstreamConfig{{Name: "api", Servers: []config.UpstreamServer{{Address: "127.0.0.1:9001", Maintenance: true}}}}}
+	app := projectApps(cfg, nil)[0].Backends[0]
+	raw, err := json.Marshal(app)
+	if err != nil || app.Inflight != nil || strings.Contains(string(raw), "inflight") {
+		t.Fatalf("unobserved count must be omitted: %s (%v)", raw, err)
 	}
 }
