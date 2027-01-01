@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -269,6 +271,120 @@ func TestFallbackReservationRemainsAttributedOnRetirement(t *testing.T) {
 	}
 }
 
+func TestFallbackCancellationReleasesOnlyTheOwnedSlot(t *testing.T) {
+	d, p, f := buildTestFallbackDispatch(t, &config.ResilienceConfig{MaxActiveRequests: 1, MaxPendingRequests: 1})
+	p.UpdateTargets([]Target{{Address: "127.0.0.1:8100"}})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://jul.test/", nil)
+	held, err := d.Reserve(req.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+
+	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
+	waiter := make(chan error, 1)
+	go func() {
+		res, err := d.Reserve(ctx, nil)
+		res.Release()
+		waiter <- err
+	}()
+	waitPending(t, p.Admission(), 1)
+	cancel()
+	checkRefusal := func(err error) {
+		t.Helper()
+		var refusal *DispatchRefusal
+		if !errors.Is(err, context.Canceled) || !errors.As(err, &refusal) || refusal.Pool != p {
+			t.Fatalf("canceled request lost primary attribution: %v", err)
+		}
+	}
+	select {
+	case err := <-waiter:
+		checkRefusal(err)
+	case <-time.After(time.Second):
+		t.Fatal("canceled queue waiter did not return")
+	}
+	if p.Admission().Active() != 1 || p.Admission().Pending() != 0 {
+		t.Fatal("canceled waiter borrowed the held reservation or leaked a pending slot")
+	}
+	_, err = held.Claim(req.WithContext(ctx))
+	checkRefusal(err)
+	held.Release()
+	if p.Admission().Active() != 0 || p.Backends()[0].Inflight() != 0 || f.Admission().Active() != 0 {
+		t.Fatal("canceled reservation leaked ownership or spilled to the reserve")
+	}
+	expectFallbackDispatch(t, d, p)
+}
+
+func TestFallbackCanceledFirstAttemptReturnsHalfOpenSlot(t *testing.T) {
+	d, p, _ := buildTestFallbackDispatch(t, &config.ResilienceConfig{
+		MaxFails: 1, FailTimeout: config.Duration(time.Second), CircuitHalfOpenProbes: config.Int(1),
+	})
+	p.UpdateTargets([]Target{{Address: "127.0.0.1:8100"}})
+	b := p.Backends()[0]
+	now := time.Now()
+	b.circuit.now = func() time.Time { return now }
+	forceOpen(b)
+	now = now.Add(time.Second)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://jul.test/", nil)
+	admitted, err := admitFallback(d, req, nil)
+	if err != nil || admitted.Pool != p || !admitted.Attempt.adm.probe {
+		t.Fatalf("expected a primary recovery probe, got %+v, %v", admitted, err)
+	}
+	defer p.Admission().Release()
+	cancel()
+	_, err = admitted.Do(ctx, RetryRequest{}, func(context.Context, Attempt, int) AttemptResult {
+		t.Fatal("a canceled request reached the origin attempt")
+		return AttemptResult{}
+	})
+	if !errors.Is(err, context.Canceled) || b.Inflight() != 0 {
+		t.Fatalf("canceled claim: error %v, in flight %d", err, b.Inflight())
+	}
+	expectFallbackDispatch(t, d, p)
+}
+
+func TestFallbackActiveHealthRecoveryStartsGuardAtThreshold(t *testing.T) {
+	d, p, f := buildTestFallbackDispatch(t, nil)
+	var code atomic.Int32
+	code.Store(http.StatusServiceUnavailable)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(int(code.Load()))
+	}))
+	t.Cleanup(origin.Close)
+	p.UpdateTargets([]Target{{Address: strings.TrimPrefix(origin.URL, "http://")}})
+	b := p.Backends()[0]
+	hc := testChecker(p, healthParamsFrom(config.HealthCheckConfig{
+		Enabled: true, Type: "http", Path: "/", HealthyThreshold: 2, UnhealthyThreshold: 1,
+	}))
+	hc.probeOne(b)
+	expectFallbackDispatch(t, d, f)
+	forceOpen(b)
+
+	code.Store(http.StatusOK)
+	hc.probeOne(b)
+	if b.ActiveHealthy() || !d.status().PrimaryReadySince.IsZero() {
+		t.Fatal("one successful probe published recovery below healthy_threshold")
+	}
+	hc.probeOne(b)
+	recovered := d.status()
+	if !b.ActiveHealthy() || b.circuit.state() != StateAvailable ||
+		recovered.PrimaryReadySince.IsZero() || recovered.State != "stabilizing" {
+		t.Fatalf("active health did not close the circuit and start guarded recovery: %+v", recovered)
+	}
+	d.now = func() time.Time { return recovered.PrimaryReadySince.Add(fallbackStabilization) }
+	expectFallbackDispatch(t, d, p)
+	// A former generation may still take the ordinary pick path on a pool
+	// now shared with a paired handler.
+	at, err := p.PickCtx(t.Context())
+	if err != nil || at.Backend != b {
+		t.Fatalf("ordinary pick from an eligible paired pool = %+v, %v", at, err)
+	}
+	p.Release(at.Backend)
+}
+
 func TestFallbackRetainsApplicationResponseAfterHandlerRetirement(t *testing.T) {
 	for _, when := range []string{"before eligibility", "during eligibility"} {
 		t.Run(when, func(t *testing.T) {
@@ -456,6 +572,56 @@ func TestFallbackRegistryPreservesCompatiblePairAndFencesReplacement(t *testing.
 		t.Fatal("publishing a different pair changed admitted work")
 	}
 	expectFallbackDispatch(t, newPair, p)
+}
+
+func TestFallbackRegistryKeepsRemovedReserveUntilHandlerSwap(t *testing.T) {
+	r := NewRegistry(RegistryOptions{})
+	t.Cleanup(r.CloseAll)
+	primary := discoveryCfg("dns", "127.0.0.1:8100")
+	reserve := config.UpstreamConfig{Name: "reserve", Servers: []config.UpstreamServer{{Address: "127.0.0.1:8200"}}}
+	r.Begin()
+	p, err := r.For(t.Context(), primary, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := r.For(t.Context(), reserve, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := r.StageFallback(p, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Commit()
+	p.UpdateTargets(nil)
+
+	r.Begin()
+	if next, err := r.For(t.Context(), primary, "http"); err != nil || next != p {
+		t.Fatalf("unpairing should preserve primary identity: %p, %v", next, err)
+	}
+	cutover := r.CommitForPublication()
+	if cutover == nil {
+		t.Fatal("removing the reserve did not schedule a handoff")
+	}
+	expectFallbackDispatch(t, pair, f)
+	assertReserveOpen := func() {
+		t.Helper()
+		select {
+		case <-f.Done():
+			t.Fatal("reserve closed before handler swap")
+		default:
+		}
+	}
+	assertReserveOpen()
+	cutover(nil, assertReserveOpen)
+	select {
+	case <-f.Done():
+	default:
+		t.Fatal("reserve still live after handler swap")
+	}
+	if _, err := pair.Reserve(t.Context(), nil); !errors.Is(err, ErrRetired) {
+		t.Fatalf("superseded pair remained reachable after handoff: %v", err)
+	}
 }
 
 func TestFallbackExpiresPrimaryProbeWindowEvenWhenSlotIsHeld(t *testing.T) {

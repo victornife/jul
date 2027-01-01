@@ -47,6 +47,19 @@ func TestFallbackUpstreamTopology(t *testing.T) {
 		{"tcp", func(c *Config) {
 			c.Streams = []StreamServer{{Listen: "127.0.0.1:8888", ProxyPass: "primary"}}
 		}, "only be used via the pair"},
+		{"agent alternate", func(c *Config) {
+			c.AgentTraffic = map[string]AgentTrafficPolicy{
+				"bots": {Mode: "enforce", Actions: []AgentTrafficAction{{Class: "unknown", Alternate: "http://reserve"}}},
+			}
+			c.Servers[0].Locations = append(c.Servers[0].Locations, LocationConfig{
+				ProxyPass: "http://127.0.0.1:8083", Match: MatchConfig{Type: "exact", Path: "/public"}, AgentTraffic: "bots",
+			})
+		}, "agent_traffic.bots.actions[0].alternate: upstream \"reserve\""},
+		{"unrelated literal route", func(c *Config) {
+			c.Servers[0].Locations = append(c.Servers[0].Locations, LocationConfig{
+				ProxyPass: "http://127.0.0.1:8083", Match: MatchConfig{Type: "prefix", Path: "/other"},
+			})
+		}, ""},
 		{"authentication dependency", func(c *Config) {
 			c.Servers[0].Locations[0].Auth = &AuthConfig{ForwardAuth: &ForwardAuthConfig{URL: "http://reserve:8080/auth"}}
 		}, "only be used via the pair"},
@@ -60,6 +73,10 @@ func TestFallbackUpstreamTopology(t *testing.T) {
 			c.Upstreams[1].WebSocketUpstreamProtocol = "http3"
 		}, "unsupported fallback transport"},
 		{"cached route", func(c *Config) { c.Servers[0].Locations[0].Cache = true }, "cannot enable cache"},
+		{"route trust override", func(c *Config) {
+			c.Servers[0].Locations[0].ProxyPass = "https://primary"
+			c.Servers[0].Locations[0].BackendTLS = &BackendTLSConfig{ServerName: "primary.example.test"}
+		}, "cannot enable cache or override pool backend_tls"},
 		{"insecure fallback", func(c *Config) {
 			c.Servers[0].Locations[0].ProxyPass = "https://primary"
 			c.Upstreams[1].BackendTLS = &BackendTLSConfig{InsecureSkipVerify: true}

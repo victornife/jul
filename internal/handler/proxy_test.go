@@ -78,6 +78,91 @@ func TestProxyFallbackRefusalIsAttributedToTheSelectedPool(t *testing.T) {
 	}
 }
 
+func TestProxyFallbackPreservesPoolLocalRetryAndReplay(t *testing.T) {
+	tests := []struct {
+		name                 string
+		method               string
+		withdrawPrimary      bool
+		withdrawReserve      bool
+		status               int
+		body                 string
+		primary, first, peer int64
+	}{
+		{"application error does not spill", http.MethodGet, false, false, 503, "primary", 1, 0, 0},
+		{"retry stays in the reserve", http.MethodGet, true, false, 200, "peer", 0, 1, 1},
+		{"unsafe method retains the reserve response", http.MethodPost, true, false, 503, "first", 0, 1, 0},
+		{"neither pool is eligible", http.MethodGet, true, true, 503, "503 Service Unavailable\n", 0, 0, 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var primaryHits, firstHits, peerHits atomic.Int64
+			origin := func(code int, tag string, hits *atomic.Int64) string {
+				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					hits.Add(1)
+					w.WriteHeader(code)
+					_, _ = io.WriteString(w, tag)
+				}))
+				t.Cleanup(s.Close)
+				return strings.TrimPrefix(s.URL, "http://")
+			}
+			primaryAddress := origin(503, "primary", &primaryHits)
+			firstAddress := origin(503, "first", &firstHits)
+			peerAddress := origin(200, "peer", &peerHits)
+			policy := &config.ResilienceConfig{RetryOn: []string{"http_503"}, RetryAttempts: 2}
+			reserveMembers := []config.UpstreamServer{
+				{Address: firstAddress, Maintenance: test.withdrawReserve},
+				{Address: peerAddress, Maintenance: test.withdrawReserve},
+			}
+			ups := map[string]config.UpstreamConfig{
+				"primary": {
+					Name: "primary", FallbackUpstream: "reserve", Resilience: policy,
+					Discovery: &config.DiscoveryConfig{Type: "dns", Target: primaryAddress},
+				},
+				"reserve": {Name: "reserve", Servers: reserveMembers, Resilience: policy},
+			}
+			reg := upstream.NewRegistry(upstream.RegistryOptions{})
+			t.Cleanup(reg.CloseAll)
+			reg.Begin()
+			h, err := NewProxy(t.Context(), config.ServerConfig{}, config.LocationConfig{ProxyPass: "http://primary"}, ups, reg, nil, nil)
+			if err != nil {
+				reg.Abort()
+				t.Fatal(err)
+			}
+			proxy := h.(*proxyHandler)
+			t.Cleanup(func() { _ = proxy.Close() })
+			reg.Commit()
+			if test.withdrawPrimary {
+				proxy.pool.UpdateTargets(nil)
+			}
+			snapshots := reg.SnapshotPools([]upstream.PoolSnapshotKey{{Name: "primary", Scheme: "http"}, {Name: "reserve", Scheme: "http"}})
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				proxy.ServeHTTP(w, r.WithContext(upstream.WithSnapshot(r.Context(), snapshots)))
+			}))
+			t.Cleanup(gateway.Close)
+			var body io.Reader
+			if test.method == http.MethodPost {
+				body = strings.NewReader("do not replay")
+			}
+			req, err := http.NewRequestWithContext(t.Context(), test.method, gateway.URL, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := gateway.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			result, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != test.status || string(result) != test.body {
+				t.Fatalf("response = %d %q %v, want %d %q", resp.StatusCode, result, err, test.status, test.body)
+			}
+			if got := [3]int64{primaryHits.Load(), firstHits.Load(), peerHits.Load()}; got != [3]int64{test.primary, test.first, test.peer} {
+				t.Fatalf("origin attempts = %v, want [%d %d %d]", got, test.primary, test.first, test.peer)
+			}
+		})
+	}
+}
+
 func TestProxyForwardsRequestAndHeaders(t *testing.T) {
 	var gotHost, gotXFF, gotXFP, gotBody string
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
