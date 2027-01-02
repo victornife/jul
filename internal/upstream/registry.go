@@ -56,6 +56,9 @@ type Registry struct {
 	memberDrains           map[drainKey]*drainOperation
 	memberDrainPublication bool
 	retiredDrainMembers    map[drainKey][]*Backend
+	// Native stream termination has not been qualified. Historical logical names
+	// stay excluded even if a pool is replaced or temporarily removed.
+	nativeDrainExcluded map[string]struct{}
 
 	// stagedDial/stagedEgressID belong to the in-progress handler generation.
 	// HandlerFactory sets them immediately after Begin. A discovery pool can be
@@ -328,10 +331,6 @@ func (r *Registry) For(ctx context.Context, up config.UpstreamConfig, scheme str
 			pending = backendsToServers(e.pool.Backends())
 		}
 		entry := &poolEntry{pool: e.pool, meta: meta, reused: true, pending: pending, discovery: disco, policy: resPolicy, circuit: circuitParamsOf(up), egressGen: e.egressGen}
-		// Old handler snapshots can still dispatch a native consumer before
-		// retirement; a zero-count sample during preparation cannot qualify
-		// force. Retain the conservative exclusion for this pool's lifetime.
-		entry.drainForceUnsupported = e.drainForceUnsupported
 		if egressSensitiveDiscovery && e.egressGen != r.stagedEgressID {
 			newDisco := r.opts.NewDiscoverer
 			if newDisco == nil {
@@ -654,6 +653,14 @@ func (r *Registry) commit(handoff bool) func(SnapshotMap, func()) {
 			} else {
 				stop(key, e.pool)
 			}
+		}
+	}
+	for key, entry := range r.staged {
+		if entry.drainForceUnsupported {
+			if r.nativeDrainExcluded == nil {
+				r.nativeDrainExcluded = make(map[string]struct{})
+			}
+			r.nativeDrainExcluded[key.name] = struct{}{}
 		}
 	}
 	r.live = r.staged

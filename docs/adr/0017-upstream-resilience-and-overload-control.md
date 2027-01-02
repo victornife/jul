@@ -1301,8 +1301,9 @@ closing after expiry wins that linearization and cannot be undone by resume.
 The selection boundary remains the existing per-backend admission check.
 Retirement callbacks belong to the exact attempt and reuse the per-exchange
 protocol owner from #562. Upgraded ownership persists until terminal exchange
-cleanup; native dedicated gRPC bounded status and operations are rejected conservatively for a pool's
-lifetime even if a later build removes the native consumer. The operation has one common
+cleanup; native dedicated gRPC bounded status and operations are rejected
+conservatively for that logical pool name until process restart, even if a later
+build replaces the pool or removes and re-adds it. The operation has one common
 monotonic user deadline and a maximum two-second closing budget, rather than a
 new timeout per session. The status reports incomplete on expiry without proven
 zero and distinguishes current safe-to-stop evidence from a terminal outcome.

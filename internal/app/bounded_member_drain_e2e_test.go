@@ -4,7 +4,11 @@
 package app
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -199,4 +203,145 @@ func testBoundedMemberDrainHTTPStreams(t *testing.T, proto int, start func(http.
 		t.Fatalf("new dispatch: %q %v", body, err)
 	}
 	second.Body.Close()
+}
+
+// A non-cooperating upgraded peer receives the protocol close and then the
+// bounded transport fallback. The selected member is not safe to stop until
+// the real tunnel and both copy directions have released admission.
+func TestBoundedMemberDrainHTTP1Upgrade(t *testing.T) {
+	factory, cleanup := minimalFactory(t)
+	defer cleanup()
+	reg := upstream.NewRegistry(upstream.RegistryOptions{Logger: factory.Log, DialContext: (&net.Dialer{}).DialContext})
+	defer reg.CloseAll()
+	factory.PoolReg, factory.GenRes = reg, NewGenerationResources(reg)
+	ended := make(chan string, 2)
+	origin := func(id string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/ws" {
+				_, _ = io.WriteString(w, id)
+				return
+			}
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			defer func() { ended <- id }()
+			sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+			_, _ = fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: %s\r\nX-Backend: %s\r\n\r\n", base64.StdEncoding.EncodeToString(sum[:]), id)
+			if err := rw.Flush(); err != nil {
+				t.Error(err)
+				return
+			}
+			// Deliberately do not acknowledge the close frame.
+			_, _ = io.Copy(io.Discard, rw)
+		}))
+	}
+	a, b := origin("a"), origin("b")
+	defer a.Close()
+	defer b.Close()
+	addresses := map[string]string{"a": a.Listener.Addr().String(), "b": b.Listener.Addr().String()}
+	type generation struct {
+		h http.Handler
+		s upstream.SnapshotMap
+	}
+	var serving atomic.Pointer[generation]
+	publish := func(drained string) {
+		t.Helper()
+		cfg := config.ProxyTarget("http://api", "127.0.0.1:18877")
+		cfg.Upstreams = []config.UpstreamConfig{{Name: "api", Strategy: "round_robin", Servers: []config.UpstreamServer{
+			{Address: addresses["a"], Weight: 1, Maintenance: drained == "a"},
+			{Address: addresses["b"], Weight: 1, Maintenance: drained == "b"},
+		}}}
+		handlers, _, commit, abort, err := factory.Prepare(t.Context(), cfg)
+		if err != nil {
+			abort()
+			t.Fatal(err)
+		}
+		snaps, retire := commit()
+		t.Cleanup(retire)
+		reg.Activate()
+		serving.Store(&generation{handlers[cfg.Servers[0].Listen], snaps})
+	}
+	publish("")
+	exchanges := respwriter.NewExchangeRegistry()
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g := serving.Load()
+		r = r.WithContext(upstream.WithSnapshot(r.Context(), g.s))
+		w, r, ex, done := exchanges.Admit(w, r, respwriter.EntryCoord{})
+		defer done()
+		g.h.ServeHTTP(w, r)
+		if ex.ShouldAbortStream() {
+			panic(http.ErrAbortHandler)
+		}
+	}))
+	defer front.Close()
+	conn, err := net.DialTimeout("tcp", front.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(6 * time.Second))
+	_, _ = fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", front.Listener.Addr())
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("upgrade: %v %v", resp, err)
+	}
+	id := resp.Header.Get("X-Backend")
+	if addresses[id] == "" {
+		t.Fatalf("missing backend identity: %q", id)
+	}
+	publish(id)
+	st, err := reg.MemberDrain("api", addresses[id])
+	if err != nil || st.Inflight != 1 || st.SafeToStop {
+		t.Fatalf("before closure: %+v %v", st, err)
+	}
+	if _, err := reg.StartMemberDrain("api", addresses[id], st.Generation, upstream.MemberDrainForce, 10*time.Millisecond, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The close code is 1001 Going Away. The optional reason is not contractual.
+	header := make([]byte, 2)
+	if _, err := io.ReadFull(br, header); err != nil || header[0] != 0x88 || header[1] < 2 || header[1] > 125 {
+		t.Fatalf("close frame: %x %v", header, err)
+	}
+	payload := make([]byte, int(header[1]))
+	if _, err := io.ReadFull(br, payload); err != nil || payload[0] != 3 || payload[1] != 233 {
+		t.Fatalf("close status: %x %v", payload, err)
+	}
+	select {
+	case got := <-ended:
+		if got != id {
+			t.Fatalf("unrelated tunnel terminated: %s", got)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("non-cooperative origin was not closed")
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		st, err = reg.MemberDrain("api", addresses[id])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.State == "complete" {
+			if !st.SafeToStop || st.Inflight != 0 || st.Forced != 1 {
+				t.Fatalf("terminal evidence: %+v", st)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("close did not complete: %+v", st)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	ordinary, err := front.Client().Get(front.URL + "/ordinary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(ordinary.Body)
+	ordinary.Body.Close()
+	if err != nil || string(body) == id || addresses[string(body)] == "" {
+		t.Fatalf("peer unavailable: %q %v", body, err)
+	}
 }

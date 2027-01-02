@@ -197,12 +197,8 @@ func (r *Registry) MarkDrainForceUnsupported(p *Pool) {
 }
 
 func (r *Registry) drainForceUnsupportedLocked(pool string) bool {
-	for key, entry := range r.live {
-		if key.name == pool && entry.drainForceUnsupported {
-			return true
-		}
-	}
-	return false
+	_, excluded := r.nativeDrainExcluded[pool]
+	return excluded
 }
 
 // Keep former logical members visible until their previously admitted work

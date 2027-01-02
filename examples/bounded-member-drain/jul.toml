@@ -1,0 +1,49 @@
+# Copyright 2027 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+# Local, file-owned static HTTP pool with one withdrawn member.
+[global]
+config_authority = "file_owned"
+log_format = "json"
+
+[admin]
+enabled = true
+listen = "127.0.0.1:9090"
+token = "${env:JUL_ADMIN_TOKEN}"
+
+[admin.rbac]
+enabled = true
+default_role = "admin"
+
+[[admin.rbac.roles]]
+name = "drain_observer"
+permissions = ["status:read", "config:apply"]
+
+[[admin.rbac.roles]]
+name = "drain_operator"
+permissions = ["status:read", "config:apply", "upstream:force-drain"]
+
+[[admin.rbac.principals]]
+name = "observer"
+role = "drain_observer"
+token = "${env:JUL_DRAIN_OBSERVE_TOKEN}"
+
+[[admin.rbac.principals]]
+name = "force-operator"
+role = "drain_operator"
+token = "${env:JUL_DRAIN_FORCE_TOKEN}"
+
+[[upstreams]]
+name = "app"
+strategy = "round_robin"
+servers = [
+  {address = "127.0.0.1:8081", maintenance = true},
+  {address = "127.0.0.1:8082"},
+]
+
+[[servers]]
+listen = "127.0.0.1:8080"
+
+[[servers.locations]]
+match = {type = "prefix", path = "/"}
+proxy_pass = "http://app"

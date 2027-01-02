@@ -260,6 +260,35 @@ func TestMemberDrainRetiredOwnersAndNativeExclusion(t *testing.T) {
 	if !errors.Is(err, ErrDrainMember) {
 		t.Fatalf("native exclusion lost across reuse: %+v %v", st, err)
 	}
+	publish("round_robin", true, false)
+	if st, err = r.MemberDrain("api", address); !errors.Is(err, ErrDrainMember) {
+		t.Fatalf("native exclusion lost across replacement: %+v %v", st, err)
+	}
+	r.Begin()
+	r.Commit()
+	publish("round_robin", true, false)
+	if st, err = r.MemberDrain("api", address); !errors.Is(err, ErrDrainMember) {
+		t.Fatalf("native exclusion lost across removal: %+v %v", st, err)
+	}
+	// Restart clears the process-local exclusion, and an aborted native build
+	// must not introduce it on an otherwise qualified pool.
+	fresh := NewRegistry(RegistryOptions{})
+	defer fresh.CloseAll()
+	fresh.Begin()
+	p, err := fresh.For(t.Context(), cfg, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.MarkDrainForceUnsupported(p)
+	fresh.Abort()
+	fresh.Begin()
+	if _, err := fresh.For(t.Context(), cfg, "http"); err != nil {
+		t.Fatal(err)
+	}
+	fresh.Commit()
+	if st, err = fresh.MemberDrain("api", address); err != nil || !st.SafeToStop {
+		t.Fatalf("aborted native build affected fresh pool: %+v %v", st, err)
+	}
 }
 
 func TestMemberDrainEscalationCAS(t *testing.T) {

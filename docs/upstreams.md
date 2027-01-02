@@ -1033,8 +1033,13 @@ editing/reloading the file and initiate the runtime operation only after
 publication; the operation does not edit the file. Boot and rollback do not
 restore a previous destructive deadline. Native dedicated gRPC, L4, FastCGI,
 uWSGI and transcoding forced closure are not qualified; mixed native gRPC
-consumers cause bounded status and operation rejection (no safe-to-stop claim) for the lifetime of that pool, including reloads that remove the native consumer, to protect older handler generations. Health probes continue. The NGINX
-importer does not translate runtime force operations.
+consumers cause bounded status and operation rejection (no safe-to-stop claim)
+for that logical pool name until process restart, including replacement and
+removal/re-addition, to protect older handler generations. Health probes
+continue. The NGINX
+importer does not translate runtime force operations. See the [local file-owned
+example](../examples/bounded-member-drain/README.md) for a two-member pool with
+separate observation and force principals.
 
 ## Primary and standby members
 
