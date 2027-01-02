@@ -18,7 +18,12 @@ export function MemberDrainControls({
   const { has, ready, identity } = usePermission();
   const canRead = has("status:read");
   const canOperate = has("config:apply");
-  const canForce = ready && identity !== null && has("upstream:force-drain") && canOperate;
+  const canForce =
+    ready &&
+    identity !== null &&
+    !(identity.legacy && identity.principal === "anonymous") &&
+    has("upstream:force-drain") &&
+    canOperate;
   const query = useQuery({
     queryKey: ["member-drain", pool, address],
     queryFn: () => fetchMemberDrain(pool, address),
@@ -29,9 +34,17 @@ export function MemberDrainControls({
   const [timeout, setTimeout] = useState("30s");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [confirm, setConfirm] = useState<{ generation: string; timeout: string } | null>(null);
+  const [confirm, setConfirm] = useState<{
+    generation: string;
+    timeout: string;
+    previous?: string;
+  } | null>(null);
   const status = query.data;
   const current = query.isSuccess && !query.isError && status !== undefined;
+  const canEscalate =
+    status?.mode === "observe" &&
+    (status.state === "incomplete" || status.state === "cancelled") &&
+    !!status.operation;
   async function operate(
     mode: "observe" | "force" | "cancel",
     generation: string,
@@ -43,7 +56,10 @@ export function MemberDrainControls({
       !canOperate ||
       !current ||
       status.generation !== generation ||
-      (mode === "force" && !canForce)
+      (mode === "force" &&
+        (!canForce ||
+          (status.operation !== operation && !!status.operation) ||
+          (!!operation && !canEscalate)))
     )
       return;
     setBusy(true);
@@ -55,7 +71,11 @@ export function MemberDrainControls({
         mode,
         ...(mode === "cancel"
           ? { operation: operation ?? "" }
-          : { drain_timeout: duration ?? "", confirm_force: mode === "force" }),
+          : {
+              drain_timeout: duration ?? "",
+              confirm_force: mode === "force",
+              ...(operation ? { operation } : {}),
+            }),
       });
       await query.refetch();
     } catch (e) {
@@ -97,40 +117,50 @@ export function MemberDrainControls({
           : `; remaining: ${String(Math.ceil(status.remaining_ms / 1000))}s`}
       </p>
       {status.reason && <p>{status.reason.replaceAll("_", " ")}</p>}
-      {!status.operation && !status.safe_to_stop && canOperate && (
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="flex flex-col gap-1">
-            Wait duration
-            <input
-              aria-label={`Drain timeout for ${address}`}
-              className="w-24 rounded border border-jul-border bg-jul-bg p-1"
-              value={timeout}
-              onChange={(e) => setTimeout(e.target.value)}
-            />
-          </label>
-          <button
-            type="button"
-            className="rounded border border-jul-border px-2 py-1"
-            disabled={busy || !timeout.trim()}
-            onClick={() => {
-              void operate("observe", status.generation, timeout);
-            }}
-          >
-            Observe only
-          </button>
-          {status.force_supported && canForce && (
-            <button
-              type="button"
-              className="rounded border border-jul-danger px-2 py-1 text-jul-danger"
-              disabled={busy || !timeout.trim()}
-              onClick={() => setConfirm({ generation: status.generation, timeout })}
-            >
-              Force after wait…
-            </button>
-          )}
-          {!status.force_supported && <p>Forced drain unsupported for this pool.</p>}
-        </div>
-      )}
+      {(!status.operation || (canEscalate && canForce && status.force_supported)) &&
+        !status.safe_to_stop &&
+        canOperate && (
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex flex-col gap-1">
+              Wait duration
+              <input
+                aria-label={`Drain timeout for ${address}`}
+                className="w-24 rounded border border-jul-border bg-jul-bg p-1"
+                value={timeout}
+                onChange={(e) => setTimeout(e.target.value)}
+              />
+            </label>
+            {!status.operation && (
+              <button
+                type="button"
+                className="rounded border border-jul-border px-2 py-1"
+                disabled={busy || !timeout.trim()}
+                onClick={() => {
+                  void operate("observe", status.generation, timeout);
+                }}
+              >
+                Observe only
+              </button>
+            )}
+            {status.force_supported && canForce && (
+              <button
+                type="button"
+                className="rounded border border-jul-danger px-2 py-1 text-jul-danger"
+                disabled={busy || !timeout.trim()}
+                onClick={() =>
+                  setConfirm({
+                    generation: status.generation,
+                    timeout,
+                    ...(canEscalate && status.operation ? { previous: status.operation } : {}),
+                  })
+                }
+              >
+                {canEscalate ? "Escalate to forced drain…" : "Force after wait…"}
+              </button>
+            )}
+            {!status.force_supported && <p>Forced drain unsupported for this pool.</p>}
+          </div>
+        )}
       {status.state === "waiting" && status.operation && canOperate && (
         <button
           type="button"
@@ -155,11 +185,14 @@ export function MemberDrainControls({
           confirmLabel="Authorize forced drain"
           busy={busy}
           confirmDisabled={
-            !canForce || status.generation !== confirm.generation || !!status.operation
+            !canForce ||
+            status.generation !== confirm.generation ||
+            status.operation !== confirm.previous ||
+            (!!confirm.previous && !canEscalate)
           }
           onCancel={() => setConfirm(null)}
           onConfirm={() => {
-            void operate("force", confirm.generation, confirm.timeout);
+            void operate("force", confirm.generation, confirm.timeout, confirm.previous);
           }}
         >
           <p>

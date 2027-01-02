@@ -1019,7 +1019,12 @@ process. In-flight evidence aggregates its serving HTTP and HTTPS pools.
 
 3. Poll GET until `state` is `complete` or `incomplete`. `remaining_ms` is present while an operation is waiting or closing. An incomplete result records failure to meet the deadline, even if a later GET proves zero traffic. Do not equate time elapsed with safe-to-stop.
 4. A separately authorized force operation uses `"mode":"force"` and `"confirm_force":true`. It additionally requires `upstream:force-drain` (not granted to predefined operator/viewer roles) and authenticated access. After the wait Jul aborts owned HTTP request/response streams individually and uses the existing WebSocket close owner (1001 Going Away when applicable), with a shared one-second protocol grace and two-second absolute closing budget. The count of targeted completions is not a claim of clean WebSocket handshakes. No H2/H3 physical connection should be closed to drain one stream.
-5. Cancel a waiting operation with `{"address":"...","generation":"...","mode":"cancel","operation":"..."}`. Once closing starts, cancellation cannot undo closure already initiated. Unrelated reloads do not extend the deadline, and identical operation requests return the same operation. Resume through the configuration authority to change the maintenance generation; a new operation uses newly read evidence.
+5. To escalate a terminal incomplete or cancelled observation without resuming the member, explicitly authorize force as in step 4 and include the previous observation's `operation` token. This compare-and-swap creates one new operation; retrying the same request cannot extend or re-arm it. A stale token or an active observation is rejected.
+6. Cancel a waiting operation with `{"address":"...","generation":"...","mode":"cancel","operation":"..."}`. Once closing starts, cancellation cannot undo closure already initiated. Unrelated reloads do not extend the deadline, and identical operation requests return the same operation. Resume through the configuration authority to change the maintenance generation; a new operation uses newly read evidence.
+
+Terminal outcomes appear in the runtime log as `upstream member drain outcome`,
+correlated by operation ID with the administrative authorization audit; the runtime
+outcome omits raw addresses and session identifiers.
 
 The Console Apps member detail presents observation, explicitly confirmed force,
 and cancellation where authorized. Automation can use the same versioned API
@@ -1028,7 +1033,7 @@ editing/reloading the file and initiate the runtime operation only after
 publication; the operation does not edit the file. Boot and rollback do not
 restore a previous destructive deadline. Native dedicated gRPC, L4, FastCGI,
 uWSGI and transcoding forced closure are not qualified; mixed native gRPC
-consumers cause forced operation rejection. Health probes continue. The NGINX
+consumers cause bounded status and operation rejection (no safe-to-stop claim) for the lifetime of that pool, including reloads that remove the native consumer, to protect older handler generations. Health probes continue. The NGINX
 importer does not translate runtime force operations.
 
 ## Primary and standby members

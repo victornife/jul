@@ -50,7 +50,7 @@ func TestMemberDrainOperationLifecycle(t *testing.T) {
 	}
 	start := func(gen, mode string, wait time.Duration) MemberDrainStatus {
 		t.Helper()
-		s, err := r.StartMemberDrain("api", address, gen, mode, wait)
+		s, err := r.StartMemberDrain("api", address, gen, mode, wait, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -71,11 +71,11 @@ func TestMemberDrainOperationLifecycle(t *testing.T) {
 	if s.State != "graceful" || s.Inflight != 1 || s.SafeToStop {
 		t.Fatalf("graceful: %+v", s)
 	}
-	if _, err := r.StartMemberDrain("api", address, "stale", MemberDrainForce, time.Hour); !errors.Is(err, ErrDrainGeneration) {
+	if _, err := r.StartMemberDrain("api", address, "stale", MemberDrainForce, time.Hour, ""); !errors.Is(err, ErrDrainGeneration) {
 		t.Fatalf("stale: %v", err)
 	}
 	for _, wait := range []time.Duration{0, -1, MemberDrainMaximumWait + 1} {
-		if _, err := r.StartMemberDrain("api", address, s.Generation, MemberDrainForce, wait); !errors.Is(err, ErrDrainRequest) {
+		if _, err := r.StartMemberDrain("api", address, s.Generation, MemberDrainForce, wait, ""); !errors.Is(err, ErrDrainRequest) {
 			t.Fatalf("wait %v: %v", wait, err)
 		}
 	}
@@ -86,7 +86,7 @@ func TestMemberDrainOperationLifecycle(t *testing.T) {
 	if rep := start(s.Generation, MemberDrainObserve, time.Hour); rep.Operation != observe.Operation || *rep.RemainingMS > *observe.RemainingMS {
 		t.Fatalf("repeat: %+v", rep)
 	}
-	if _, err := r.StartMemberDrain("api", address, s.Generation, MemberDrainForce, time.Hour); !errors.Is(err, ErrDrainConflict) {
+	if _, err := r.StartMemberDrain("api", address, s.Generation, MemberDrainForce, time.Hour, ""); !errors.Is(err, ErrDrainConflict) {
 		t.Fatalf("change of mode: %v", err)
 	}
 	expire()
@@ -149,7 +149,7 @@ func TestMemberDrainCancelAndLateAttachment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	arm, err := r.StartMemberDrain("api", cfg.Servers[0].Address, s.Generation, MemberDrainForce, time.Hour)
+	arm, err := r.StartMemberDrain("api", cfg.Servers[0].Address, s.Generation, MemberDrainForce, time.Hour, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestMemberDrainCancelAndLateAttachment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.StartMemberDrain("api", cfg.Servers[0].Address, s.Generation, MemberDrainForce, time.Hour)
+	_, err = r.StartMemberDrain("api", cfg.Servers[0].Address, s.Generation, MemberDrainForce, time.Hour, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,5 +197,117 @@ func TestMemberDrainCancelAndLateAttachment(t *testing.T) {
 	s, err = r.MemberDrain("api", cfg.Servers[0].Address)
 	if err != nil || !s.SafeToStop || s.Forced != 1 {
 		t.Fatalf("completion: %+v %v", s, err)
+	}
+}
+
+func TestMemberDrainRetiredOwnersAndNativeExclusion(t *testing.T) {
+	r := NewRegistry(RegistryOptions{})
+	defer r.CloseAll()
+	const address = "127.0.0.1:8080"
+	cfg := config.UpstreamConfig{Name: "api", Strategy: "round_robin", Servers: []config.UpstreamServer{{Address: address, Weight: 1}}}
+	publish := func(strategy string, maintenance, native bool) *Pool {
+		t.Helper()
+		cfg.Strategy, cfg.Servers[0].Maintenance = strategy, maintenance
+		r.Begin()
+		p, err := r.For(t.Context(), cfg, "http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if native {
+			r.MarkDrainForceUnsupported(p)
+		}
+		r.Commit()
+		return p
+	}
+	old := publish("round_robin", false, false)
+	at, err := old.Pick()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := old.Snapshot()
+	current := publish("least_conn", true, false)
+	if current == old {
+		t.Fatal("expected replacement")
+	}
+	if _, err := stale.Pick(); err == nil {
+		t.Fatal("old serving snapshot admitted removed member")
+	}
+	st, err := r.MemberDrain("api", address)
+	if err != nil || st.Inflight != 1 || st.SafeToStop || st.ForceSupported {
+		t.Fatalf("retired owner evidence: %+v %v", st, err)
+	}
+	if _, err := r.StartMemberDrain("api", address, st.Generation, MemberDrainForce, time.Minute, ""); !errors.Is(err, ErrDrainMember) {
+		t.Fatalf("force with retired owner: %v", err)
+	}
+	old.Release(at.Backend)
+	st, err = r.MemberDrain("api", address)
+	if err != nil || !st.SafeToStop || !st.ForceSupported {
+		t.Fatalf("retired owner released: %+v %v", st, err)
+	}
+	publish("least_conn", true, true)
+	st, err = r.MemberDrain("api", address)
+	if !errors.Is(err, ErrDrainMember) {
+		t.Fatalf("native exclusion: %+v %v", st, err)
+	}
+	publish("least_conn", true, false)
+	st, err = r.MemberDrain("api", address)
+	if !errors.Is(err, ErrDrainMember) {
+		t.Fatalf("native exclusion lost across reuse: %+v %v", st, err)
+	}
+}
+
+func TestMemberDrainEscalationCAS(t *testing.T) {
+	r := NewRegistry(RegistryOptions{})
+	defer r.CloseAll()
+	const address = "127.0.0.1:8080"
+	cfg := config.UpstreamConfig{Name: "api", Strategy: "round_robin", Servers: []config.UpstreamServer{{Address: address, Weight: 1}}}
+	r.Begin()
+	p, err := r.For(t.Context(), cfg, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Commit()
+	at, err := p.Pick()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Release(at.Backend)
+	cfg.Servers[0].Maintenance = true
+	r.Begin()
+	if _, err := r.For(t.Context(), cfg, "http"); err != nil {
+		t.Fatal(err)
+	}
+	r.Commit()
+	st, err := r.MemberDrain("api", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observe, err := r.StartMemberDrain("api", address, st.Generation, MemberDrainObserve, time.Hour, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.StartMemberDrain("api", address, st.Generation, MemberDrainForce, time.Hour, observe.Operation); !errors.Is(err, ErrDrainConflict) {
+		t.Fatalf("active observation escalated: %v", err)
+	}
+	k := drainKey{"api", "tcp", address}
+	r.mu.Lock()
+	prior := r.memberDrains[k]
+	r.mu.Unlock()
+	if _, err := r.CancelMemberDrain("api", address, st.Generation, observe.Operation); err != nil {
+		t.Fatal(err)
+	}
+	for _, prev := range []string{"", "stale"} {
+		if _, err := r.StartMemberDrain("api", address, st.Generation, MemberDrainForce, time.Hour, prev); !errors.Is(err, ErrDrainConflict) {
+			t.Fatalf("stale escalation approved: %v", err)
+		}
+	}
+	force, err := r.StartMemberDrain("api", address, st.Generation, MemberDrainForce, time.Hour, observe.Operation)
+	if err != nil || force.Operation == observe.Operation || force.Generation != observe.Generation {
+		t.Fatalf("escalation: %+v %v", force, err)
+	}
+	r.expireMemberDrain(k, prior)
+	retry, err := r.StartMemberDrain("api", address, st.Generation, MemberDrainForce, time.Hour, observe.Operation)
+	if err != nil || retry.Operation != force.Operation || retry.State != "waiting" || *retry.RemainingMS > *force.RemainingMS {
+		t.Fatalf("retry rearmed or stale timer fired: %+v %v", retry, err)
 	}
 }

@@ -936,7 +936,10 @@ func (t *balancingTransport) wrapRetainedResponse(
 		}
 	}
 	deferOwnerClose := false
-	if detach != nil && status == http.StatusSwitchingProtocols {
+	if detach != nil {
+		// A retained HTTP response may finish while request upload or the
+		// downstream duplex side is still active. The exchange, not response
+		// EOF or status (H3 extended CONNECT uses 200), owns cleanup.
 		if ex := respwriter.ActiveExchangeFrom(inbound); ex != nil {
 			deferOwnerClose = true
 			ex.OnMemberExchangeClosed(closeOwner)

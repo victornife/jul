@@ -194,7 +194,7 @@ type MemberDrainRequest struct {
 	Mode         string `json:"mode"` // observe, force, cancel
 	DrainTimeout string `json:"drain_timeout,omitempty"`
 	ConfirmForce bool   `json:"confirm_force,omitempty"`
-	Operation    string `json:"operation,omitempty"`
+	Operation    string `json:"operation,omitempty"` // cancel target or terminal observation to escalate
 }
 
 // MemberDrainStatus carries exact current admission evidence. Absence of the

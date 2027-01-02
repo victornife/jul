@@ -6,6 +6,7 @@ package upstream
 import (
 	"crypto/rand"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -51,6 +52,7 @@ type drainOperation struct {
 	members        map[*Backend]string
 	generation     string
 	id             string
+	previous       string
 	mode           string
 	wait           time.Duration
 	deadline       time.Time
@@ -59,6 +61,7 @@ type drainOperation struct {
 	forceSupported bool
 	retired        []*Backend
 	timer          *time.Timer
+	logger         *slog.Logger
 }
 
 // drainAttempt is an HTTP dispatch's exclusively owned retirement callback.
@@ -331,7 +334,17 @@ func (d *drainOperation) stop(state, reason string) {
 	for b, generation := range d.members {
 		b.stopMemberForce(generation)
 	}
+	wasActive := d.state == "waiting" || d.state == "closing"
 	d.state, d.reason = state, reason
+	if wasActive && d.logger != nil {
+		inflight, forced := d.counts()
+		// The operation ID correlates this terminal outcome with the admin
+		// authorization audit event; do not log addresses or session IDs.
+		d.logger.Info("upstream member drain outcome", "operation", d.id,
+			"generation", d.generation, "mode", d.mode, "state", state,
+			"reason", reason, "in_flight", inflight, "forced_completions", forced,
+			"natural_completions", max(0, d.initial-inflight-forced))
+	}
 }
 
 func drainCounts(members map[*Backend]string) (inflight, forced int64) {
@@ -351,8 +364,9 @@ func (r *Registry) reconcileDrainsLocked() {
 		if err != nil || !sameDrainMembers(d.members, members) {
 			d.stop("cancelled", "member_changed")
 			delete(r.memberDrains, key)
-		} else if d.mode == MemberDrainForce && r.drainForceUnsupportedLocked(key.pool) {
+		} else if r.drainForceUnsupportedLocked(key.pool) {
 			d.stop("cancelled", "unsupported_consumer")
+			delete(r.memberDrains, key)
 		}
 	}
 }
@@ -372,6 +386,11 @@ func (r *Registry) drainLocked(key drainKey) (*drainOperation, error) {
 	if r.memberDrainPublication {
 		return nil, ErrDrainGeneration
 	}
+	// Native gRPC has not qualified terminal exchange ownership: even a
+	// zero admission count is not safe-to-stop evidence for a mixed pool.
+	if r.drainForceUnsupportedLocked(key.pool) {
+		return nil, ErrDrainMember
+	}
 	members, err := r.drainMembersLocked(key)
 	if err != nil {
 		return nil, err
@@ -386,7 +405,7 @@ func (r *Registry) drainLocked(key drainKey) (*drainOperation, error) {
 		}
 		d.stop("cancelled", "member_changed")
 	}
-	d := &drainOperation{members: members, generation: rand.Text(), state: "graceful", retired: append([]*Backend(nil), r.retiredDrainMembers[key]...)}
+	d := &drainOperation{members: members, generation: rand.Text(), state: "graceful", logger: r.opts.Logger, retired: append([]*Backend(nil), r.retiredDrainMembers[key]...)}
 	d.initial, _ = d.counts()
 	d.forceSupported = !r.drainForceUnsupportedLocked(key.pool) && !d.retiredActive()
 	r.memberDrains[key] = d
@@ -430,7 +449,7 @@ func (r *Registry) MemberDrain(pool, rawAddress string) (MemberDrainStatus, erro
 // force operation for already-published maintenance. Identical retries return
 // the existing operation, never an extended or rearmed deadline. Authorization
 // of the force mode belongs to the calling administrative surface.
-func (r *Registry) StartMemberDrain(pool, rawAddress, generation, mode string, wait time.Duration) (MemberDrainStatus, error) {
+func (r *Registry) StartMemberDrain(pool, rawAddress, generation, mode string, wait time.Duration, previous string) (MemberDrainStatus, error) {
 	if wait <= 0 || wait > MemberDrainMaximumWait || (mode != MemberDrainObserve && mode != MemberDrainForce) {
 		return MemberDrainStatus{}, ErrDrainRequest
 	}
@@ -449,12 +468,23 @@ func (r *Registry) StartMemberDrain(pool, rawAddress, generation, mode string, w
 		return MemberDrainStatus{}, ErrDrainMember
 	}
 	if d.id != "" {
-		if d.mode != mode || d.wait != wait {
+		if d.mode == mode && d.wait == wait && d.previous == previous {
+			return d.status(time.Now()), nil
+		}
+		current := d.status(time.Now())
+		// Escalation is an explicit compare-and-swap against a terminal
+		// non-destructive operation, never an implicit timeout policy.
+		if mode != MemberDrainForce || previous != d.id || d.mode != MemberDrainObserve ||
+			(current.State != "incomplete" && current.State != "cancelled") {
 			return MemberDrainStatus{}, ErrDrainConflict
 		}
-		return d.status(time.Now()), nil
+		// A new pointer also fences any queued callback of the old operation.
+		d = &drainOperation{members: d.members, generation: d.generation, retired: d.retired, forceSupported: d.forceSupported, logger: d.logger}
+		r.memberDrains[key] = d
+	} else if previous != "" {
+		return MemberDrainStatus{}, ErrDrainConflict
 	}
-	d.id, d.mode, d.wait, d.state = rand.Text(), mode, wait, "waiting"
+	d.id, d.mode, d.wait, d.state, d.previous = rand.Text(), mode, wait, "waiting", previous
 	d.initial, _ = d.counts()
 	d.deadline = time.Now().Add(wait)
 	d.timer = time.AfterFunc(wait, func() { r.expireMemberDrain(key, d) })

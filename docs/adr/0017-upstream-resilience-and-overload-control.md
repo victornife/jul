@@ -1291,19 +1291,25 @@ terminate any admitted work. The runtime API and Console can establish one
 bounded process-local observation or explicitly authorized force operation on an
 already withdrawn member generation. An operation ID is not a credential and no
 absolute deadline is persisted. Repeating an identical operation must not
-restart its timer. Resume, replacement, removal, role change and restart fence
+restart its timer. An explicit force request may compare-and-swap a terminal
+incomplete or cancelled observation into one new operation without resuming
+traffic. The old timer can no longer act on that operation. Resume,
+replacement, removal, role change and restart fence
 stale operations. Publication and the expiry decision share the registry lock;
 closing after expiry wins that linearization and cannot be undone by resume.
 
 The selection boundary remains the existing per-backend admission check.
 Retirement callbacks belong to the exact attempt and reuse the per-exchange
 protocol owner from #562. Upgraded ownership persists until terminal exchange
-cleanup; native dedicated gRPC force is rejected. The operation has one common
+cleanup; native dedicated gRPC bounded status and operations are rejected conservatively for a pool's
+lifetime even if a later build removes the native consumer. The operation has one common
 monotonic user deadline and a maximum two-second closing budget, rather than a
 new timeout per session. The status reports incomplete on expiry without proven
 zero and distinguishes current safe-to-stop evidence from a terminal outcome.
 Prior-generation owners remain evidence but cannot be targeted by a new force
-operation. No socket-wide kill, persistent deadline, implicit force from a
+operation. Terminal outcomes are emitted once with the opaque operation ID
+that correlates with the authorization audit record, never session IDs or raw
+addresses. No socket-wide kill, persistent deadline, implicit force from a
 configuration duration, fleet orchestration or general session-kill endpoint is
 introduced.
 

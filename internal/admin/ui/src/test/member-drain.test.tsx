@@ -22,9 +22,9 @@ const base = {
   safe_to_stop: false,
   force_supported: true,
 };
-function fixture(force: boolean) {
+function fixture(force: boolean, open = false, initial: Record<string, unknown> = {}) {
   const writes: unknown[] = [];
-  let state: Record<string, unknown> = { ...base };
+  let state: Record<string, unknown> = { ...base, ...initial };
   globalThis.fetch = vi.fn((_url: string, init?: RequestInit) => {
     if (init?.method === "POST") {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -51,10 +51,10 @@ function fixture(force: boolean) {
         ready: true,
         isLoading: false,
         identity: {
-          principal: "operator",
-          role: "custom",
+          principal: open ? "anonymous" : "operator",
+          role: open ? "admin" : "custom",
           token_id: "",
-          legacy: false,
+          legacy: open,
           permissions,
         },
         has: (permission) => permissions.includes(permission),
@@ -70,6 +70,35 @@ function fixture(force: boolean) {
   return writes;
 }
 describe("bounded member drain", () => {
+  it("does not advertise force for the synthetic open-mode wildcard identity", async () => {
+    fixture(true, true);
+    expect(await screen.findByRole("button", { name: "Observe only" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Force after wait/ })).not.toBeInTheDocument();
+  });
+
+  it("escalates an incomplete observation with the exact previous token", async () => {
+    const writes = fixture(true, false, {
+      mode: "observe",
+      state: "incomplete",
+      operation: "prior",
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /Escalate to forced drain/ }));
+    expect(writes).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Authorize forced drain" }));
+    await waitFor(() =>
+      expect(writes).toEqual([
+        {
+          address: "127.0.0.1:8080",
+          generation: "gen",
+          mode: "force",
+          drain_timeout: "30s",
+          confirm_force: true,
+          operation: "prior",
+        },
+      ]),
+    );
+  });
+
   it("offers observation without force permission and cancels using the operation token", async () => {
     const writes = fixture(false);
     expect(await screen.findByText(/Not safe to stop: 1/)).toBeInTheDocument();

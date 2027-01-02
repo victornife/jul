@@ -134,7 +134,7 @@ func TestBoundedMemberDrainRealHTTPStreams(t *testing.T) {
 			if start.SafeToStop || start.Inflight != 1 {
 				t.Fatalf("initial: %+v", start)
 			}
-			if _, err := reg.StartMemberDrain("api", address[drained], start.Generation, upstream.MemberDrainObserve, 10*time.Millisecond); err != nil {
+			if _, err := reg.StartMemberDrain("api", address[drained], start.Generation, upstream.MemberDrainObserve, 10*time.Millisecond, ""); err != nil {
 				t.Fatal(err)
 			}
 			await := func(want string) upstream.MemberDrainStatus {
@@ -163,10 +163,8 @@ func TestBoundedMemberDrainRealHTTPStreams(t *testing.T) {
 				t.Fatalf("observation ended %s", id)
 			default:
 			}
-			publish("")
-			publish(drained)
 			start = readStatus()
-			if _, err := reg.StartMemberDrain("api", address[drained], start.Generation, upstream.MemberDrainForce, 20*time.Millisecond); err != nil {
+			if _, err := reg.StartMemberDrain("api", address[drained], start.Generation, upstream.MemberDrainForce, 20*time.Millisecond, start.Operation); err != nil {
 				t.Fatal(err)
 			}
 			select {

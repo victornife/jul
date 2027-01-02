@@ -328,14 +328,10 @@ func (r *Registry) For(ctx context.Context, up config.UpstreamConfig, scheme str
 			pending = backendsToServers(e.pool.Backends())
 		}
 		entry := &poolEntry{pool: e.pool, meta: meta, reused: true, pending: pending, discovery: disco, policy: resPolicy, circuit: circuitParamsOf(up), egressGen: e.egressGen}
-		if e.drainForceUnsupported {
-			for _, b := range e.pool.Backends() {
-				if b.Inflight() > 0 {
-					entry.drainForceUnsupported = true
-					break
-				}
-			}
-		}
+		// Old handler snapshots can still dispatch a native consumer before
+		// retirement; a zero-count sample during preparation cannot qualify
+		// force. Retain the conservative exclusion for this pool's lifetime.
+		entry.drainForceUnsupported = e.drainForceUnsupported
 		if egressSensitiveDiscovery && e.egressGen != r.stagedEgressID {
 			newDisco := r.opts.NewDiscoverer
 			if newDisco == nil {
@@ -726,8 +722,10 @@ func (r *Registry) commit(handoff bool) func(SnapshotMap, func()) {
 		for _, pair := range activatePairs {
 			pair.activate()
 		}
-		publish()
+		// Fence removed/replaced static owners before exposing the new
+		// serving publication. Existing attempts remain counted.
 		r.retireDrainMembersLocked(previousDrainMembers)
+		publish()
 		r.resumeMemberDrainTimersLocked()
 		for _, pair := range retirePairs {
 			pair.retire()

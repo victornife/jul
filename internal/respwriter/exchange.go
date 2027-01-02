@@ -1048,8 +1048,9 @@ func (ex *ActiveExchange) armRetirementMode(grace, bound time.Time, code uint16,
 	}
 }
 
-// OnMemberExchangeClosed pins a retained upgraded attempt until both sides of
-// its owned exchange finish. It is not a response-body verdict callback.
+// OnMemberExchangeClosed pins a retained HTTP attempt until its owned
+// exchange finishes, including upgraded and full-duplex requests. It is not
+// a response-body verdict callback.
 func (ex *ActiveExchange) OnMemberExchangeClosed(done func()) {
 	ex.mu.Lock()
 	if ex.closed.Load() {
