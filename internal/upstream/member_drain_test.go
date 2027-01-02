@@ -506,7 +506,7 @@ func TestMemberDrainDiscoveryHistoryExclusion(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() {
-				if at.Backend.Inflight() != 0 {
+				if at.Inflight() != 0 {
 					p.Release(at.Backend)
 				}
 			}()
@@ -519,7 +519,7 @@ func TestMemberDrainDiscoveryHistoryExclusion(t *testing.T) {
 				}
 			}
 			publish(static, true)
-			if at.Backend.Inflight() != 1 {
+			if at.Inflight() != 1 {
 				t.Fatal("historical attempt no longer held")
 			}
 			assertExcluded := func() {

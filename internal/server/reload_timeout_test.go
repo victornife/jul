@@ -77,23 +77,21 @@ func TestReloadTimeout(t *testing.T) {
 	go func() { done <- srv.Run(ctx, reload, redact.EmptyState()) }()
 	waitDialable(t, addr)
 
-	// Trigger a reload that exceeds the timeout threshold. Poll for the result
-	// rather than sleeping a fixed duration: the factory takes 200 ms, plus
-	// goroutine scheduling and coverage-instrumentation overhead on a loaded
-	// machine can push the total past a tight fixed sleep, making the test
-	// intermittently flaky.
-	reload <- ReloadRequest{Source: ReloadSourceSIGHUP, Deadline: time.Now().Add(50 * time.Millisecond)}
-	var li *ReloadResult
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		li = srv.LastReload()
-		if li != nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The production deadline remains 50 ms; only the test's wait for
+	// the correlated completion uses the existing generous CI guard.
+	// The result channel publishes after LastReload and abort cleanup,
+	// so no polling interval or scheduler-dependent two-second cutoff is needed.
+	resultCh := make(chan ReloadResult, 1)
+	reload <- ReloadRequest{ID: "slow_reload", Source: ReloadSourceSIGHUP, Deadline: time.Now().Add(50 * time.Millisecond), Result: resultCh}
+	var result ReloadResult
+	select {
+	case result = <-resultCh:
+	case <-time.After(reloadResultWait):
+		t.Fatal("timed out waiting for slow reload result")
 	}
-	if li == nil {
-		t.Fatal("expected LastReload to be set after slow reload")
+	li := srv.LastReload()
+	if li == nil || li.ID != "slow_reload" || li.ID != result.ID || li.TimedOut != result.TimedOut || li.Outcome != result.Outcome || li.Published != result.Published {
+		t.Fatalf("LastReload did not match correlated completion: %+v; result: %+v", li, result)
 	}
 	if !li.TimedOut {
 		t.Fatalf("expected TimedOut=true for slow reload, got outcome=%v TimedOut=%v", li.Outcome, li.TimedOut)
