@@ -27,7 +27,8 @@ function fixture(force: boolean, open = false, initial: Record<string, unknown> 
   let state: Record<string, unknown> = { ...base, ...initial };
   globalThis.fetch = vi.fn((_url: string, init?: RequestInit) => {
     if (init?.method === "POST") {
-      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      if (typeof init.body !== "string") throw new Error("expected JSON request body");
+      const body = JSON.parse(init.body) as Record<string, unknown>;
       writes.push(body);
       state = {
         ...state,
@@ -85,7 +86,7 @@ describe("bounded member drain", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Escalate to forced drain/ }));
     expect(writes).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "Authorize forced drain" }));
-    await waitFor(() =>
+    await waitFor(() => {
       expect(writes).toEqual([
         {
           address: "127.0.0.1:8080",
@@ -95,8 +96,8 @@ describe("bounded member drain", () => {
           confirm_force: true,
           operation: "prior",
         },
-      ]),
-    );
+      ]);
+    });
   });
 
   it("offers observation without force permission and cancels using the operation token", async () => {
@@ -104,7 +105,7 @@ describe("bounded member drain", () => {
     expect(await screen.findByText(/Not safe to stop: 1/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Force after wait/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Observe only" }));
-    await waitFor(() =>
+    await waitFor(() => {
       expect(writes).toEqual([
         {
           address: "127.0.0.1:8080",
@@ -113,17 +114,17 @@ describe("bounded member drain", () => {
           drain_timeout: "30s",
           confirm_force: false,
         },
-      ]),
-    );
+      ]);
+    });
     fireEvent.click(await screen.findByRole("button", { name: "Cancel drain deadline" }));
-    await waitFor(() =>
+    await waitFor(() => {
       expect(writes[1]).toEqual({
         address: "127.0.0.1:8080",
         generation: "gen",
         mode: "cancel",
         operation: "op",
-      }),
-    );
+      });
+    });
   });
   it("requires a separate confirmation and sends exactly the displayed generation", async () => {
     const writes = fixture(true);
@@ -133,7 +134,7 @@ describe("bounded member drain", () => {
       screen.getByRole("dialog", { name: "Confirm disruptive member drain" }),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Authorize forced drain" }));
-    await waitFor(() =>
+    await waitFor(() => {
       expect(writes).toEqual([
         {
           address: "127.0.0.1:8080",
@@ -142,7 +143,7 @@ describe("bounded member drain", () => {
           drain_timeout: "30s",
           confirm_force: true,
         },
-      ]),
-    );
+      ]);
+    });
   });
 });

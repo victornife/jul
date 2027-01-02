@@ -35,7 +35,7 @@ func TestMemberDrainOperationLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	var forced atomic.Int64
-	detach, _ := at.TrackHTTPDrain(func(time.Time, time.Time) { forced.Add(1) })
+	detach, completeOwner, _ := at.TrackHTTPDrain(func(time.Time, time.Time) { forced.Add(1) })
 	if _, err := r.MemberDrain("api", address); !errors.Is(err, ErrDrainMember) {
 		t.Fatalf("available member: %v", err)
 	}
@@ -112,8 +112,11 @@ func TestMemberDrainOperationLifecycle(t *testing.T) {
 		t.Fatalf("cancel after expiry: %v", err)
 	}
 	detach()
-	detach()
-	p.Release(at.Backend)
+	if before := status(); before.Forced != 0 || before.Inflight != 1 {
+		t.Fatalf("disarming retirement released admission: %+v", before)
+	}
+	completeOwner()
+	completeOwner()
 	if complete := status(); !complete.SafeToStop || complete.State != "complete" || complete.Forced != 1 || complete.Natural != 0 {
 		t.Fatalf("complete: %+v", complete)
 	}
@@ -163,12 +166,12 @@ func TestMemberDrainCancelAndLateAttachment(t *testing.T) {
 	}
 	r.expireMemberDrain(key, old)
 	var count atomic.Int64
-	detach, _ := at.TrackHTTPDrain(func(time.Time, time.Time) { count.Add(1) })
+	detach, completeOwner, _ := at.TrackHTTPDrain(func(time.Time, time.Time) { count.Add(1) })
 	if count.Load() != 0 {
 		t.Fatal("cancelled operation forced late attachment")
 	}
 	detach()
-	p.Release(at.Backend)
+	completeOwner()
 	publish(false)
 	at, err = p.Pick()
 	if err != nil {
@@ -188,12 +191,12 @@ func TestMemberDrainCancelAndLateAttachment(t *testing.T) {
 	d.timer.Stop()
 	r.mu.Unlock()
 	r.expireMemberDrain(key, d)
-	detach, wasForced := at.TrackHTTPDrain(func(time.Time, time.Time) { count.Add(1) })
+	detach, completeOwner, wasForced := at.TrackHTTPDrain(func(time.Time, time.Time) { count.Add(1) })
 	if !wasForced() || count.Load() != 1 {
 		t.Fatal("expiry did not target late attachment")
 	}
 	detach()
-	p.Release(at.Backend)
+	completeOwner()
 	s, err = r.MemberDrain("api", cfg.Servers[0].Address)
 	if err != nil || !s.SafeToStop || s.Forced != 1 {
 		t.Fatalf("completion: %+v %v", s, err)

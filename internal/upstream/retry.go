@@ -511,6 +511,10 @@ type AttemptResult struct {
 	// response body outlives the round trip that produced it, so its adapter
 	// sets this and then owns exactly one Release.
 	Retain bool
+	// Release optionally transfers attempt-specific admission cleanup to the
+	// adapter for failures and abandoned responses. Invoked exactly once by
+	// the driver instead of Release(Backend); retained responses own cleanup.
+	Release func()
 	// RetainContext receives ownership of the retry driver's deadline cancel
 	// function when a successful retained result must keep using that context
 	// after Do returns. The caller initializes its variable to a no-op and must
@@ -634,7 +638,7 @@ func (p *Pool) do(ctx context.Context, rr RetryRequest, owner *DispatchAdmission
 					ownedCancel = nil
 				}
 			} else {
-				p.Release(b.Backend)
+				p.releaseAttempt(b, res)
 			}
 			p.observeRetryAttempts(retriesMade, StopSuccess)
 			return StopSuccess, nil
@@ -687,7 +691,7 @@ func (p *Pool) do(ctx context.Context, rr RetryRequest, owner *DispatchAdmission
 				sleepRemaining -= delay
 			}
 			lastErr = nil
-			p.Release(b.Backend)
+			p.releaseAttempt(b, res)
 			if tried == nil {
 				tried = make(map[BackendIdentity]struct{}, 2)
 			}
@@ -720,7 +724,7 @@ func (p *Pool) do(ctx context.Context, rr RetryRequest, owner *DispatchAdmission
 			continue
 		}
 
-		p.Release(b.Backend)
+		p.releaseAttempt(b, res)
 		lastErr = res.Err
 		if tried == nil {
 			tried = make(map[BackendIdentity]struct{}, 2)
@@ -795,12 +799,20 @@ func (p *Pool) keepApplicationResponse(b Attempt, res AttemptResult, cancel *con
 		res.RetainOnStop()
 	}
 	if !res.Retain {
-		p.Release(b.Backend)
+		p.releaseAttempt(b, res)
 	} else if res.RetainContext != nil && *cancel != nil {
 		*res.RetainContext, *cancel = *cancel, nil
 	}
 	p.observeRetryAttempts(retriesMade, stop)
 	return stop, nil
+}
+
+func (p *Pool) releaseAttempt(b Attempt, res AttemptResult) {
+	if res.Release != nil {
+		res.Release()
+		return
+	}
+	p.Release(b.Backend)
 }
 
 func stopForExpiredContext(inbound, deadline context.Context) StopReason {

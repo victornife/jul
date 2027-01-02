@@ -39,8 +39,7 @@ export function MemberDrainControls({
     timeout: string;
     previous?: string;
   } | null>(null);
-  const status = query.data;
-  const current = query.isSuccess && !query.isError && status !== undefined;
+  const status = query.isSuccess ? query.data : undefined;
   const canEscalate =
     status?.mode === "observe" &&
     (status.state === "incomplete" || status.state === "cancelled") &&
@@ -54,7 +53,7 @@ export function MemberDrainControls({
     if (
       busy ||
       !canOperate ||
-      !current ||
+      !status ||
       status.generation !== generation ||
       (mode === "force" &&
         (!canForce ||
@@ -91,7 +90,7 @@ export function MemberDrainControls({
         Drain status requires status:read.
       </p>
     );
-  if (!current)
+  if (!status)
     return (
       <p role="status" className="text-xs text-jul-muted">
         {query.isPending
@@ -127,7 +126,9 @@ export function MemberDrainControls({
                 aria-label={`Drain timeout for ${address}`}
                 className="w-24 rounded border border-jul-border bg-jul-bg p-1"
                 value={timeout}
-                onChange={(e) => setTimeout(e.target.value)}
+                onChange={(e) => {
+                  setTimeout(e.target.value);
+                }}
               />
             </label>
             {!status.operation && (
@@ -147,13 +148,13 @@ export function MemberDrainControls({
                 type="button"
                 className="rounded border border-jul-danger px-2 py-1 text-jul-danger"
                 disabled={busy || !timeout.trim()}
-                onClick={() =>
+                onClick={() => {
                   setConfirm({
                     generation: status.generation,
                     timeout,
                     ...(canEscalate && status.operation ? { previous: status.operation } : {}),
-                  })
-                }
+                  });
+                }}
               >
                 {canEscalate ? "Escalate to forced drain…" : "Force after wait…"}
               </button>
@@ -190,7 +191,9 @@ export function MemberDrainControls({
             status.operation !== confirm.previous ||
             (!!confirm.previous && !canEscalate)
           }
-          onCancel={() => setConfirm(null)}
+          onCancel={() => {
+            setConfirm(null);
+          }}
           onConfirm={() => {
             void operate("force", confirm.generation, confirm.timeout, confirm.previous);
           }}

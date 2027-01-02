@@ -89,6 +89,7 @@ func TestRouteTransportPolicyInventory(t *testing.T) {
 		"/api/v1/routes/{route_id}":               "tls_or_loopback",
 		"/api/v1/upstreams":                       "tls_or_loopback",
 		"/api/v1/upstreams/{name}":                "tls_or_loopback",
+		"/api/v1/upstreams/{name}/member-drain":   "tls_or_loopback",
 		"/api/v1/listeners":                       "tls_or_loopback",
 		"/api/v1/listeners/{addr}/client_address": "tls_or_loopback",
 		"/api/v1/streams":                         "tls_or_loopback",

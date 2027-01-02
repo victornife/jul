@@ -312,18 +312,31 @@ func (b *Backend) ActiveHealthy() bool { return b.activeHealthy.Load() }
 // setActiveHealthy records the active health checker's verdict for this backend.
 func (b *Backend) setActiveHealthy(healthy bool) { b.activeHealthy.Store(healthy) }
 
+// tryAcquire linearizes actual admission with maintenance publication; no
+// provisional rejected admission can perturb the withdrawn member's deadline.
+func (b *Backend) tryAcquire() bool {
+	b.drainMu.Lock()
+	defer b.drainMu.Unlock()
+	if b.Maintenance() {
+		return false
+	}
+	b.acquire()
+	return true
+}
 func (b *Backend) acquire() { b.inflight.Add(1) }
 
 // Release decrements the backend's in-flight counter. It is exported so build-
 // time snapshot consumers (e.g. gRPC reflection) can balance the acquire made
 // by PoolSnapshot.Pick.
 func (b *Backend) Release() {
+	b.drainMu.Lock()
+	defer b.drainMu.Unlock()
+	b.releaseLocked()
+}
+
+func (b *Backend) releaseLocked() {
 	if b.inflight.Add(-1) == 0 && b.Maintenance() {
-		b.drainMu.Lock()
-		if b.Maintenance() && b.Inflight() == 0 {
-			b.drainZeroAt = time.Now()
-		}
-		b.drainMu.Unlock()
+		b.drainZeroAt = time.Now()
 	}
 }
 

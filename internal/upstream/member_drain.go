@@ -68,9 +68,10 @@ type drainOperation struct {
 // The mutex serializes completion against retirement, so a failed/retried
 // exchange cannot be retired after its attempt owner has been released.
 type drainAttempt struct {
-	mu     sync.Mutex
-	retire func(time.Time, time.Time)
-	forced string
+	mu        sync.Mutex
+	retire    func(time.Time, time.Time)
+	forced    string
+	completed bool
 }
 
 func (a *drainAttempt) force(generation string, grace, bound time.Time) bool {
@@ -85,10 +86,10 @@ func (a *drainAttempt) force(generation string, grace, bound time.Time) bool {
 }
 
 // TrackHTTPDrain attaches the retirement callback for an admitted HTTP attempt.
-// It returns an exactly-once detach function and a forced flag. Detach must
-// precede release/abandonment of the admission slot and any subsequent retry.
-// Late attachment after expiry is fenced by the same maintenance generation.
-func (b *Backend) TrackHTTPDrain(retire func(time.Time, time.Time)) (detach func(), forced func() bool) {
+// Detach disarms retirement before retries/abandonment (an old attempt must
+// never cancel a new attempt). Complete atomically removes the owner, records
+// targeted completion, and releases admission exactly once.
+func (b *Backend) TrackHTTPDrain(retire func(time.Time, time.Time)) (detach, complete func(), forced func() bool) {
 	a := &drainAttempt{retire: retire}
 	b.drainMu.Lock()
 	if b.drainAttempts == nil {
@@ -102,15 +103,24 @@ func (b *Backend) TrackHTTPDrain(retire func(time.Time, time.Time)) (detach func
 	return func() {
 			b.drainMu.Lock()
 			a.mu.Lock()
-			if a.retire != nil {
-				delete(b.drainAttempts, a)
-				if a.forced != "" && a.forced == b.drainGeneration {
-					b.drainForced++
-				}
-				a.retire = nil
-			}
+			a.retire = nil
 			a.mu.Unlock()
 			b.drainMu.Unlock()
+		}, func() {
+			b.drainMu.Lock()
+			defer b.drainMu.Unlock()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.completed {
+				return
+			}
+			a.completed = true
+			delete(b.drainAttempts, a)
+			a.retire = nil
+			if a.forced != "" && a.forced == b.drainGeneration {
+				b.drainForced++
+			}
+			b.releaseLocked()
 		}, func() bool {
 			a.mu.Lock()
 			defer a.mu.Unlock()
@@ -168,10 +178,10 @@ func (b *Backend) stopMemberForce(generation string) {
 	}
 }
 
-func (b *Backend) memberForcedCount() int64 {
+func (b *Backend) memberCounts() (int64, int64) {
 	b.drainMu.Lock()
 	defer b.drainMu.Unlock()
-	return b.drainForced
+	return b.Inflight(), b.drainForced
 }
 
 // MarkDrainForceUnsupported records a staged native gRPC consumer. It changes
@@ -349,8 +359,9 @@ func (d *drainOperation) stop(state, reason string) {
 
 func drainCounts(members map[*Backend]string) (inflight, forced int64) {
 	for b := range members {
-		inflight += b.Inflight()
-		forced += b.memberForcedCount()
+		active, targeted := b.memberCounts()
+		inflight += active
+		forced += targeted
 	}
 	return inflight, forced
 }
@@ -543,9 +554,10 @@ func (r *Registry) CancelMemberDrain(pool, rawAddress, generation, operation str
 	if operation == "" || d.id != operation {
 		return MemberDrainStatus{}, ErrDrainConflict
 	}
-	if d.state == "waiting" {
+	switch d.state {
+	case "waiting":
 		d.stop("cancelled", "operator_cancelled")
-	} else if d.state == "closing" {
+	case "closing":
 		return d.status(time.Now()), ErrDrainConflict
 	}
 	return d.status(time.Now()), nil

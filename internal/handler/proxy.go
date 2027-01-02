@@ -674,26 +674,29 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 		rr.OnBackoff = func(_ int, d time.Duration) { traceRetry.backoffMS = int64(d / time.Millisecond) }
 		rr.OnRetry = func(_ int, trig upstream.RetryTrigger) { traceRetry.trigger = trig }
 	}
-	attempt := func(actx context.Context, b upstream.Attempt, n int) upstream.AttemptResult {
+	attempt := func(actx context.Context, b upstream.Attempt, n int) (result upstream.AttemptResult) {
 		attempts++
 		lastTransportErr = nil
 		attemptCtx := actx
 		var detach func()
+		var drainOwner *drainTransportOwner
+		retained := false
 		if drainRetire != nil {
+			var complete func()
 			var targeted func() bool
-			detach, targeted = b.TrackHTTPDrain(drainRetire)
+			detach, complete, targeted = b.TrackHTTPDrain(drainRetire)
+			drainOwner = &drainTransportOwner{release: complete}
+			defer func() {
+				if !retained {
+					detach()
+				}
+				result.Release = drainOwner.finish
+			}()
 			if targeted() {
-				detach()
 				t.pool.ReleaseProbe(b)
 				return upstream.AttemptResult{Err: context.Canceled, Terminal: true}
 			}
 		}
-		retained := false
-		defer func() {
-			if !retained && detach != nil {
-				detach()
-			}
-		}()
 		if track1xx {
 			attemptCtx = httptrace.WithClientTrace(actx, &httptrace.ClientTrace{
 				Got1xxResponse: func(_ int, _ textproto.MIMEHeader) error {
@@ -754,6 +757,10 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 		if t.tlsEvidence != nil && !cache.IsBackgroundRefresh(req.Context()) {
 			tlsStart = time.Now()
 		}
+		if drainOwner != nil && out.Body != nil && out.Body != http.NoBody {
+			out = out.Clone(out.Context())
+			out.Body = drainOwner.watchUpload(out.Body)
+		}
 		r, err := t.base.RoundTrip(out)
 		if !tlsStart.IsZero() && actx.Err() == nil {
 			t.tlsEvidence.RecordHTTP(backendLabel, tlsStart, r, err)
@@ -768,7 +775,7 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 			}
 			outClass := upstream.HTTPOutcomeClass(r.StatusCode)
 			if outClass == upstream.OutcomeNone || !rr.RetryOn.Contains(outClass) {
-				t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext, detach, cancelDrain)
+				t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext, drainOwner, cancelDrain)
 				resp = r
 				// A retained final response is the one Jul relays, so this
 				// backend is the responder; a Jul-generated error never is.
@@ -780,7 +787,7 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 			if !started && rr.Replayable && req.GetBody != nil && nextAttemptBody != nil {
 				rewound, berr := req.GetBody()
 				if berr != nil {
-					t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext, detach, cancelDrain)
+					t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext, drainOwner, cancelDrain)
 					resp = r
 					t.recordProxyResponder(req.Context(), backendLabel, b.Scheme(), r.StatusCode)
 					rewindStopped = true
@@ -800,7 +807,7 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 						_ = (*nextAttemptBody).Close()
 						*nextAttemptBody = nil
 					}
-					t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext, detach, cancelDrain)
+					t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext, drainOwner, cancelDrain)
 					if retainedStopResp != nil {
 						*retainedStopResp = r
 					}
@@ -920,23 +927,24 @@ func (t *balancingTransport) wrapRetainedResponse(
 	retryOn upstream.OutcomeMask,
 	backendLabel string,
 	finishRetryContext *context.CancelFunc,
-	detach func(),
+	drainOwner *drainTransportOwner,
 	cancelDrain context.CancelFunc,
 ) {
 	status := r.StatusCode
 	outClass := upstream.HTTPOutcomeClass(status)
 	closeOwner := func() {
-		if detach != nil {
-			detach()
-		}
-		t.pool.Release(b.Backend)
 		(*finishRetryContext)()
 		if cancelDrain != nil {
 			cancelDrain()
 		}
+		if drainOwner != nil {
+			drainOwner.finish()
+		} else {
+			t.pool.Release(b.Backend)
+		}
 	}
 	deferOwnerClose := false
-	if detach != nil {
+	if drainOwner != nil {
 		// A retained HTTP response may finish while request upload or the
 		// downstream duplex side is still active. The exchange, not response
 		// EOF or status (H3 extended CONNECT uses 200), owns cleanup.
@@ -975,7 +983,7 @@ func (t *balancingTransport) wrapRetainedResponse(
 			} else {
 				t.pool.RecordAttempt(b, classification)
 			}
-			if !deferOwnerClose {
+			if drainOwner == nil {
 				closeOwner()
 			}
 		})
@@ -984,6 +992,12 @@ func (t *balancingTransport) wrapRetainedResponse(
 			isWebSocket := strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket")
 			r.Body = respwriter.AttachUpgradedBackend(inbound, rwc, isWebSocket)
 		}
+	}
+	if drainOwner != nil && !deferOwnerClose {
+		// Background refresh and direct transport callers do not have a
+		// frontend exchange owner. The final body Close, not a length/EOF
+		// health verdict, establishes the terminal response boundary.
+		r.Body = drainBodyOnClose(r.Body, closeOwner)
 	}
 	r.Header.Del("X-Jul-WAF-Event")
 }
