@@ -979,21 +979,21 @@ rolling back to an earlier revision restores that revision's intent.
    schemes; a blank state means their live states disagree. Do not stop a
    member with unknown state. Diagnose (`POST /api/v1/diagnose`) can
    explain selection eligibility, but is not a drain-completion counter.
-3. When `in_flight` reaches `0`, stop or patch the instance.
+3. Confirm `safe_to_stop = true` from the process-local member drain endpoint described below, then stop or patch the instance. An absent observation is not zero.
 4. Remove `maintenance` (or choose **Resume**). The member keeps its identity,
    in-flight accounting and circuit history. Resume does not override health
    checks or an open circuit.
 
 **Limits.**
 
-- Drain itself never cuts an admitted exchange. Server-sent events, gRPC streams,
-  WebSocket and other upgraded connections count until they end, so a long-lived
-  one can keep `in_flight` above zero indefinitely. Close it at the application.
+- Graceful maintenance itself never cuts an admitted exchange. Long-lived
+  requests can keep the count above zero indefinitely. Bounded observation also
+  never closes traffic. Forced termination is a separate, authenticated operation.
 - If every member is in maintenance, requests fail with the same gateway error as
   a pool with no eligible backend. Jul never falls back to a drained member.
-- Change only the drain state while a drain is in progress. A change that also
-  rebuilds the pool, such as a new strategy or `backend_tls` policy, starts new
-  counters while earlier exchanges finish on the old pool.
+- A pool rebuild or member replacement invalidates the process-local operation.
+  Earlier admitted traffic remains visible in the member-drain count; a new
+  generation cannot force close those retired owners. Wait for them to finish.
 - Active health checks keep probing a drained member.
 - Static members only: it is rejected with `[upstreams.discovery]`, and the
   drained address must be listed once in the pool.
@@ -1001,6 +1001,35 @@ rolling back to an earlier revision restores that revision's intent.
   on pools also used by L4 `[[stream]]`, FastCGI, uWSGI or gRPC transcoding;
   those consumers are outside this tranche.
 - The state is per Jul process. Drain each instance of a fleet separately.
+
+### Bounded observation and explicit forced termination
+
+`maintenance = true` is the only durable drain setting. Jul never reads a
+termination deadline from TOML, never carries one across restart, and never
+infers permission to close traffic from a timeout. The runtime operation exists
+only for a currently published static HTTP member of a named pool on one Jul
+process. In-flight evidence aggregates its serving HTTP and HTTPS pools.
+
+1. Apply maintenance as above, and retrieve `GET /api/v1/upstreams/app/member-drain?address=10.0.0.11%3A8080` using the local admin API. The response has an opaque `generation`, `state`, `in_flight`, `safe_to_stop`, `force_supported` and completion counters. Missing/stale evidence is not permission to stop.
+2. With `config:apply`, POST the following to `/api/v1/upstreams/app/member-drain`. Substitute the current generation. `drain_timeout` is a positive Go duration of at most 24 hours.
+
+   ```json
+   {"address":"10.0.0.11:8080","generation":"<generation>","mode":"observe","drain_timeout":"30s"}
+   ```
+
+3. Poll GET until `state` is `complete` or `incomplete`. `remaining_ms` is present while an operation is waiting or closing. An incomplete result records failure to meet the deadline, even if a later GET proves zero traffic. Do not equate time elapsed with safe-to-stop.
+4. A separately authorized force operation uses `"mode":"force"` and `"confirm_force":true`. It additionally requires `upstream:force-drain` (not granted to predefined operator/viewer roles) and authenticated access. After the wait Jul aborts owned HTTP request/response streams individually and uses the existing WebSocket close owner (1001 Going Away when applicable), with a shared one-second protocol grace and two-second absolute closing budget. The count of targeted completions is not a claim of clean WebSocket handshakes. No H2/H3 physical connection should be closed to drain one stream.
+5. Cancel a waiting operation with `{"address":"...","generation":"...","mode":"cancel","operation":"..."}`. Once closing starts, cancellation cannot undo closure already initiated. Unrelated reloads do not extend the deadline, and identical operation requests return the same operation. Resume through the configuration authority to change the maintenance generation; a new operation uses newly read evidence.
+
+The Console Apps member detail presents observation, explicitly confirmed force,
+and cancellation where authorized. Automation can use the same versioned API
+rather than relying on GUI state. File-owned operators publish maintenance by
+editing/reloading the file and initiate the runtime operation only after
+publication; the operation does not edit the file. Boot and rollback do not
+restore a previous destructive deadline. Native dedicated gRPC, L4, FastCGI,
+uWSGI and transcoding forced closure are not qualified; mixed native gRPC
+consumers cause forced operation rejection. Health probes continue. The NGINX
+importer does not translate runtime force operations.
 
 ## Primary and standby members
 

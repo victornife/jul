@@ -1850,6 +1850,45 @@ export function fetchPoolResilience(name: string) {
   );
 }
 
+export const MemberDrainSchema = z.object({
+  generation: z.string(),
+  operation: z.string().optional(),
+  mode: z.string().optional(),
+  state: z.string(),
+  in_flight: z.number().nonnegative(),
+  natural_completions: z.number().nonnegative(),
+  forced_completions: z.number().nonnegative(),
+  remaining_ms: z.number().nonnegative().optional(),
+  safe_to_stop: z.boolean(),
+  force_supported: z.boolean(),
+  reason: z.string().optional(),
+});
+export type MemberDrain = z.infer<typeof MemberDrainSchema>;
+
+export function fetchMemberDrain(name: string, address: string): Promise<MemberDrain> {
+  return api<unknown>(
+    `/v1/upstreams/${encodeURIComponent(name)}/member-drain?address=${encodeURIComponent(address)}`,
+  ).then((data) => MemberDrainSchema.parse(data));
+}
+
+export function operateMemberDrain(
+  name: string,
+  body: {
+    address: string;
+    generation: string;
+    mode: "observe" | "force" | "cancel";
+    drain_timeout?: string;
+    confirm_force?: boolean;
+    operation?: string;
+  },
+): Promise<MemberDrain> {
+  return api<unknown>(`/v1/upstreams/${encodeURIComponent(name)}/member-drain`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }).then((data) => MemberDrainSchema.parse(data));
+}
+
 export function fetchOverview(): Promise<Overview & { clientRequestStartedAt: number }> {
   const clientRequestStartedAt = Date.now();
   return api<unknown>("/runtime/overview").then((d) => ({

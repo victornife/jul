@@ -4795,6 +4795,303 @@
         ]
       }
     },
+    "/api/v1/upstreams/{name}/member-drain": {
+      "get": {
+        "operationId": "getMemberDrain",
+        "summary": "Process-local drain evidence for an already withdrawn static HTTP member.",
+        "tags": [
+          "upstreams"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "address",
+            "in": "query",
+            "description": "Configured member address.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Server-minted correlation identifier for this request.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberDrainStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request` — The request was malformed: an unparseable body, an unknown field, a bad parameter or a missing required parameter.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated` — No credential was presented, or the credential is not valid. Carries no signal about whether the addressed resource exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`insecure_transport` — The request arrived in cleartext on a listener that is neither TLS-terminated nor bound to loopback, on a route that consumes an admin credential. Rejected before route lookup and before authentication.\n\n`forbidden` — The principal is authenticated but does not hold the required permission. The check runs before the resource is looked up, so this carries no existence signal either.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — The addressed resource does not exist. Returned only to a caller that already holds the required permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`stale_evidence` — The diagnosis, serving target, configuration authority, or authorization changed after the proposal was reviewed. Rerun Diagnose.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` — The admin rate limit was exceeded. retry_after_seconds is a requirement, and is also sent as Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal_error` — An unexpected server failure. The request_id correlates the response with the server log, which holds the detail this response deliberately does not.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_implemented` — The capability is not compiled into this build. Returned instead of 404 so a client never has to infer capability from a missing route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminToken": []
+          }
+        ],
+        "x-jul-stability": "external",
+        "x-jul-permissions": [
+          "status:read"
+        ],
+        "x-jul-error-codes": [
+          "insecure_transport",
+          "unauthenticated",
+          "forbidden",
+          "rate_limited",
+          "internal_error",
+          "invalid_request",
+          "not_found",
+          "stale_evidence",
+          "not_implemented"
+        ]
+      },
+      "post": {
+        "operationId": "operateMemberDrain",
+        "summary": "Start a bounded observation or explicitly confirmed force operation, or cancel an unexpired operation. Force additionally requires upstream:force-drain and authenticated access.",
+        "tags": [
+          "upstreams"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Request body. Maximum accepted size: 1048576 bytes; larger bodies return payload_too_large before unbounded allocation.",
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberDrainRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Server-minted correlation identifier for this request.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberDrainStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request` — The request was malformed: an unparseable body, an unknown field, a bad parameter or a missing required parameter.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated` — No credential was presented, or the credential is not valid. Carries no signal about whether the addressed resource exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`insecure_transport` — The request arrived in cleartext on a listener that is neither TLS-terminated nor bound to loopback, on a route that consumes an admin credential. Rejected before route lookup and before authentication.\n\n`forbidden` — The principal is authenticated but does not hold the required permission. The check runs before the resource is looked up, so this carries no existence signal either.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — The addressed resource does not exist. Returned only to a caller that already holds the required permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`stale_evidence` — The diagnosis, serving target, configuration authority, or authorization changed after the proposal was reviewed. Rerun Diagnose.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` — The admin rate limit was exceeded. retry_after_seconds is a requirement, and is also sent as Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal_error` — An unexpected server failure. The request_id correlates the response with the server log, which holds the detail this response deliberately does not.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_implemented` — The capability is not compiled into this build. Returned instead of 404 so a client never has to infer capability from a missing route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminToken": []
+          }
+        ],
+        "x-jul-stability": "external",
+        "x-jul-permissions": [
+          "config:apply"
+        ],
+        "x-jul-max-body-bytes": 1048576,
+        "x-jul-error-codes": [
+          "insecure_transport",
+          "unauthenticated",
+          "forbidden",
+          "rate_limited",
+          "internal_error",
+          "invalid_request",
+          "not_found",
+          "stale_evidence",
+          "not_implemented"
+        ]
+      }
+    },
     "/api/v1/waf/events": {
       "get": {
         "operationId": "listWAFEvents",
@@ -13262,6 +13559,87 @@
           "api_version",
           "base_version",
           "listeners"
+        ],
+        "additionalProperties": false
+      },
+      "MemberDrainRequest": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "confirm_force": {
+            "type": "boolean"
+          },
+          "drain_timeout": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "generation",
+          "mode"
+        ],
+        "additionalProperties": false
+      },
+      "MemberDrainStatus": {
+        "type": "object",
+        "properties": {
+          "force_supported": {
+            "type": "boolean"
+          },
+          "forced_completions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "generation": {
+            "type": "string"
+          },
+          "in_flight": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "natural_completions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "remaining_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "safe_to_stop": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "force_supported",
+          "forced_completions",
+          "generation",
+          "in_flight",
+          "natural_completions",
+          "safe_to_stop",
+          "state"
         ],
         "additionalProperties": false
       },

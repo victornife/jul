@@ -11,6 +11,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Add process-local bounded observation and explicitly authorized forced member
+  drain for published static HTTP maintenance intent; status records incomplete
+  outcomes and never treats time elapsed as proof of zero traffic (#895).
+
 - Configure an independent static fallback for a DNS or Kubernetes HTTP pool
   with `fallback_upstream`. See the [selection, trust and recovery
   guide](docs/upstreams.md#dynamic-http-fallback) (#894).

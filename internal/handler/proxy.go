@@ -614,6 +614,20 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 
 	committed := proxyCommitFrom(req.Context())
 	attempts := 0
+	// A cache refresh or a focused handler fixture may have no downstream
+	// exchange. In that case the private retry context is the only owner;
+	// cancelling it cannot touch any sibling request or shared connection.
+	dispatchCtx := req.Context()
+	var cancelDrain context.CancelFunc
+	var drainRetire func(time.Time, time.Time)
+	if t.pool.TracksMemberDrain() {
+		if ex := respwriter.ActiveExchangeFrom(dispatchCtx); ex != nil {
+			drainRetire = ex.RetireForMemberDrain
+		} else {
+			dispatchCtx, cancelDrain = context.WithCancel(dispatchCtx)
+			drainRetire = func(time.Time, time.Time) { cancelDrain() }
+		}
+	}
 	var lastTransportErr error
 	var lastTransportOutcome middleware.HTTPOutcome
 	finishRetryContext := context.CancelFunc(func() {})
@@ -664,6 +678,22 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 		attempts++
 		lastTransportErr = nil
 		attemptCtx := actx
+		var detach func()
+		if drainRetire != nil {
+			var targeted func() bool
+			detach, targeted = b.TrackHTTPDrain(drainRetire)
+			if targeted() {
+				detach()
+				t.pool.ReleaseProbe(b)
+				return upstream.AttemptResult{Err: context.Canceled, Terminal: true}
+			}
+		}
+		retained := false
+		defer func() {
+			if !retained && detach != nil {
+				detach()
+			}
+		}()
 		if track1xx {
 			attemptCtx = httptrace.WithClientTrace(actx, &httptrace.ClientTrace{
 				Got1xxResponse: func(_ int, _ textproto.MIMEHeader) error {
@@ -729,6 +759,7 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 			t.tlsEvidence.RecordHTTP(backendLabel, tlsStart, r, err)
 		}
 		if err == nil {
+			retained = true
 			aspan.SetStatus(r.StatusCode)
 			aspan.End()
 			middleware.RecordUpstreamAttempt(req.Context(), backendLabel, middleware.AttemptOutcomeResponse, r.StatusCode)
@@ -737,7 +768,7 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 			}
 			outClass := upstream.HTTPOutcomeClass(r.StatusCode)
 			if outClass == upstream.OutcomeNone || !rr.RetryOn.Contains(outClass) {
-				t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
+				t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext, detach, cancelDrain)
 				resp = r
 				// A retained final response is the one Jul relays, so this
 				// backend is the responder; a Jul-generated error never is.
@@ -749,7 +780,7 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 			if !started && rr.Replayable && req.GetBody != nil && nextAttemptBody != nil {
 				rewound, berr := req.GetBody()
 				if berr != nil {
-					t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
+					t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext, detach, cancelDrain)
 					resp = r
 					t.recordProxyResponder(req.Context(), backendLabel, b.Scheme(), r.StatusCode)
 					rewindStopped = true
@@ -769,13 +800,16 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 						_ = (*nextAttemptBody).Close()
 						*nextAttemptBody = nil
 					}
-					t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext)
+					t.wrapRetainedResponse(req.Context(), actx, responseInbound, b, r, rr.RetryOn, backendLabel, &finishRetryContext, detach, cancelDrain)
 					if retainedStopResp != nil {
 						*retainedStopResp = r
 					}
 					t.recordProxyResponder(req.Context(), backendLabel, b.Scheme(), r.StatusCode)
 				},
 				Abandon: func() {
+					if detach != nil {
+						detach()
+					}
 					_ = r.Body.Close()
 					t.recordLiveApplicationOutcome(b, r.StatusCode, outClass, upstream.ApplicationNeutral(), backendLabel)
 				},
@@ -826,11 +860,14 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 	var stop upstream.StopReason
 	var err error
 	if admission.Pool != nil {
-		stop, err = admission.Do(req.Context(), rr, attempt)
+		stop, err = admission.Do(dispatchCtx, rr, attempt)
 	} else {
-		stop, err = t.pool.Do(req.Context(), rr, attempt)
+		stop, err = t.pool.Do(dispatchCtx, rr, attempt)
 	}
 	if err != nil {
+		if cancelDrain != nil {
+			cancelDrain()
+		}
 		span.RecordError(err)
 		if admission.Pool != nil && attempts == 0 && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 			return nil, fallbackDispatchFailure(req.Context(), req.URL.Scheme, err, nil)
@@ -883,9 +920,28 @@ func (t *balancingTransport) wrapRetainedResponse(
 	retryOn upstream.OutcomeMask,
 	backendLabel string,
 	finishRetryContext *context.CancelFunc,
+	detach func(),
+	cancelDrain context.CancelFunc,
 ) {
 	status := r.StatusCode
 	outClass := upstream.HTTPOutcomeClass(status)
+	closeOwner := func() {
+		if detach != nil {
+			detach()
+		}
+		t.pool.Release(b.Backend)
+		(*finishRetryContext)()
+		if cancelDrain != nil {
+			cancelDrain()
+		}
+	}
+	deferOwnerClose := false
+	if detach != nil && status == http.StatusSwitchingProtocols {
+		if ex := respwriter.ActiveExchangeFrom(inbound); ex != nil {
+			deferOwnerClose = true
+			ex.OnMemberExchangeClosed(closeOwner)
+		}
+	}
 	nonCircuitClass := upstream.BackendApplicationResult()
 	if outClass != upstream.OutcomeNone && retryOn.Contains(outClass) {
 		nonCircuitClass = upstream.ApplicationNeutral()
@@ -916,8 +972,9 @@ func (t *balancingTransport) wrapRetainedResponse(
 			} else {
 				t.pool.RecordAttempt(b, classification)
 			}
-			t.pool.Release(b.Backend)
-			(*finishRetryContext)()
+			if !deferOwnerClose {
+				closeOwner()
+			}
 		})
 	if status == http.StatusSwitchingProtocols {
 		if rwc, ok := r.Body.(io.ReadWriteCloser); ok {

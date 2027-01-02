@@ -47,12 +47,15 @@ type Registry struct {
 	// production. The plain seam above is kept for tests that replace it.
 	startHealthChecksTLS func(*Pool, config.HealthCheckConfig, *backendtls.Policy, HealthHook, ProbeHook)
 
-	commitMu    sync.Mutex
-	mu          sync.Mutex
-	live        map[poolKey]*poolEntry // committed pools currently serving, keyed by (name, scheme)
-	staged      map[poolKey]*poolEntry // pools assembled by the in-progress build
-	metricGates map[string]*poolMetricGate
-	stagedGates map[string]*poolMetricGate
+	commitMu               sync.Mutex
+	mu                     sync.Mutex
+	live                   map[poolKey]*poolEntry // committed pools currently serving, keyed by (name, scheme)
+	staged                 map[poolKey]*poolEntry // pools assembled by the in-progress build
+	metricGates            map[string]*poolMetricGate
+	stagedGates            map[string]*poolMetricGate
+	memberDrains           map[drainKey]*drainOperation
+	memberDrainPublication bool
+	retiredDrainMembers    map[drainKey][]*Backend
 
 	// stagedDial/stagedEgressID belong to the in-progress handler generation.
 	// HandlerFactory sets them immediately after Begin. A discovery pool can be
@@ -118,12 +121,13 @@ type RegistryOptions struct {
 // While staged during a build it also carries the backend update to apply, which
 // is deferred to Commit so an aborted build never mutates a live pool.
 type poolEntry struct {
-	pool      *Pool
-	meta      upstreamMeta
-	fallback  *FallbackDispatch
-	reused    bool                    // staged: reuses a live pool (vs freshly built)
-	pending   []config.UpstreamServer // staged: servers to apply at Commit when reused
-	discovery bool                    // pool's backend set is owned by a discovery refresher
+	drainForceUnsupported bool
+	pool                  *Pool
+	meta                  upstreamMeta
+	fallback              *FallbackDispatch
+	reused                bool                    // staged: reuses a live pool (vs freshly built)
+	pending               []config.UpstreamServer // staged: servers to apply at Commit when reused
+	discovery             bool                    // pool's backend set is owned by a discovery refresher
 
 	// policy is the staged resolved resilience policy, applied to a reused pool
 	// at Commit. A freshly built pool resolves its own in NewPool.
@@ -324,6 +328,14 @@ func (r *Registry) For(ctx context.Context, up config.UpstreamConfig, scheme str
 			pending = backendsToServers(e.pool.Backends())
 		}
 		entry := &poolEntry{pool: e.pool, meta: meta, reused: true, pending: pending, discovery: disco, policy: resPolicy, circuit: circuitParamsOf(up), egressGen: e.egressGen}
+		if e.drainForceUnsupported {
+			for _, b := range e.pool.Backends() {
+				if b.Inflight() > 0 {
+					entry.drainForceUnsupported = true
+					break
+				}
+			}
+		}
 		if egressSensitiveDiscovery && e.egressGen != r.stagedEgressID {
 			newDisco := r.opts.NewDiscoverer
 			if newDisco == nil {
@@ -380,6 +392,7 @@ func (r *Registry) For(ctx context.Context, up config.UpstreamConfig, scheme str
 	// Wired unconditionally, not only when health_check is enabled: a passive
 	// (dial-triggered) transition deserves the same gauge/history entry as an
 	// active-checker one even on a pool with no active checks configured.
+	pool.memberDrainTracked = !disco && (scheme == "http" || scheme == "https") && r.opts.Source != "stream"
 	pool.metricGate = r.stagedMetricGateLocked(up.Name)
 	pool.SetHealthHook(r.healthHookFor(up.Name, pool))
 	pool.SetCircuitHook(r.opts.OnCircuitTransition)
@@ -513,6 +526,7 @@ func (r *Registry) commit(handoff bool) func(SnapshotMap, func()) {
 	if r.metricGates == nil {
 		r.metricGates = make(map[string]*poolMetricGate)
 	}
+	previousDrainMembers := r.drainMemberSnapshotLocked()
 	var activatePairs, retirePairs []*FallbackDispatch
 	var finish []func()
 	var heldPools map[*Pool]bool
@@ -647,6 +661,11 @@ func (r *Registry) commit(handoff bool) func(SnapshotMap, func()) {
 		}
 	}
 	r.live = r.staged
+	r.memberDrainPublication = handoff
+	if !handoff {
+		r.retireDrainMembersLocked(previousDrainMembers)
+		r.reconcileDrainsLocked()
+	}
 	serving := make(map[*poolMetricGate][]*Pool, len(r.live))
 	for _, e := range r.live {
 		serving[e.pool.metricGate] = append(serving[e.pool.metricGate], e.pool)
@@ -688,7 +707,7 @@ func (r *Registry) commit(handoff bool) func(SnapshotMap, func()) {
 			r.publishBackendCounts(e)
 		}
 	}
-	if len(fences) == 0 {
+	if !handoff {
 		return nil
 	}
 	return func(snapshots SnapshotMap, publish func()) {
@@ -708,6 +727,8 @@ func (r *Registry) commit(handoff bool) func(SnapshotMap, func()) {
 			pair.activate()
 		}
 		publish()
+		r.retireDrainMembersLocked(previousDrainMembers)
+		r.resumeMemberDrainTimersLocked()
 		for _, pair := range retirePairs {
 			pair.retire()
 		}
@@ -997,6 +1018,7 @@ func (r *Registry) CloseAll() {
 		e.pool.Close()
 	}
 	r.live = make(map[poolKey]*poolEntry)
+	r.reconcileDrainsLocked()
 }
 
 // PoolStatus is a point-in-time view of one live pool for operational

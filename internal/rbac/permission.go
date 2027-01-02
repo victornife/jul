@@ -62,6 +62,9 @@ const (
 	CacheInspect Permission = "cache:inspect"
 	// CachePurge allows issuing cache purge operations.
 	CachePurge Permission = "cache:purge"
+	// UpstreamForceDrain allows explicitly initiating disruptive member termination.
+	// It is not granted by predefined operator or viewer roles.
+	UpstreamForceDrain Permission = "upstream:force-drain"
 	// ReloadTrigger allows manually triggering a configuration reload.
 	ReloadTrigger Permission = "reload:trigger"
 	// AdminManage allows managing admin-level settings (rate limits, RBAC).
@@ -98,6 +101,7 @@ var catalog = []Permission{
 	AuditExport,
 	CacheInspect,
 	CachePurge,
+	UpstreamForceDrain,
 	ReloadTrigger,
 	AdminManage,
 	AskUse,

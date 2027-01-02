@@ -1,0 +1,201 @@
+// Copyright 2027 Victor Niharra <vniharrafe@gmail.com>
+// SPDX-License-Identifier: agpl
+
+package upstream
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"jul/internal/config"
+)
+
+func TestMemberDrainOperationLifecycle(t *testing.T) {
+	r := NewRegistry(RegistryOptions{})
+	t.Cleanup(r.CloseAll)
+	const address = "127.0.0.1:8080"
+	cfg := config.UpstreamConfig{Name: "api", Strategy: "round_robin", Servers: []config.UpstreamServer{{Address: address, Weight: 1}}}
+	publish := func(maintenance, backup bool) *Pool {
+		t.Helper()
+		cfg.Servers[0].Maintenance, cfg.Servers[0].Backup = maintenance, backup
+		r.Begin()
+		p, err := r.For(context.Background(), cfg, "http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Commit()
+		return p
+	}
+	p := publish(false, false)
+	at, err := p.Pick()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var forced atomic.Int64
+	detach, _ := at.TrackHTTPDrain(func(time.Time, time.Time) { forced.Add(1) })
+	if _, err := r.MemberDrain("api", address); !errors.Is(err, ErrDrainMember) {
+		t.Fatalf("available member: %v", err)
+	}
+	publish(true, false)
+	status := func() MemberDrainStatus {
+		t.Helper()
+		s, err := r.MemberDrain("api", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	start := func(gen, mode string, wait time.Duration) MemberDrainStatus {
+		t.Helper()
+		s, err := r.StartMemberDrain("api", address, gen, mode, wait)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	// Drive the timer callback without wall-clock sleeps. Stop the actual
+	// timer before invoking the exact callback used in production.
+	expire := func() {
+		t.Helper()
+		key := drainKey{"api", "tcp", address}
+		r.mu.Lock()
+		d := r.memberDrains[key]
+		d.timer.Stop()
+		r.mu.Unlock()
+		r.expireMemberDrain(key, d)
+	}
+	s := status()
+	if s.State != "graceful" || s.Inflight != 1 || s.SafeToStop {
+		t.Fatalf("graceful: %+v", s)
+	}
+	if _, err := r.StartMemberDrain("api", address, "stale", MemberDrainForce, time.Hour); !errors.Is(err, ErrDrainGeneration) {
+		t.Fatalf("stale: %v", err)
+	}
+	for _, wait := range []time.Duration{0, -1, MemberDrainMaximumWait + 1} {
+		if _, err := r.StartMemberDrain("api", address, s.Generation, MemberDrainForce, wait); !errors.Is(err, ErrDrainRequest) {
+			t.Fatalf("wait %v: %v", wait, err)
+		}
+	}
+	observe := start(s.Generation, MemberDrainObserve, time.Hour)
+	if observe.Operation == "" || observe.State != "waiting" || observe.RemainingMS == nil {
+		t.Fatalf("observation: %+v", observe)
+	}
+	if rep := start(s.Generation, MemberDrainObserve, time.Hour); rep.Operation != observe.Operation || *rep.RemainingMS > *observe.RemainingMS {
+		t.Fatalf("repeat: %+v", rep)
+	}
+	if _, err := r.StartMemberDrain("api", address, s.Generation, MemberDrainForce, time.Hour); !errors.Is(err, ErrDrainConflict) {
+		t.Fatalf("change of mode: %v", err)
+	}
+	expire()
+	if found := status(); found.State != "incomplete" || found.Reason != "deadline_exceeded" || found.SafeToStop || forced.Load() != 0 {
+		t.Fatalf("bounded observation: %+v force=%d", found, forced.Load())
+	}
+	publish(false, false)
+	publish(true, false)
+	second := status()
+	if second.Generation == s.Generation {
+		t.Fatal("resume/re-drain reused generation")
+	}
+	force := start(second.Generation, MemberDrainForce, time.Hour)
+	publish(true, false)
+	if current := status(); current.Generation != second.Generation || current.Operation != force.Operation {
+		t.Fatalf("unrelated reload: %+v", current)
+	}
+	expire()
+	if current := status(); current.State != "closing" || current.SafeToStop || forced.Load() != 1 {
+		t.Fatalf("expiry: %+v forced=%d", current, forced.Load())
+	}
+	if _, err := r.CancelMemberDrain("api", address, second.Generation, force.Operation); !errors.Is(err, ErrDrainConflict) {
+		t.Fatalf("cancel after expiry: %v", err)
+	}
+	detach()
+	detach()
+	p.Release(at.Backend)
+	if complete := status(); !complete.SafeToStop || complete.State != "complete" || complete.Forced != 1 || complete.Natural != 0 {
+		t.Fatalf("complete: %+v", complete)
+	}
+	publish(false, false)
+	publish(true, true)
+	if st := status(); st.Generation == second.Generation || st.State != "drained" {
+		t.Fatalf("new role generation: %+v", st)
+	}
+}
+
+func TestMemberDrainCancelAndLateAttachment(t *testing.T) {
+	r := NewRegistry(RegistryOptions{})
+	defer r.CloseAll()
+	cfg := config.UpstreamConfig{Name: "api", Strategy: "round_robin", Servers: []config.UpstreamServer{{Address: "127.0.0.1:8080", Weight: 1}}}
+	publish := func(maintenance bool) *Pool {
+		t.Helper()
+		cfg.Servers[0].Maintenance = maintenance
+		r.Begin()
+		p, err := r.For(t.Context(), cfg, "http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Commit()
+		return p
+	}
+	p := publish(false)
+	at, err := p.Pick()
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish(true)
+	s, err := r.MemberDrain("api", cfg.Servers[0].Address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arm, err := r.StartMemberDrain("api", cfg.Servers[0].Address, s.Generation, MemberDrainForce, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := drainKey{"api", "tcp", cfg.Servers[0].Address}
+	r.mu.Lock()
+	old := r.memberDrains[key]
+	r.mu.Unlock()
+	cancelled, err := r.CancelMemberDrain("api", cfg.Servers[0].Address, s.Generation, arm.Operation)
+	if err != nil || cancelled.State != "cancelled" {
+		t.Fatalf("cancel: %+v %v", cancelled, err)
+	}
+	r.expireMemberDrain(key, old)
+	var count atomic.Int64
+	detach, _ := at.TrackHTTPDrain(func(time.Time, time.Time) { count.Add(1) })
+	if count.Load() != 0 {
+		t.Fatal("cancelled operation forced late attachment")
+	}
+	detach()
+	p.Release(at.Backend)
+	publish(false)
+	at, err = p.Pick()
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish(true)
+	s, err = r.MemberDrain("api", cfg.Servers[0].Address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.StartMemberDrain("api", cfg.Servers[0].Address, s.Generation, MemberDrainForce, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	d := r.memberDrains[key]
+	d.timer.Stop()
+	r.mu.Unlock()
+	r.expireMemberDrain(key, d)
+	detach, wasForced := at.TrackHTTPDrain(func(time.Time, time.Time) { count.Add(1) })
+	if !wasForced() || count.Load() != 1 {
+		t.Fatal("expiry did not target late attachment")
+	}
+	detach()
+	p.Release(at.Backend)
+	s, err = r.MemberDrain("api", cfg.Servers[0].Address)
+	if err != nil || !s.SafeToStop || s.Forced != 1 {
+		t.Fatalf("completion: %+v %v", s, err)
+	}
+}

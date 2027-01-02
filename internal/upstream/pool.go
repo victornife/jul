@@ -117,7 +117,8 @@ type Pool struct {
 	// refresher rather than a static server list. Dynamic snapshots read from
 	// the live pool at request time so discovery convergence is visible to
 	// in-flight requests; static snapshots freeze the backend set at commit.
-	dynamic bool
+	dynamic            bool
+	memberDrainTracked bool
 
 	// backends holds the current backend set as an immutable slice published
 	// via an atomic pointer, so Pick performs a lock-free read on the hot path
@@ -316,6 +317,9 @@ func (p *Pool) Name() string { return p.name }
 // Dynamic reports whether this pool's backend set is driven by dynamic service
 // discovery rather than a static server list.
 func (p *Pool) Dynamic() bool { return p != nil && p.dynamic }
+
+// TracksMemberDrain reports whether this named static HTTP pool participates in member retirement.
+func (p *Pool) TracksMemberDrain() bool { return p.memberDrainTracked }
 
 // Admission returns the pool's admission owner. Callers admit before doing any
 // upstream work and release exactly once when that work ends.
@@ -699,21 +703,21 @@ func (p *Pool) replaceBackends(next []*Backend) bool {
 		if b.Maintenance() {
 			withdraw = append(withdraw, existing)
 		} else {
-			existing.maintenance.Store(false)
+			existing.setMemberIntent(false, existing.Backup())
 		}
 		if b.Backup() {
 			demote = append(demote, existing)
 		} else {
-			existing.backup.Store(false)
+			existing.setMemberIntent(existing.Maintenance(), false)
 		}
 		next[i] = existing
 		prev[k] = matches[1:]
 	}
 	for _, b := range withdraw {
-		b.maintenance.Store(true)
+		b.setMemberIntent(true, b.Backup())
 	}
 	for _, b := range demote {
-		b.backup.Store(true)
+		b.setMemberIntent(b.Maintenance(), true)
 	}
 	p.applyCircuitHook(next)
 	p.backends.Store(&next)

@@ -419,6 +419,17 @@ unassigned, and for anything that looks like an invented encoding.
 Every pool in configuration order, with each backend's configured `weight` and
 its live `state` (`available`, `circuit_open`, `circuit_half_open`,
 `health_unhealthy`, `at_capacity`, `maintenance`) and `in_flight` count.
+
+For bounded member maintenance, use `GET /api/v1/upstreams/{name}/member-drain?address=...`
+and `POST /api/v1/upstreams/{name}/member-drain`. The GET result is a current
+process-local observation for an already withdrawn static HTTP member; it
+requires `status:read`. The POST requires `config:apply` and force additionally
+requires `upstream:force-drain`, authentication and `confirm_force = true`.
+No file or managed revision is written. See the [operator workflow](upstreams.md#bounded-observation-and-explicit-forced-termination)
+for generation-scoped requests, duration bounds, cancellation and safe-to-stop
+semantics. Stale generations return `stale_evidence`; unsupported or missing
+member evidence is not a zero count. The generated OpenAPI describes both routes.
+
 [Standby members](upstreams.md#primary-and-standby-members) add `backup`, and
 their pool adds `serving_group` (`primary`, `standby` or `none`).
 

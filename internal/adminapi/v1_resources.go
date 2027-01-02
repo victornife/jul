@@ -185,3 +185,30 @@ type UpstreamResponse struct {
 	BaseVersion string   `json:"base_version"`
 	Upstream    Upstream `json:"upstream"`
 }
+
+// MemberDrainRequest operates only on published maintenance intent. The
+// operation and generation are opaque process-local tokens, not credentials.
+type MemberDrainRequest struct {
+	Address      string `json:"address"`
+	Generation   string `json:"generation"`
+	Mode         string `json:"mode"` // observe, force, cancel
+	DrainTimeout string `json:"drain_timeout,omitempty"`
+	ConfirmForce bool   `json:"confirm_force,omitempty"`
+	Operation    string `json:"operation,omitempty"`
+}
+
+// MemberDrainStatus carries exact current admission evidence. Absence of the
+// status is unknown, not zero. SafeToStop never follows solely from a timeout.
+type MemberDrainStatus struct {
+	Generation     string `json:"generation"`
+	Operation      string `json:"operation,omitempty"`
+	Mode           string `json:"mode,omitempty"`
+	State          string `json:"state"`
+	Inflight       int64  `json:"in_flight"`
+	Natural        int64  `json:"natural_completions"`
+	Forced         int64  `json:"forced_completions"`
+	RemainingMS    *int64 `json:"remaining_ms,omitempty"`
+	SafeToStop     bool   `json:"safe_to_stop"`
+	ForceSupported bool   `json:"force_supported"`
+	Reason         string `json:"reason,omitempty"`
+}

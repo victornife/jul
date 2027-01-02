@@ -625,6 +625,7 @@ func (s *Server) runtimeStatus(c *config.Config) []FeatureStatus {
 
 		{Group: "Upstreams", Name: "Upstream pools", Active: len(c.Upstreams) > 0, Detail: countDetailIf(len(c.Upstreams), "pool")},
 		{Group: "Upstreams", Name: "Member maintenance", Active: drainedMembers > 0, Detail: drainDetail},
+		{Group: "Upstreams", Name: "Bounded member drain", Active: s.deps.MemberDrain != nil && drainedMembers > 0, Detail: "Runtime-only observation or explicitly authorized termination; Apps member status is authoritative"},
 		{Group: "Upstreams", Name: "Standby members", Active: standbyMembers > 0, Detail: standbyDetail},
 		{Group: "Upstreams", Name: "Dynamic HTTP fallback", Active: fallbackPools > 0, Detail: countDetailIf(fallbackPools, "configured pool pair")},
 		{Group: "Upstreams", Name: "Active health checks", Active: healthPools > 0, Detail: countDetailIf(healthPools, "pool")},

@@ -1282,3 +1282,32 @@ and the changelog.
 - [ADR 0009](0009-two-tier-editing.md) — the guided-versus-raw editing tiers the new fields follow.
 - [ADR 0013](0013-project-operating-model-and-completeness.md) — the portfolio entry that admits this
   work.
+
+
+## Amendment — bounded per-member maintenance operations (#895)
+
+Configuration remains the source of maintenance intent. The default does not
+terminate any admitted work. The runtime API and Console can establish one
+bounded process-local observation or explicitly authorized force operation on an
+already withdrawn member generation. An operation ID is not a credential and no
+absolute deadline is persisted. Repeating an identical operation must not
+restart its timer. Resume, replacement, removal, role change and restart fence
+stale operations. Publication and the expiry decision share the registry lock;
+closing after expiry wins that linearization and cannot be undone by resume.
+
+The selection boundary remains the existing per-backend admission check.
+Retirement callbacks belong to the exact attempt and reuse the per-exchange
+protocol owner from #562. Upgraded ownership persists until terminal exchange
+cleanup; native dedicated gRPC force is rejected. The operation has one common
+monotonic user deadline and a maximum two-second closing budget, rather than a
+new timeout per session. The status reports incomplete on expiry without proven
+zero and distinguishes current safe-to-stop evidence from a terminal outcome.
+Prior-generation owners remain evidence but cannot be targeted by a new force
+operation. No socket-wide kill, persistent deadline, implicit force from a
+configuration duration, fleet orchestration or general session-kill endpoint is
+introduced.
+
+See the [operator guide](../upstreams.md#bounded-observation-and-explicit-forced-termination)
+for the request/response contract and authority controls. The alternative of
+embedding `drain_timeout` in TOML was rejected because restarting the process
+could replay destructive intent; force requires a separate authenticated action.

@@ -71,6 +71,11 @@ func BuildAdminDeps(productName, version string, src config.Source, subsystems S
 	deps.HTTP2ExtendedConnectEnabled = server.HTTP2ExtendedConnectEnabled()
 	deps.HTTP3Compiled = server.HTTP3Compiled()
 
+	if subsystems.PoolReg != nil {
+		deps.MemberDrain = subsystems.PoolReg.MemberDrain
+		deps.StartMemberDrain = subsystems.PoolReg.StartMemberDrain
+		deps.CancelMemberDrain = subsystems.PoolReg.CancelMemberDrain
+	}
 	deps.Upstreams = func() []admin.UpstreamStatus {
 		return AdaptUpstreams(subsystems.PoolReg.Snapshot())
 	}
