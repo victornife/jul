@@ -114,6 +114,22 @@ func TestMemberDrainAPI(t *testing.T) {
 	if result := decodeInto[adminapi.MemberDrainStatus](t, rr); result.State != "cancelled" || result.SafeToStop {
 		t.Fatalf("cancel: %+v", result)
 	}
+	// Publication of an unqualified consumer must remove even previously
+	// valid evidence and reject an authenticated request with the old token.
+	reg.Begin()
+	staged, err := reg.For(t.Context(), cfg, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.MarkMemberDrainUnsupported(staged)
+	reg.Commit()
+	unavailable := get("?address=127.0.0.1:8080", 404)
+	if strings.Contains(unavailable.Body.String(), "safe_to_stop") {
+		t.Fatalf("excluded pool returned safety evidence: %s", unavailable.Body.String())
+	}
+	postRaw(prefix+`"mode":"force","confirm_force":true,"drain_timeout":"1s"}`, 404)
+	postRaw(prefix+`"mode":"observe","drain_timeout":"1s"}`, 404)
+	postRaw(prefix+`"mode":"cancel","operation":"`+operation.Operation+`"}`, 404)
 }
 
 func TestMemberDrainNamedAuthorityAndAudit(t *testing.T) {

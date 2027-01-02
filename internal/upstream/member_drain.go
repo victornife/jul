@@ -184,20 +184,21 @@ func (b *Backend) memberCounts() (int64, int64) {
 	return b.Inflight(), b.drainForced
 }
 
-// MarkDrainForceUnsupported records a staged native gRPC consumer. It changes
-// no live policy until publication, and is conservative for mixed-use pools.
-func (r *Registry) MarkDrainForceUnsupported(p *Pool) {
+// MarkMemberDrainUnsupported records a staged consumer without qualified
+// terminal attempt ownership (native gRPC or an authentication dependency).
+// It changes no live policy until publication and excludes mixed-use pools.
+func (r *Registry) MarkMemberDrainUnsupported(p *Pool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, entry := range r.staged {
 		if entry.pool == p {
-			entry.drainForceUnsupported = true
+			entry.memberDrainUnsupported = true
 		}
 	}
 }
 
-func (r *Registry) drainForceUnsupportedLocked(pool string) bool {
-	_, excluded := r.nativeDrainExcluded[pool]
+func (r *Registry) memberDrainUnsupportedLocked(pool string) bool {
+	_, excluded := r.memberDrainExcluded[pool]
 	return excluded
 }
 
@@ -371,7 +372,7 @@ func (r *Registry) reconcileDrainsLocked() {
 		if err != nil || !sameDrainMembers(d.members, members) {
 			d.stop("cancelled", "member_changed")
 			delete(r.memberDrains, key)
-		} else if r.drainForceUnsupportedLocked(key.pool) {
+		} else if r.memberDrainUnsupportedLocked(key.pool) {
 			d.stop("cancelled", "unsupported_consumer")
 			delete(r.memberDrains, key)
 		}
@@ -393,9 +394,9 @@ func (r *Registry) drainLocked(key drainKey) (*drainOperation, error) {
 	if r.memberDrainPublication {
 		return nil, ErrDrainGeneration
 	}
-	// Native gRPC has not qualified terminal exchange ownership: even a
-	// zero admission count is not safe-to-stop evidence for a mixed pool.
-	if r.drainForceUnsupportedLocked(key.pool) {
+	// Unqualified consumers or incomplete discovery history invalidate even
+	// zero counts as safe-to-stop evidence for this logical pool name.
+	if r.memberDrainUnsupportedLocked(key.pool) {
 		return nil, ErrDrainMember
 	}
 	members, err := r.drainMembersLocked(key)
@@ -407,14 +408,14 @@ func (r *Registry) drainLocked(key drainKey) (*drainOperation, error) {
 	}
 	if d := r.memberDrains[key]; d != nil {
 		if sameDrainMembers(d.members, members) {
-			d.forceSupported = !r.drainForceUnsupportedLocked(key.pool) && !d.retiredActive()
+			d.forceSupported = !d.retiredActive()
 			return d, nil
 		}
 		d.stop("cancelled", "member_changed")
 	}
 	d := &drainOperation{members: members, generation: rand.Text(), state: "graceful", logger: r.opts.Logger, retired: append([]*Backend(nil), r.retiredDrainMembers[key]...)}
 	d.initial, _ = d.counts()
-	d.forceSupported = !r.drainForceUnsupportedLocked(key.pool) && !d.retiredActive()
+	d.forceSupported = !d.retiredActive()
 	r.memberDrains[key] = d
 	return d, nil
 }
@@ -471,7 +472,7 @@ func (r *Registry) StartMemberDrain(pool, rawAddress, generation, mode string, w
 	if generation != d.generation {
 		return MemberDrainStatus{}, ErrDrainGeneration
 	}
-	if mode == MemberDrainForce && (!d.forceSupported || r.drainForceUnsupportedLocked(pool)) {
+	if mode == MemberDrainForce && !d.forceSupported {
 		return MemberDrainStatus{}, ErrDrainMember
 	}
 	if d.id != "" {

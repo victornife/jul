@@ -428,7 +428,10 @@ requires `upstream:force-drain`, authentication and `confirm_force = true`.
 No file or managed revision is written. See the [operator workflow](upstreams.md#bounded-observation-and-explicit-forced-termination)
 for generation-scoped requests, duration bounds, cancellation and safe-to-stop
 semantics. Stale generations return `stale_evidence`; unsupported or missing
-member evidence is not a zero count. The generated OpenAPI describes both routes.
+member evidence returns `not_found`, not a zero count. This includes logical pool
+names published with discovery, native dedicated gRPC, named forward-auth or
+named JWKS at any time since process start, including mixed-scheme use and
+conversion to static HTTP. The generated OpenAPI describes both routes.
 
 [Standby members](upstreams.md#primary-and-standby-members) add `backup`, and
 their pool adds `serving_group` (`primary`, `standby` or `none`).

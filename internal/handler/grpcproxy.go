@@ -46,7 +46,7 @@ func NewGRPCProxy(ctx context.Context, srv config.ServerConfig, loc config.Locat
 	}
 
 	if reg != nil {
-		reg.MarkDrainForceUnsupported(pool)
+		reg.MarkMemberDrainUnsupported(pool)
 	}
 
 	// scheme comes from proxy_pass, not a backend: a discovery-backed pool can

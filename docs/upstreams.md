@@ -992,8 +992,10 @@ rolling back to an earlier revision restores that revision's intent.
 - If every member is in maintenance, requests fail with the same gateway error as
   a pool with no eligible backend. Jul never falls back to a drained member.
 - A pool rebuild or member replacement invalidates the process-local operation.
-  Earlier admitted traffic remains visible in the member-drain count; a new
-  generation cannot force close those retired owners. Wait for them to finish.
+  Earlier admitted traffic from qualified static HTTP pools remains visible in
+  the member-drain count; a new generation cannot force close those retired
+  owners. Wait for them to finish. Discovery history is excluded as described
+  below.
 - Active health checks keep probing a drained member.
 - Static members only: it is rejected with `[upstreams.discovery]`, and the
   drained address must be listed once in the pool.
@@ -1032,11 +1034,17 @@ rather than relying on GUI state. File-owned operators publish maintenance by
 editing/reloading the file and initiate the runtime operation only after
 publication; the operation does not edit the file. Boot and rollback do not
 restore a previous destructive deadline. Native dedicated gRPC, L4, FastCGI,
-uWSGI and transcoding forced closure are not qualified; mixed native gRPC
-consumers cause bounded status and operation rejection (no safe-to-stop claim)
-for that logical pool name until process restart, including replacement and
-removal/re-addition, to protect older handler generations. Health probes
-continue. The NGINX
+uWSGI and transcoding forced closure are not qualified. Jul rejects bounded
+status and operations (no safe-to-stop claim) for a logical pool name if any
+published generation in this process used discovery, native dedicated gRPC,
+named forward-auth or named JWKS. Discovery refresh can remove an admitted
+member from the installed list before conversion to static configuration;
+auth and native gRPC lack qualified terminal attempt ownership. This exclusion
+covers mixed consumers and both HTTP/HTTPS schemes, survives reload,
+replacement and removal/re-addition, and clears only with process restart.
+Aborted builds do not introduce an exclusion. Ordinary maintenance and health
+probes retain their existing behavior; unknown drain evidence is not permission
+to stop an instance. The NGINX
 importer does not translate runtime force operations. See the [local file-owned
 example](../examples/bounded-member-drain/README.md) for a two-member pool with
 separate observation and force principals.

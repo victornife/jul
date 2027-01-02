@@ -220,7 +220,7 @@ func TestMemberDrainRetiredOwnersAndNativeExclusion(t *testing.T) {
 			t.Fatal(err)
 		}
 		if native {
-			r.MarkDrainForceUnsupported(p)
+			r.MarkMemberDrainUnsupported(p)
 		}
 		r.Commit()
 		return p
@@ -279,7 +279,7 @@ func TestMemberDrainRetiredOwnersAndNativeExclusion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fresh.MarkDrainForceUnsupported(p)
+	fresh.MarkMemberDrainUnsupported(p)
 	fresh.Abort()
 	fresh.Begin()
 	if _, err := fresh.For(t.Context(), cfg, "http"); err != nil {
@@ -457,5 +457,153 @@ func TestMemberDrainPublicationDeadlineAndRestart(t *testing.T) {
 	}
 	if _, err := fresh.StartMemberDrain("api", address, st.Generation, MemberDrainForce, time.Hour, ""); !errors.Is(err, ErrDrainGeneration) {
 		t.Fatalf("stale boot force %v", err)
+	}
+}
+
+// A discovery refresh can remove a backend from Backends while its admitted
+// work still owns the old Backend pointer. A later static declaration of that
+// address must not turn missing history into a safe-to-stop assertion.
+func TestMemberDrainDiscoveryHistoryExclusion(t *testing.T) {
+	const address = "127.0.0.1:8080"
+	for _, removed := range []bool{false, true} {
+		name := "installed"
+		if removed {
+			name = "removed-by-refresh"
+		}
+		t.Run(name, func(t *testing.T) {
+			discoverer := &fakeDiscoverer{targets: []Target{{Address: address, Weight: 1}}}
+			r := NewRegistry(RegistryOptions{NewDiscoverer: func(config.DiscoveryConfig, DialFunc) (Discoverer, error) {
+				return discoverer, nil
+			}})
+			defer r.CloseAll()
+			dynamic := discoveryCfg("dns", "svc.local:80")
+			static := config.UpstreamConfig{Name: dynamic.Name, Strategy: "round_robin", Servers: []config.UpstreamServer{{Address: address, Weight: 1, Maintenance: true}}}
+			publish := func(cfg config.UpstreamConfig, commit bool) *Pool {
+				t.Helper()
+				r.Begin()
+				p, err := r.For(t.Context(), cfg, "http")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if commit {
+					r.Commit()
+				} else {
+					r.Abort()
+				}
+				return p
+			}
+			// A never-published discovery candidate must not taint static
+			// evidence, and a restart starts with a clean history.
+			publish(dynamic, false)
+			publish(static, true)
+			s, err := r.MemberDrain(static.Name, address)
+			if err != nil || !s.SafeToStop || !s.ForceSupported {
+				t.Fatalf("aborted discovery: %+v %v", s, err)
+			}
+			p := publish(dynamic, true)
+			at, err := p.Pick()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if at.Backend.Inflight() != 0 {
+					p.Release(at.Backend)
+				}
+			}()
+			if removed {
+				if !p.applyDiscoveryTargets(p.discoveryEpoch.Load(), discoveryMembership{targets: []Target{{Address: "127.0.0.1:8081", Weight: 1}}}, time.Now(), DiscoveryHooks{}) {
+					t.Fatal("refresh result rejected")
+				}
+				if len(p.Backends()) != 1 || p.Backends()[0] == at.Backend {
+					t.Fatal("refresh did not remove the admitted backend")
+				}
+			}
+			publish(static, true)
+			if at.Backend.Inflight() != 1 {
+				t.Fatal("historical attempt no longer held")
+			}
+			assertExcluded := func() {
+				t.Helper()
+				s, err := r.MemberDrain(static.Name, address)
+				if !errors.Is(err, ErrDrainMember) || s.SafeToStop || s.ForceSupported {
+					t.Errorf("discovery history advertised drain: %+v %v", s, err)
+				}
+				for _, mode := range []string{MemberDrainForce, MemberDrainObserve} {
+					if s, err := r.StartMemberDrain(static.Name, address, s.Generation, mode, time.Minute, ""); !errors.Is(err, ErrDrainMember) || s.SafeToStop {
+						t.Errorf("%s accepted discovery history: %+v %v", mode, s, err)
+					}
+				}
+			}
+			assertExcluded()
+			p.Release(at.Backend)
+			// Even when this known owner releases, incomplete discovery
+			// history cannot distinguish other removed owners from zero.
+			assertExcluded()
+			r.Begin()
+			r.Commit()
+			publish(static, true)
+			assertExcluded()
+		})
+	}
+}
+
+// A pending force authorized for ordinary HTTP must be revoked if a newly
+// published consumer no longer qualifies the logical pool for bounded drain.
+func TestMemberDrainConsumerExclusionCancelsPendingForce(t *testing.T) {
+	r := NewRegistry(RegistryOptions{})
+	defer r.CloseAll()
+	const address = "127.0.0.1:8080"
+	cfg := config.UpstreamConfig{Name: "api", Strategy: "round_robin", Servers: []config.UpstreamServer{{Address: address, Weight: 1}}}
+	stage := func(exclude bool) *Pool {
+		t.Helper()
+		r.Begin()
+		p, err := r.For(t.Context(), cfg, "http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if exclude {
+			r.MarkMemberDrainUnsupported(p)
+		}
+		return p
+	}
+	p := stage(false)
+	r.Commit()
+	at, err := p.Pick()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	_, complete, _ := at.TrackHTTPDrain(func(time.Time, time.Time) { calls.Add(1) })
+	defer complete()
+	cfg.Servers[0].Maintenance = true
+	stage(false)
+	r.Commit()
+	s, err := r.MemberDrain(cfg.Name, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := r.StartMemberDrain(cfg.Name, address, s.Generation, MemberDrainForce, time.Hour, "")
+	if err != nil || op.State != "waiting" {
+		t.Fatalf("arm: %+v %v", op, err)
+	}
+	key := drainKey{cfg.Name, "tcp", address}
+	r.mu.Lock()
+	d := r.memberDrains[key]
+	r.mu.Unlock()
+	stage(true)
+	r.Abort()
+	if still, err := r.MemberDrain(cfg.Name, address); err != nil || still.Operation != op.Operation || still.State != "waiting" {
+		t.Fatalf("aborted consumer publication: %+v %v", still, err)
+	}
+	stage(true)
+	r.Commit()
+	r.expireMemberDrain(key, d)
+	if _, err := r.MemberDrain(cfg.Name, address); calls.Load() != 0 || !errors.Is(err, ErrDrainMember) {
+		t.Fatal("unqualified consumer published without revoking pending force")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.memberDrains[key] != nil || d.state != "cancelled" || d.reason != "unsupported_consumer" || d.timer != nil {
+		t.Fatalf("pending operation not revoked: %s %s", d.state, d.reason)
 	}
 }

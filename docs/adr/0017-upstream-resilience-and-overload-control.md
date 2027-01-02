@@ -1301,9 +1301,19 @@ closing after expiry wins that linearization and cannot be undone by resume.
 The selection boundary remains the existing per-backend admission check.
 Retirement callbacks belong to the exact attempt and reuse the per-exchange
 protocol owner from #562. Upgraded ownership persists until terminal exchange
-cleanup; native dedicated gRPC bounded status and operations are rejected
-conservatively for that logical pool name until process restart, even if a later
-build replaces the pool or removes and re-adds it. The operation has one common
+cleanup. Bounded status and operations are rejected conservatively for logical
+pool names ever published with discovery, native dedicated gRPC, named
+forward-auth or JWKS consumers in the current process. The exclusion is staged
+with the generation and committed only at publication; it revokes pending
+operations, spans schemes and survives pool replacement and removal/re-addition.
+Discovery refreshes can remove a member pointer while its outstanding work is
+still admitted: the last installed list cannot reconstruct reliable retired
+evidence. The authentication dependencies and native gRPC do not register
+qualified terminal retirement owners. We prefer unavailable evidence to
+false zero or a destructive promise we cannot honor, rather than retaining
+arbitrarily long discovery history or qualifying those additional transports
+in this tranche. A restart clears the process-local exclusion, not maintenance
+intent. The operation has one common
 monotonic user deadline and a maximum two-second closing budget, rather than a
 new timeout per session. The status reports incomplete on expiry without proven
 zero and distinguishes current safe-to-stop evidence from a terminal outcome.

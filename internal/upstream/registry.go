@@ -56,9 +56,11 @@ type Registry struct {
 	memberDrains           map[drainKey]*drainOperation
 	memberDrainPublication bool
 	retiredDrainMembers    map[drainKey][]*Backend
-	// Native stream termination has not been qualified. Historical logical names
-	// stay excluded even if a pool is replaced or temporarily removed.
-	nativeDrainExcluded map[string]struct{}
+	// Historical logical names with unqualified consumers or discovery
+	// membership remain excluded across replacement/removal until restart.
+	// Discovery can have removed still-active members before a reload, so
+	// even a snapshot of its final installed backends is not complete evidence.
+	memberDrainExcluded map[string]struct{}
 
 	// stagedDial/stagedEgressID belong to the in-progress handler generation.
 	// HandlerFactory sets them immediately after Begin. A discovery pool can be
@@ -124,13 +126,13 @@ type RegistryOptions struct {
 // While staged during a build it also carries the backend update to apply, which
 // is deferred to Commit so an aborted build never mutates a live pool.
 type poolEntry struct {
-	drainForceUnsupported bool
-	pool                  *Pool
-	meta                  upstreamMeta
-	fallback              *FallbackDispatch
-	reused                bool                    // staged: reuses a live pool (vs freshly built)
-	pending               []config.UpstreamServer // staged: servers to apply at Commit when reused
-	discovery             bool                    // pool's backend set is owned by a discovery refresher
+	memberDrainUnsupported bool
+	pool                   *Pool
+	meta                   upstreamMeta
+	fallback               *FallbackDispatch
+	reused                 bool                    // staged: reuses a live pool (vs freshly built)
+	pending                []config.UpstreamServer // staged: servers to apply at Commit when reused
+	discovery              bool                    // pool's backend set is owned by a discovery refresher
 
 	// policy is the staged resolved resilience policy, applied to a reused pool
 	// at Commit. A freshly built pool resolves its own in NewPool.
@@ -656,11 +658,11 @@ func (r *Registry) commit(handoff bool) func(SnapshotMap, func()) {
 		}
 	}
 	for key, entry := range r.staged {
-		if entry.drainForceUnsupported {
-			if r.nativeDrainExcluded == nil {
-				r.nativeDrainExcluded = make(map[string]struct{})
+		if entry.memberDrainUnsupported || entry.discovery {
+			if r.memberDrainExcluded == nil {
+				r.memberDrainExcluded = make(map[string]struct{})
 			}
-			r.nativeDrainExcluded[key.name] = struct{}{}
+			r.memberDrainExcluded[key.name] = struct{}{}
 		}
 	}
 	r.live = r.staged
