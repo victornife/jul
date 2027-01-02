@@ -438,7 +438,10 @@ type Deps struct {
 
 	// Upstreams returns a snapshot of the live upstream pools and per-backend
 	// health for the console upstream panel. Nil yields an empty list.
-	Upstreams func() []UpstreamStatus
+	Upstreams         func() []UpstreamStatus
+	MemberDrain       func(pool, address string) (upstream.MemberDrainStatus, error)
+	StartMemberDrain  func(pool, address, generation, mode string, wait time.Duration, previous string) (upstream.MemberDrainStatus, error)
+	CancelMemberDrain func(pool, address, generation, operation string) (upstream.MemberDrainStatus, error)
 	// UpstreamResilience returns live resilience state for every pool serving
 	// under the given name, one entry per scheme. An unknown name returns nil,
 	// which the handler renders as a 404. Nil disables the endpoint.

@@ -379,13 +379,10 @@ func selectBackendWithNotifications(backends []*Backend, bal Balancer, perBacken
 				break
 			}
 			if at, ok := b.admitWithNotifications(notifications); ok {
-				// Count the request before rechecking intent: a status reader that
-				// sees maintenance and then zero in flight cannot miss this one.
-				b.acquire()
-				if !b.maintenance.Load() {
+				// Admit and count atomically with maintenance publication.
+				if b.tryAcquire() {
 					return at, nil
 				}
-				b.Release()
 				b.circuit.releaseProbe(at.adm)
 			}
 			// The claim lost the race. Drop this backend and let the balancer

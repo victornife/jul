@@ -300,6 +300,17 @@ var Catalog = []RouteSpec{
 		Handler: func(s *Server) http.Handler { return http.HandlerFunc(s.handleV1Upstream) },
 	},
 	{
+		Pattern:     "/api/v1/upstreams/{name}/member-drain",
+		Methods:     []string{http.MethodGet, http.MethodPost},
+		Permissions: map[string]rbac.Permission{http.MethodGet: rbac.StatusRead, http.MethodPost: rbac.ConfigApply},
+		Stability:   StabilityExternal,
+		Operations: map[string]ExternalOperation{
+			http.MethodGet:  {ID: "getMemberDrain", Summary: "Process-local drain evidence for an already withdrawn static HTTP member.", Parameters: []ExternalParameter{{Name: "address", In: "query", Type: "string", Required: true, Description: "Configured member address."}}, Response: "MemberDrainStatus", Errors: []string{"invalid_request", "not_found", "stale_evidence", "not_implemented"}},
+			http.MethodPost: {ID: "operateMemberDrain", Summary: "Start a bounded observation or explicitly confirmed force operation, or cancel an unexpired operation. Force additionally requires upstream:force-drain and authenticated access.", RequestBody: "MemberDrainRequest", MaxBodyBytes: v1BodyLimit, RequestContentTypes: []string{"application/json"}, Response: "MemberDrainStatus", Errors: []string{"invalid_request", "not_found", "stale_evidence", "forbidden", "unauthenticated", "not_implemented"}},
+		},
+		Handler: func(s *Server) http.Handler { return http.HandlerFunc(s.handleV1MemberDrain) },
+	},
+	{
 		Pattern:    "/api/v1/listeners",
 		Methods:    []string{http.MethodGet},
 		Permission: rbac.ConfigRead,

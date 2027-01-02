@@ -12,6 +12,7 @@ import type { AppProjection, BackendProjection, BackendState } from "@/api/clien
 import { usePermission } from "@/auth/usePermission.ts";
 import { ConfirmDialog } from "@/components/ConfirmDialog.tsx";
 import { Drawer } from "@/components/Drawer.tsx";
+import { MemberDrainControls } from "@/features/apps/MemberDrainControls.tsx";
 import { ForbiddenAction } from "@/components/ForbiddenAction.tsx";
 import { DiscoveryEditor, HealthCheckEditor } from "@/features/apps/AppSettingsEditor.tsx";
 import { HashSettingsFields } from "@/features/apps/HashSettings.tsx";
@@ -178,6 +179,7 @@ function HealthState({ state }: { readonly state: BackendState | undefined }) {
 }
 
 function BackendRow({
+  pool,
   backend,
   canRemove,
   showRemove,
@@ -186,6 +188,7 @@ function BackendRow({
   onRemove,
   onMaintenance,
 }: {
+  readonly pool: string;
   readonly backend: BackendProjection;
   readonly canRemove: boolean;
   readonly showRemove: boolean;
@@ -208,6 +211,7 @@ function BackendRow({
           <span className="font-mono text-sm text-jul-text">{backend.address}</span>
           {backend.backup && <span className="text-xs text-jul-muted">standby</span>}
         </div>
+        {drained && <MemberDrainControls pool={pool} address={backend.address} />}
       </td>
       <td className="px-3 py-2 text-sm text-jul-muted">{backend.weight}</td>
       <td className="px-3 py-2 text-sm text-jul-muted">{backend.inflight ?? "—"}</td>
@@ -778,6 +782,7 @@ export function AppDetail({ app, onClose }: AppDetailProps) {
                 {app.backends.map((backend) => (
                   <BackendRow
                     key={backend.address}
+                    pool={app.name}
                     backend={backend}
                     canRemove={isStatic && app.backends.length > 1}
                     showRemove={isStatic}

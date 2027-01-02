@@ -45,6 +45,10 @@ func NewGRPCProxy(ctx context.Context, srv config.ServerConfig, loc config.Locat
 		return nil, err
 	}
 
+	if reg != nil {
+		reg.MarkMemberDrainUnsupported(pool)
+	}
+
 	// scheme comes from proxy_pass, not a backend: a discovery-backed pool can
 	// have zero backends at build time, and the per-backend scheme/host are set
 	// on every request by the balancing transport anyway. https:// selects an

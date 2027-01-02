@@ -869,6 +869,7 @@ type ActiveExchange struct {
 	upgradedHandshake atomic.Pointer[atomic.Bool]
 	upgradedBack      *upgradedBackConn
 	batches           []*retirementBatch
+	memberDone        []func()
 
 	closed       atomic.Bool
 	closedAt     atomic.Int64
@@ -898,6 +899,17 @@ func (ex *ActiveExchange) hasWrittenHeader() bool {
 	return ex.wroteHeader
 }
 
+// RetireForMemberDrain uses the same protocol ownership and bounded fallback
+// as serving-entry retirement. Only an exclusively owned current attempt may
+// call this. Never applies retirement to another entry or to a multiplexed
+// physical connection. Non-upgraded exchanges are aborted immediately.
+func (ex *ActiveExchange) RetireForMemberDrain(grace, bound time.Time) {
+	// The caller owns an attempt slot until this call returns. Mark the
+	// exchange synchronously before launching close I/O; no retry can then
+	// escape to another backend. Use the operation's absolute deadlines.
+	ex.armRetirementMode(grace, bound, WSCloseGoingAway, true, true)
+}
+
 // IsRetired reports whether this exchange has been marked for immediate abort
 // (mandatory narrowing/withdrawal or after the graceful drain window expired).
 func (ex *ActiveExchange) IsRetired() bool {
@@ -921,6 +933,10 @@ func (ex *ActiveExchange) ShouldAbortStream() bool {
 
 func (ex *ActiveExchange) triggerStreamAbort(forceConnClose bool) {
 	ex.mu.Lock()
+	if ex.closed.Load() {
+		ex.mu.Unlock()
+		return
+	}
 	ex.abortNow = true
 	wroteHdr := ex.wroteHeader
 	if wroteHdr || ex.protoMajor >= 2 {
@@ -940,16 +956,19 @@ func (ex *ActiveExchange) triggerStreamAbort(forceConnClose bool) {
 		_ = ctrl.SetWriteDeadline(now)
 	}
 	rawConn := ex.rawH1Conn
-	ex.mu.Unlock()
-
 	if forceConnClose && ex.protoMajor == 1 && rawConn != nil {
 		ex.forcedClose.Store(true)
 		ex.gracefulDone.Store(false)
 		_ = rawConn.Close()
 	}
+	ex.mu.Unlock()
 }
 
 func (ex *ActiveExchange) armRetirement(grace, bound time.Time, code uint16, immediate bool, batches ...*retirementBatch) {
+	ex.armRetirementMode(grace, bound, code, immediate, false, batches...)
+}
+
+func (ex *ActiveExchange) armRetirementMode(grace, bound time.Time, code uint16, immediate, asynchronous bool, batches ...*retirementBatch) {
 	if ex == nil {
 		return
 	}
@@ -980,6 +999,9 @@ func (ex *ActiveExchange) armRetirement(grace, bound time.Time, code uint16, imm
 	up := ex.upgraded
 	extended := ex.extendedTunnel
 	hijacked := ex.hijacked
+	if asynchronous && immediate && up == nil && extended == nil && ex.cancel != nil {
+		ex.cancel(nil)
+	}
 	for _, b := range batches {
 		if b != nil {
 			b.add()
@@ -988,35 +1010,56 @@ func (ex *ActiveExchange) armRetirement(grace, bound time.Time, code uint16, imm
 	}
 	ex.mu.Unlock()
 
-	if up != nil {
-		up.initiateClose(effGrace, effBound, effCode)
-		return
-	}
-	if extended != nil {
-		go extended.drain(ex, effGrace, effBound)
-		extended.initiateClose(effGrace, effBound, effCode)
-		return
-	}
-	if !hijacked {
-		ex.gracefulDone.Store(true)
-		if immediate {
-			ex.triggerStreamAbort(false)
+	closeWork := func() {
+		if up != nil {
+			up.initiateClose(effGrace, effBound, effCode)
+			return
 		}
-		if firstArm || graceShortened {
-			go func() {
-				wait := time.Until(effGrace)
-				if wait > 0 {
-					select {
-					case <-ex.doneCh:
-						return
-					case <-time.After(wait):
+		if extended != nil {
+			go extended.drain(ex, effGrace, effBound)
+			extended.initiateClose(effGrace, effBound, effCode)
+			return
+		}
+		if !hijacked {
+			ex.gracefulDone.Store(true)
+			if immediate {
+				ex.triggerStreamAbort(false)
+			}
+			if firstArm || graceShortened {
+				go func() {
+					wait := time.Until(effGrace)
+					if wait > 0 {
+						select {
+						case <-ex.doneCh:
+							return
+						case <-time.After(wait):
+						}
 					}
-				}
-				// Grace window expired: force stream abort and H1 socket closure.
-				ex.triggerStreamAbort(true)
-			}()
+					// Grace window expired: force stream abort and H1 socket closure.
+					ex.triggerStreamAbort(true)
+				}()
+			}
 		}
 	}
+	if asynchronous {
+		go closeWork()
+	} else {
+		closeWork()
+	}
+}
+
+// OnMemberExchangeClosed pins a retained HTTP attempt until its owned
+// exchange finishes, including upgraded and full-duplex requests. It is not
+// a response-body verdict callback.
+func (ex *ActiveExchange) OnMemberExchangeClosed(done func()) {
+	ex.mu.Lock()
+	if ex.closed.Load() {
+		ex.mu.Unlock()
+		done()
+		return
+	}
+	ex.memberDone = append(ex.memberDone, done)
+	ex.mu.Unlock()
 }
 
 func (ex *ActiveExchange) finishRequest() {
@@ -1052,8 +1095,13 @@ func (ex *ActiveExchange) markClosed() {
 
 		ex.mu.Lock()
 		batches := ex.batches
+		done := ex.memberDone
+		ex.memberDone = nil
 		ex.batches = nil
 		ex.mu.Unlock()
+		for _, fn := range done {
+			fn()
+		}
 		for _, b := range batches {
 			b.done()
 		}

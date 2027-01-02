@@ -133,6 +133,31 @@ class DispositionContract(unittest.TestCase):
         self.assertEqual(D11.console_asset_moves(self.root, [{"id": "D11-103", "current_paths": [certified]}], errors), {})
         self.assertTrue(errors)
 
+    def test_console_asset_manifest_accepts_same_stylesheet_stem_only(self):
+        directory = self.root / D11.CONSOLE_ASSETS
+        directory.mkdir(parents=True)
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        original = "index-01234567.css"
+        rebuilt = "index-01234568.css"
+        (directory / rebuilt).write_text("body {}")
+        (directory / "other-01234568.css").write_text("body {}")
+        (directory / "index-01234568.js").write_text("javascript")
+        certified = str(D11.CONSOLE_ASSETS / original)
+        rows = [{"id": "D11-104", "current_paths": [certified]}]
+        manifest = scripts / "d11-console-assets.json"
+        manifest.write_text(json.dumps({original: rebuilt}))
+        errors = []
+        self.assertEqual(D11.console_asset_moves(self.root, rows, errors),
+                         {certified: D11.CONSOLE_ASSETS / rebuilt})
+        self.assertEqual(errors, [])
+        for other in ("other-01234568.css", "index-01234568.js", "../" + rebuilt):
+            with self.subTest(other=other):
+                manifest.write_text(json.dumps({original: other}))
+                errors = []
+                self.assertEqual(D11.console_asset_moves(self.root, rows, errors), {})
+                self.assertTrue(errors)
+
     def test_pending_pr_and_row_status_do_not_establish_final_disposition(self):
         self.current["rows"][0].update(establishing_pr="pending draft", status="pending")
         errors = self.errors()

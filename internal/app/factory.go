@@ -1530,7 +1530,15 @@ func (f *HandlerFactory) authDependencyPool(ctx context.Context, rawURL string, 
 	}
 	if up, ok := upstreams[u.Hostname()]; ok {
 		if f.PoolReg != nil {
-			return f.PoolReg.For(ctx, up, u.Scheme)
+			pool, err := f.PoolReg.For(ctx, up, u.Scheme)
+			if err != nil {
+				return nil, err
+			}
+			// Auth dependencies share admission but do not yet register
+			// terminal HTTP retirement owners. Stage the exclusion with
+			// the consumer; no live drain policy changes on aborted builds.
+			f.PoolReg.MarkMemberDrainUnsupported(pool)
+			return pool, nil
 		}
 		return upstream.NewPool(up, u.Scheme)
 	}

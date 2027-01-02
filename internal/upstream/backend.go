@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -135,6 +136,15 @@ type Backend struct {
 	// backend. It lives on the shared Backend so every handler generation,
 	// including frozen snapshots, observes it.
 	maintenance atomic.Bool
+
+	// Runtime-only ownership; never serialized or armed from configuration.
+	drainMu                sync.Mutex
+	drainGeneration        string
+	drainAttempts          map[*drainAttempt]struct{}
+	drainForcing           bool
+	drainForced            int64
+	drainGrace, drainBound time.Time
+	drainZeroAt            time.Time
 
 	// backup marks a standby member, selected only when no primary is eligible.
 	// Like maintenance it is shared by every generation that holds the backend.
@@ -302,12 +312,33 @@ func (b *Backend) ActiveHealthy() bool { return b.activeHealthy.Load() }
 // setActiveHealthy records the active health checker's verdict for this backend.
 func (b *Backend) setActiveHealthy(healthy bool) { b.activeHealthy.Store(healthy) }
 
+// tryAcquire linearizes actual admission with maintenance publication; no
+// provisional rejected admission can perturb the withdrawn member's deadline.
+func (b *Backend) tryAcquire() bool {
+	b.drainMu.Lock()
+	defer b.drainMu.Unlock()
+	if b.Maintenance() {
+		return false
+	}
+	b.acquire()
+	return true
+}
 func (b *Backend) acquire() { b.inflight.Add(1) }
 
 // Release decrements the backend's in-flight counter. It is exported so build-
 // time snapshot consumers (e.g. gRPC reflection) can balance the acquire made
 // by PoolSnapshot.Pick.
-func (b *Backend) Release() { b.inflight.Add(-1) }
+func (b *Backend) Release() {
+	b.drainMu.Lock()
+	defer b.drainMu.Unlock()
+	b.releaseLocked()
+}
+
+func (b *Backend) releaseLocked() {
+	if b.inflight.Add(-1) == 0 && b.Maintenance() {
+		b.drainZeroAt = time.Now()
+	}
+}
 
 // Inflight returns the current number of in-flight requests.
 func (b *Backend) Inflight() int64 { return b.inflight.Load() }

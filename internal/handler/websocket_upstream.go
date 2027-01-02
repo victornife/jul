@@ -21,6 +21,8 @@ var errExtendedConnectUnsupported = errors.New("backend did not advertise WebSoc
 
 var errWebSocketH3StreamUnavailable = errors.New("HTTP/3 WebSocket upstream cannot open a new stream")
 
+var errWebSocketHandshakeBody = errors.New("HTTP/3 WebSocket handshake must not carry a request body")
+
 type websocketUpstreamTransport interface {
 	RoundTrip(*http.Request) (*http.Response, error)
 	Close() error
@@ -36,6 +38,12 @@ func (t *websocketUpstreamSelector) RoundTrip(req *http.Request) (*http.Response
 		return t.http1.RoundTrip(req)
 	}
 
+	// A handshake has no upload to relay. Close the exact transport-owned
+	// request body on rejection so malformed upgrades cannot leak admission.
+	if req.Body != nil && req.Body != http.NoBody {
+		_ = req.Body.Close()
+		return nil, errWebSocketHandshakeBody
+	}
 	out := req
 	http1Upgrade := websocketx.IsHTTP1Upgrade(req)
 	if http1Upgrade {
