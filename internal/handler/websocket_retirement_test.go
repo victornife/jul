@@ -64,13 +64,17 @@ func (b *websocketRetirementBackend) serveFrames(reader io.Reader, writer io.Wri
 	b.after <- data
 }
 
-func (b *websocketRetirementBackend) afterClose(t *testing.T) {
+func (b *websocketRetirementBackend) afterClose(t *testing.T, codes ...uint16) {
+	code := uint16(1008)
+	if len(codes) != 0 {
+		code = codes[0]
+	}
 	t.Helper()
 	select {
 	case frame := <-b.closed:
 		if len(frame) != 8 || frame[0] != 0x88 || frame[1] != 0x82 ||
-			frame[6]^frame[2] != 0x03 || frame[7]^frame[3] != 0xf0 {
-			t.Fatalf("backend Close=%x, want masked 1008", frame)
+			frame[6]^frame[2] != byte(code>>8) || frame[7]^frame[3] != byte(code) {
+			t.Fatalf("backend Close=%x, want masked %d", frame, code)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("backend did not receive retirement Close")

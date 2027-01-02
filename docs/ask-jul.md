@@ -671,6 +671,13 @@ capabilities. It does not need the `askjul` tag, a provider or `ask:use`.
 Reading a finding sends no traffic and changes nothing. An explicit check
 or native action requires its own authorization.
 
+For a withdrawn upstream member, use the [bounded member-drain
+status API or Console member detail](upstreams.md#bounded-observation-and-explicit-forced-termination)
+to establish process-local safe-to-stop evidence. The request diagnosis is not a
+drain-status observation, and Ask Jul cannot authorize or execute forced member
+termination. Its explanation does not replace the operator's explicit confirmation
+and independently authorized force permission.
+
 For the default route question, the finding keeps four facts apart:
 
 | Field | Source | Meaning |

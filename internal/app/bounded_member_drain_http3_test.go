@@ -19,6 +19,15 @@ import (
 )
 
 func TestBoundedMemberDrainRealHTTP3Streams(t *testing.T) {
+	testBoundedMemberDrainHTTP3(t, false)
+}
+
+func TestBoundedMemberDrainFullDuplexUploadHTTP3(t *testing.T) {
+	testBoundedMemberDrainHTTP3(t, true)
+}
+
+func testBoundedMemberDrainHTTP3(t *testing.T, upload bool) {
+	t.Helper()
 	var connections atomic.Int32
 	testBoundedMemberDrainHTTPStreams(t, 3, func(handler http.Handler) (*http.Client, string, func()) {
 		certs := httptest.NewTLSServer(http.NotFoundHandler())
@@ -41,7 +50,7 @@ func TestBoundedMemberDrainRealHTTP3Streams(t *testing.T) {
 			_ = packet.Close()
 			certs.Close()
 		}
-	})
+	}, upload)
 	if n := connections.Load(); n != 1 {
 		t.Fatalf("forced stream affected sibling HTTP/3 connection: %d connections", n)
 	}

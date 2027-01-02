@@ -29,6 +29,7 @@ import (
 
 	"jul/internal/config"
 	"jul/internal/respwriter"
+	"jul/internal/upstream"
 	"jul/internal/websocketx"
 )
 
@@ -70,7 +71,12 @@ func (w *websocketBlockedWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func testHTTP2ExtendedConnect(t *testing.T, withdraw, blocked, afterClose bool) {
+func TestBoundedMemberDrainHTTP2ExtendedConnect(t *testing.T) {
+	testHTTP2ExtendedConnect(t, true, false, true, true)
+}
+
+func testHTTP2ExtendedConnect(t *testing.T, withdraw, blocked, afterClose bool, memberDrain ...bool) {
+	member := len(memberDrain) > 0 && memberDrain[0]
 	t.Helper()
 	if !runtimeHTTP2ExtendedConnectEnabled() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -103,16 +109,26 @@ func testHTTP2ExtendedConnect(t *testing.T, withdraw, blocked, afterClose bool) 
 	defer backend.Close()
 
 	var proxyLogs bytes.Buffer
-	proxy, err := NewProxy(context.Background(), config.ServerConfig{},
-		config.LocationConfig{ProxyPass: backend.URL}, nil, nil,
-		slog.New(slog.NewTextHandler(&proxyLogs, nil)), nil)
-	if err != nil {
-		t.Fatal(err)
+	log := slog.New(slog.NewTextHandler(&proxyLogs, nil))
+	var proxy http.Handler
+	var startDrain func() func()
+	if member {
+		proxy, startDrain = memberDrainWebSocketProxy(t, backend.URL, log)
+	} else {
+		var err error
+		proxy, err = NewProxy(context.Background(), config.ServerConfig{},
+			config.LocationConfig{ProxyPass: backend.URL}, nil, nil, log, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() { _ = proxy.(*proxyHandler).Close() })
 	registry := respwriter.NewExchangeRegistry()
 	registry.Grace = 200 * time.Millisecond
 	registry.Bound = 400 * time.Millisecond
+	if member {
+		registry.Bound = 2 * time.Second
+	}
 	registry.SetInitialGeneration(1)
 	resumeSibling := make(chan struct{})
 	blockedWrite := make(chan struct{})
@@ -340,10 +356,18 @@ func testHTTP2ExtendedConnect(t *testing.T, withdraw, blocked, afterClose bool) 
 		}
 		waitForExtendedExchangeCount(t, registry, 2)
 		start := time.Now()
-		wait := registry.PublishGeneration(1, 2, []respwriter.EntryTransition{
-			{FromRouteID: "extended-ws", ToRouteID: "extended-ws", Retire: true, Mandatory: true},
-			{FromRouteID: "healthy", FromLocationIndex: 1, ToRouteID: "healthy", ToLocationIndex: 1, KeepOpen: true},
-		})
+		var waitMember func()
+		var wait func() []respwriter.EntryRetirementResult
+		closeCode := uint16(1008)
+		if member {
+			waitMember = startDrain()
+			closeCode = 1001
+		} else {
+			wait = registry.PublishGeneration(1, 2, []respwriter.EntryTransition{
+				{FromRouteID: "extended-ws", ToRouteID: "extended-ws", Retire: true, Mandatory: true},
+				{FromRouteID: "healthy", FromLocationIndex: 1, ToRouteID: "healthy", ToLocationIndex: 1, KeepOpen: true},
+			})
+		}
 		closeFrame := make([]byte, 0, 4)
 		for !blocked && len(closeFrame) < 4 {
 			frame, err := framer.ReadFrame()
@@ -357,31 +381,35 @@ func testHTTP2ExtendedConnect(t *testing.T, withdraw, blocked, afterClose bool) 
 				t.Fatal("H2 retirement reset the stream before sending Close")
 			}
 		}
-		if !blocked && (len(closeFrame) != 4 || closeFrame[0] != 0x88 || closeFrame[1] != 2 || binary.BigEndian.Uint16(closeFrame[2:4]) != 1008) {
-			t.Fatalf("retirement Close=%x, want code 1008", closeFrame)
+		if !blocked && (len(closeFrame) != 4 || closeFrame[0] != 0x88 || closeFrame[1] != 2 || binary.BigEndian.Uint16(closeFrame[2:4]) != closeCode) {
+			t.Fatalf("retirement Close=%x, want code %d", closeFrame, closeCode)
 		}
 		if afterClose {
-			retirement.afterClose(t)
+			retirement.afterClose(t, closeCode)
 			if err := framer.WriteData(1, false, maskedRetirementTestFrames()); err != nil {
 				t.Fatal(err)
 			}
 		}
-		results := wait()
-		if elapsed := time.Since(start); elapsed > registry.Bound+200*time.Millisecond {
-			t.Fatalf("H2 withdrawal elapsed=%s, bound=%s", elapsed, registry.Bound)
-		}
-		var retired bool
-		for _, result := range results {
-			if result.RouteID == "extended-ws" {
-				wantForced := 1
-				if afterClose {
-					wantForced = 0
+		if member {
+			waitMember()
+		} else {
+			results := wait()
+			var retired bool
+			for _, result := range results {
+				if result.RouteID == "extended-ws" {
+					wantForced := 1
+					if afterClose {
+						wantForced = 0
+					}
+					retired = result.ForcedCount == wantForced && result.CompletedWithinBound && result.CollateralCount == 0
 				}
-				retired = result.ForcedCount == wantForced && result.CompletedWithinBound && result.CollateralCount == 0
+			}
+			if !retired {
+				t.Fatalf("noncooperating client retirement=%+v", results)
 			}
 		}
-		if !retired {
-			t.Fatalf("noncooperating client retirement=%+v", results)
+		if elapsed := time.Since(start); elapsed > registry.Bound+200*time.Millisecond {
+			t.Fatalf("H2 withdrawal elapsed=%s, bound=%s", elapsed, registry.Bound)
 		}
 		close(resumeSibling)
 		var body []byte
@@ -528,4 +556,58 @@ func serveWebSocketEcho(w http.ResponseWriter, r *http.Request, onClose ...func(
 		}
 	}
 
+}
+
+// Use the real named HTTP pool and its publication-owned selected admission.
+// Return a start function so the test can establish siblings before maintenance.
+func memberDrainWebSocketProxy(t *testing.T, target string, log *slog.Logger) (http.Handler, func() func()) {
+	t.Helper()
+	reg := upstream.NewRegistry(upstream.RegistryOptions{Logger: log})
+	t.Cleanup(reg.CloseAll)
+	address := strings.TrimPrefix(target, "http://")
+	cfg := config.UpstreamConfig{Name: "ws", Strategy: "round_robin", Servers: []config.UpstreamServer{{Address: address, Weight: 1}}}
+	reg.Begin()
+	proxy, err := NewProxy(t.Context(), config.ServerConfig{}, config.LocationConfig{ProxyPass: "http://ws"}, map[string]config.UpstreamConfig{"ws": cfg}, reg, log, nil)
+	if err != nil {
+		reg.Abort()
+		t.Fatal(err)
+	}
+	reg.Commit()
+	reg.Activate()
+	return proxy, func() func() {
+		cfg.Servers[0].Maintenance = true
+		reg.Begin()
+		if _, err := reg.For(t.Context(), cfg, "http"); err != nil {
+			reg.Abort()
+			t.Fatal(err)
+		}
+		reg.Commit()
+		reg.Activate()
+		st, err := reg.MemberDrain("ws", address)
+		if err != nil || st.Inflight != 1 || st.SafeToStop {
+			t.Fatalf("unproven drain: %+v %v", st, err)
+		}
+		if _, err := reg.StartMemberDrain("ws", address, st.Generation, upstream.MemberDrainForce, 10*time.Millisecond, ""); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			deadline := time.Now().Add(4 * time.Second)
+			for {
+				st, err = reg.MemberDrain("ws", address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if st.State == "complete" {
+					if !st.SafeToStop || st.Inflight != 0 || st.Forced != 1 {
+						t.Fatalf("drain outcome: %+v", st)
+					}
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("drain incomplete: %+v", st)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+	}
 }

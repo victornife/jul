@@ -44,7 +44,17 @@ func TestBoundedMemberDrainRealHTTPStreams(t *testing.T) {
 	}
 }
 
-func testBoundedMemberDrainHTTPStreams(t *testing.T, proto int, start func(http.Handler) (*http.Client, string, func())) {
+func TestBoundedMemberDrainFullDuplexUploadHTTP2(t *testing.T) {
+	testBoundedMemberDrainHTTPStreams(t, 2, func(h http.Handler) (*http.Client, string, func()) {
+		front := httptest.NewUnstartedServer(h)
+		front.EnableHTTP2 = true
+		front.StartTLS()
+		return front.Client(), front.URL, front.Close
+	}, true)
+}
+
+func testBoundedMemberDrainHTTPStreams(t *testing.T, proto int, start func(http.Handler) (*http.Client, string, func()), duplex ...bool) {
+	upload := len(duplex) != 0 && duplex[0]
 	t.Helper()
 	factory, cleanup := minimalFactory(t)
 	defer cleanup()
@@ -62,13 +72,30 @@ func testBoundedMemberDrainHTTPStreams(t *testing.T, proto int, start func(http.
 				_, _ = io.WriteString(w, id)
 				return
 			}
+			if upload {
+				if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+					t.Error(err)
+					return
+				}
+				var start [1]byte
+				if _, err := io.ReadFull(r.Body, start[:]); err != nil || start[0] != 'u' {
+					t.Errorf("initial upload: %q %v", start, err)
+					return
+				}
+			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = io.WriteString(w, id+"\n")
 			w.(http.Flusher).Flush()
 			entered <- id
-			select {
-			case <-r.Context().Done():
-			case <-release:
+			if upload {
+				// Keep the request-body owner alive after response headers and
+				// a response chunk are sent. Force must close both directions.
+				_, _ = io.Copy(io.Discard, r.Body)
+			} else {
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
 			}
 			ended <- id
 		}))
@@ -108,11 +135,26 @@ func testBoundedMemberDrainHTTPStreams(t *testing.T, proto int, start func(http.
 		}
 	}))
 	defer closeFront()
+	var uploads []*io.PipeWriter
+	defer func() {
+		for _, pw := range uploads {
+			_ = pw.Close()
+		}
+	}()
 	request := func(path string) *http.Response {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		t.Cleanup(cancel)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+		method := http.MethodGet
+		var body io.Reader
+		if upload && path == "/stream" {
+			pr, pw := io.Pipe()
+			uploads = append(uploads, pw)
+			t.Cleanup(func() { _ = pw.Close(); _ = pr.Close() })
+			method, body = http.MethodPost, pr
+			go func() { _, _ = pw.Write([]byte("u")) }()
+		}
+		req, _ := http.NewRequestWithContext(ctx, method, base+path, body)
 		r, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)

@@ -80,7 +80,12 @@ func (w websocketFlushingWriter) Write(data []byte) (int, error) {
 	return n, err
 }
 
-func testHTTP3ExtendedConnect(t *testing.T, withdraw, nativeBackend bool) {
+func TestBoundedMemberDrainHTTP3ExtendedConnect(t *testing.T) {
+	testHTTP3ExtendedConnect(t, true, false, true)
+}
+
+func testHTTP3ExtendedConnect(t *testing.T, withdraw, nativeBackend bool, memberDrain ...bool) {
+	member := len(memberDrain) > 0 && memberDrain[0]
 	backendClosed := make(chan struct{})
 	afterCloseDone := make(chan struct{})
 	finishAfterClose := sync.OnceFunc(func() { close(afterCloseDone) })
@@ -89,6 +94,7 @@ func testHTTP3ExtendedConnect(t *testing.T, withdraw, nativeBackend bool) {
 		retirement = newWebsocketRetirementBackend()
 	}
 	var proxy http.Handler
+	var startDrain func() func()
 	var backendRemote chan string
 	if nativeBackend {
 		var closeBackend func()
@@ -115,11 +121,15 @@ func testHTTP3ExtendedConnect(t *testing.T, withdraw, nativeBackend bool) {
 			}
 		}))
 		defer backend.Close()
-		var err error
-		proxy, err = NewProxy(context.Background(), config.ServerConfig{},
-			config.LocationConfig{ProxyPass: backend.URL}, nil, nil, nil, nil)
-		if err != nil {
-			t.Fatal(err)
+		if member {
+			proxy, startDrain = memberDrainWebSocketProxy(t, backend.URL, nil)
+		} else {
+			var err error
+			proxy, err = NewProxy(context.Background(), config.ServerConfig{},
+				config.LocationConfig{ProxyPass: backend.URL}, nil, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	t.Cleanup(func() { _ = proxy.(*proxyHandler).Close() })
@@ -305,33 +315,45 @@ func testHTTP3ExtendedConnect(t *testing.T, withdraw, nativeBackend bool) {
 			t.Fatalf("sibling did not use the same H3 connection: %q != %q", first, second)
 		}
 		waitForExtendedExchangeCount(t, registry, 2)
-		wait := registry.PublishGeneration(1, 2, []respwriter.EntryTransition{
-			{FromRouteID: "extended-ws", ToRouteID: "extended-ws", Retire: true, Mandatory: true},
-			{FromRouteID: "healthy", FromLocationIndex: 1, ToRouteID: "healthy", ToLocationIndex: 1, KeepOpen: true},
-		})
+		var waitMember func()
+		var wait func() []respwriter.EntryRetirementResult
+		closeCode := uint16(1008)
+		if member {
+			waitMember = startDrain()
+			closeCode = 1001
+		} else {
+			wait = registry.PublishGeneration(1, 2, []respwriter.EntryTransition{
+				{FromRouteID: "extended-ws", ToRouteID: "extended-ws", Retire: true, Mandatory: true},
+				{FromRouteID: "healthy", FromLocationIndex: 1, ToRouteID: "healthy", ToLocationIndex: 1, KeepOpen: true},
+			})
+		}
 		closeFrame := make([]byte, 4)
 		if _, err := io.ReadFull(response.Body, closeFrame); err != nil {
 			t.Fatalf("read H3 retirement Close: %v", err)
 		}
-		if !bytes.Equal(closeFrame, []byte{0x88, 2, 0x03, 0xf0}) {
+		if !bytes.Equal(closeFrame, []byte{0x88, 2, byte(closeCode >> 8), byte(closeCode)}) {
 			t.Fatalf("H3 retirement Close=%x", closeFrame)
 		}
 		func() {
 			defer finishAfterClose()
-			retirement.afterClose(t)
+			retirement.afterClose(t, closeCode)
 		}()
 		if _, err := pipeWriter.Write(maskedRetirementTestFrames()); err != nil {
 			t.Fatalf("send client post-Close frames: %v", err)
 		}
-		results := wait()
-		var retired bool
-		for _, result := range results {
-			if result.RouteID == "extended-ws" {
-				retired = result.ForcedCount == 0 && result.CompletedWithinBound && result.CollateralCount == 0
+		if member {
+			waitMember()
+		} else {
+			results := wait()
+			var retired bool
+			for _, result := range results {
+				if result.RouteID == "extended-ws" {
+					retired = result.ForcedCount == 0 && result.CompletedWithinBound && result.CollateralCount == 0
+				}
 			}
-		}
-		if !retired {
-			t.Fatalf("H3 withdrawal=%+v", results)
+			if !retired {
+				t.Fatalf("H3 withdrawal=%+v", results)
+			}
 		}
 		extra, _ := io.ReadAll(response.Body)
 		if len(extra) != 0 {

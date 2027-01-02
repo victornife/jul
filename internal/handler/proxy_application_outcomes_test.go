@@ -351,7 +351,15 @@ func TestProxyApplicationOutcomeMatrix(t *testing.T) {
 			if gotOpen := !b0.Available(); gotOpen != tc.wantFirstOpen {
 				t.Fatalf("first backend open = %t (state=%s), want %t", gotOpen, b0.State(), tc.wantFirstOpen)
 			}
+			// A RoundTripper may close a replayable request body asynchronously
+			// after returning its response. The member-drain owner intentionally
+			// retains backend admission until that close actually completes.
+			// Require bounded eventual zero, not a false synchronous zero.
+			deadline := time.Now().Add(time.Second)
 			for _, b := range pool.Backends() {
+				for b.Inflight() != 0 && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
 				if b.Inflight() != 0 {
 					t.Fatalf("backend %s leaked inflight = %d", b.Address, b.Inflight())
 				}
