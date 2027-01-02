@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 CONSOLE_ASSETS = Path("internal/admin/assets/dist/assets")
-CONSOLE_CHUNK = re.compile(r"([A-Za-z0-9_-]+)-[A-Za-z0-9_-]{8}(\.js(?:\.map)?)")
+CONSOLE_CHUNK = re.compile(r"([A-Za-z0-9_-]+)-[A-Za-z0-9_-]{8}(\.js(?:\.map)?|\.css)")
 
 
 def console_asset_moves(root: Path, rows: list[dict], errors: list[str]) -> dict[str, Path]:

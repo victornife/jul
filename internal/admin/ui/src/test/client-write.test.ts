@@ -127,6 +127,7 @@ describe("reviewed Console write inventory", () => {
       routeCorrectionProposal: ["POST"], // read-only review/export; never applies or stages
       exportWAFEvaluationContext: ["POST"], // read-only event revalidation and local context export
       executeCachePurge: ["POST"],
+      operateMemberDrain: ["POST"], // runtime-only operation; force requires explicit confirmation and permission
       deleteHistorySnapshots: ["POST"],
       rollback: ["POST"],
       discardPendingRestart: ["POST"],

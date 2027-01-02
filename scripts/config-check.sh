@@ -154,6 +154,15 @@ while IFS= read -r -d '' f; do
 		rm -rf "$guest_dir"
 		continue
 		;;
+	examples/bounded-member-drain/jul.toml)
+		# Distinct, non-secret CI-only placeholders exercise the example's RBAC
+		# role separation and all three runtime secret references.
+		JUL_ADMIN_TOKEN=placeholder-admin-token-for-config-check \
+			JUL_DRAIN_OBSERVE_TOKEN=placeholder-observe-token-for-config-check \
+			JUL_DRAIN_FORCE_TOKEN=placeholder-force-token-for-config-check \
+			check "$f"
+		continue
+		;;
 	examples/cache-invalidation/jul.toml)
 		echo "-- examples/cache-invalidation/jul.toml"
 		if ! (
