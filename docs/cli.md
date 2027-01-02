@@ -176,6 +176,12 @@ See [diagnostics and support bundles](diagnostics.md).
 Exit codes: `0` no errors (warnings allowed unless strict), `1` diagnostic
 errors or output failure, `2` invalid usage or warnings under `--strict`.
 
+For a withdrawn upstream member, use the [versioned member-drain API or Console
+Apps member detail](upstreams.md#bounded-observation-and-explicit-forced-termination)
+after publishing maintenance. No standalone force-drain CLI command is provided;
+local validation, `jul doctor` and `jul diagnose` do not establish runtime
+safe-to-stop evidence.
+
 ## `jul support-bundle`
 
 Writes a bounded, secret-safe `tar.gz` archive locally and never uploads it
@@ -444,9 +450,4 @@ changes, service discovery, plugins and soak interpretation, see
   exercise the relevant routes in a running instance.
 - **Need a quick local server?** Use `jul run --serve DIR` or
   `jul run --proxy TARGET`; no TOML file is read.
-- **Withdrawing a maintenance member?** Use the [versioned member-drain API or
-  Console Apps member detail](upstreams.md#bounded-observation-and-explicit-forced-termination)
-  after publishing maintenance. No standalone force-drain CLI command is
-  provided; local configuration validation and `jul diagnose` do not establish
-  runtime safe-to-stop evidence.
 - **Key error?** See [effective-version provisioning and recovery](effective-versions.md).
