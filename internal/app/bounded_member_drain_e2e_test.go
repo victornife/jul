@@ -167,14 +167,32 @@ func testBoundedMemberDrainHTTPStreams(t *testing.T, proto int, start func(http.
 	if first.ProtoMajor != proto || second.ProtoMajor != proto {
 		t.Fatalf("wrong frontend protocols %s %s", first.Proto, second.Proto)
 	}
-	drained, peer := <-entered, <-entered
+	// Backend notifications can arrive in either order: a Flush may deliver
+	// bytes to the client before the origin goroutine records its admission.
+	// Identify the streams by their actual response bytes, not channel order.
+	readOrigin := func(r *http.Response) string {
+		t.Helper()
+		var marker [2]byte
+		if _, err := io.ReadFull(r.Body, marker[:]); err != nil || (marker[0] != 'a' && marker[0] != 'b') || marker[1] != '\n' {
+			t.Fatalf("origin marker %q: %v", marker, err)
+		}
+		return string(marker[0])
+	}
+	drained, peer := readOrigin(first), readOrigin(second)
 	if drained == peer {
 		t.Fatal("both admissions selected same member")
 	}
-	// Prove the first stream has received its actual backend bytes.
-	one := make([]byte, 2)
-	if _, err := io.ReadFull(first.Body, one); err != nil || string(one) != drained+"\n" {
-		t.Fatalf("first %q %v", one, err)
+	seen := map[string]bool{}
+	for range 2 {
+		select {
+		case id := <-entered:
+			seen[id] = true
+		case <-time.After(4 * time.Second):
+			t.Fatal("origin admission notification missing")
+		}
+	}
+	if !seen[drained] || !seen[peer] {
+		t.Fatalf("unexpected origin admissions: %v", seen)
 	}
 	publish(drained)
 	readStatus := func() upstream.MemberDrainStatus {
