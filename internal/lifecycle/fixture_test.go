@@ -389,6 +389,7 @@ func fullConfig() *config.Config {
 		Upstreams: []config.UpstreamConfig{{
 			WebSocketUpstreamProtocol: "http3",
 			Name:                      "app",
+			FallbackUpstream:          "reserve",
 			Strategy:                  "consistent_hash",
 			Hash: &config.HashConfig{
 				Key:       "header",

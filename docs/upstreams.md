@@ -131,6 +131,7 @@ concurrency and full command with the results.
 - [Reload behaviour](#reload-behaviour)
 - [Member maintenance](#member-maintenance)
 - [Primary and standby members](#primary-and-standby-members)
+- [Dynamic HTTP fallback](#dynamic-http-fallback)
 - [Health checks and backend trust](#health-checks-and-backend-trust)
 
 ## Pool basics
@@ -1066,6 +1067,151 @@ levels only, without priorities or weighted splitting between them. The pool's
 `backend_tls` policy applies to both. Qualified for HTTP reverse-proxy pools;
 configuration rejects these roles on pools also used by L4 `[[stream]]`,
 FastCGI, uWSGI or gRPC transcoding. Dedicated gRPC qualification is separate.
+
+## Dynamic HTTP fallback
+
+Set `fallback_upstream` on a DNS or Kubernetes HTTP primary to use one
+exclusive static pool when no primary is eligible. No spill on capacity,
+no cross-pool retries, and no caching. Failback requires five seconds of
+continuous primary readiness. Trust both origins with route credentials and
+bodies.
+
+### Selection and recovery
+
+Set `fallback_upstream = "reserve"` on a named DNS A/AAAA or Kubernetes HTTP
+pool to use a separate static pool when the discovered primary cannot take
+new work. The string is an exact upstream name; omitting it disables the
+relationship. Kubernetes needs a build with the `kubernetes` capability and
+explicit [authoritative empty
+membership](service-discovery.md#authoritative-empty-membership) if a complete
+zero-ready EndpointSlice list should withdraw installed members. A DNS error,
+missing record or failed EndpointSlice page keeps the installed set. Retained
+members that are still eligible continue serving.
+
+The two pools have independent health checks, circuits, affinity and capacity.
+The selection is for **new requests**, not a handoff of active exchanges.
+
+| What Jul observes | What happens to a new request |
+| --- | --- |
+| Primary eligible; no guard active | Use the primary. |
+| No primary eligible; fallback eligible | Admit to the fallback; start the guard on a successful claim. |
+| Primary recovered less than five continuous seconds ago | Stay on the eligible fallback; circuit-authorized primary probes can test recovery. |
+| Fallback unavailable while the primary stabilizes | Use an eligible primary without clearing the guard. |
+| Primary eligible with a closed circuit for five continuous seconds | Return new traffic to primary. |
+| Neither eligible | Jul returns `503 Service Unavailable` without attempting an origin. |
+
+Capacity exhaustion does not release an otherwise eligible pool. An application
+error, denied retry or non-replayable request does not switch pools. Any
+permitted retry stays in the pool that admitted the request. On paired routes,
+an HTTP/2 or HTTP/3 WebSocket Extended CONNECT client receives the selected
+origin's non-success final response, including an origin `Retry-After` and
+body. A refusal never opens a tunnel: an invalid success or `101` handshake
+still yields a Jul `502`.
+
+The fixed guard uses monotonic time, resets its recovery window when ordinary primary
+eligibility is lost and does not send extra probes. It survives reloads that
+reuse the same pair; removing or replacing the pair or restarting the process
+discards it. Existing connections to the fallback do not move when primary
+recovers. On a reload that reuses the static fallback pool, removing a member
+blocks new attempts to it after cutover, even from a queued request or an
+in-flight request eligible to retry. An attempt already claimed is not
+interrupted. Requests from an older configuration cannot use newly added
+or re-added static members. Removing or replacing the pair leaves already
+claimed attempts intact but stops further retry attempts from that pair.
+This dispatch rule does not bypass [application-sharing
+retirement](specs/application-sharing.md) (§8.4): changing
+the written fallback relationship, member configuration or backend TLS policy
+is an uncertain route destination change.
+
+### Configure and verify
+
+The [Compose lab](../examples/dynamic-http-fallback/compose.yaml) runs
+Jul with real Docker DNS and two independent origins. Run from the repository
+root on Linux with Docker Compose and the supported Go toolchain:
+
+```bash
+lab=$(mktemp -d)
+export JUL_DEMO_BIN="$lab/jul"
+CGO_ENABLED=0 go build -o "$JUL_DEMO_BIN" ./cmd/jul
+"$JUL_DEMO_BIN" check --config examples/dynamic-http-fallback/jul.toml
+docker compose -p jul-http-fallback-lab -f examples/dynamic-http-fallback/compose.yaml up --wait
+cd examples/dynamic-http-fallback
+host=$(docker compose -p jul-http-fallback-lab port jul 8080)
+curl -sS "http://$host/"  # primary
+docker compose -p jul-http-fallback-lab stop primary
+# Repeat after the primary has failed its health check: 503, Retry-After: 30, fallback
+curl -si "http://$host/"
+docker compose -p jul-http-fallback-lab start primary
+# First fallback, then primary after discovery, health and stabilization:
+curl -sS "http://$host/"
+docker compose -p jul-http-fallback-lab stop primary reserve
+# After the final probe confirms loss, Jul returns HTTP 503:
+curl -si "http://$host/"
+docker compose -p jul-http-fallback-lab down
+rm -- "$JUL_DEMO_BIN"
+rmdir -- "$lab"
+```
+
+The lab uses an isolated Docker network, a loopback host port, and a disposable
+local version key. The maintenance origin returns `503`, `Retry-After: 30`,
+and a `fallback` body. Its separate `/ready` endpoint returns `200` to keep
+the origin eligible for new work while it serves maintenance responses. Jul
+passes the public response through; it is neither an availability guarantee
+nor a successful business transaction.
+
+### Trust and rollback
+
+Both named pools must use the same `http` or `https` route scheme. For a
+remote origin use `https` and configure that pool's own
+[`backend_tls`](#backend_tls), for example `ca_mode = "file_only"`,
+`ca_file = "/etc/jul/reserve-ca.pem"` and
+`server_name = "reserve.example.net"` for a private-CA origin. Add
+`client_cert` and `client_key` only if that origin requires its own mTLS
+identity. Exercise an invalid CA or hostname in a test environment: the request
+must fail rather than accepting an unverified origin or retrying in the
+other pool. Cleartext is only for networks you explicitly trust and isolate.
+
+Treat the fallback as a recipient of the same route data. Jul may send the
+normal method, cookies, Authorization header, client metadata and request
+body after applying route authorization, WAF and header rules. Approve these
+data flows for both origins. Auxiliary egress controls are not a network ACL
+for data-plane proxy traffic. Cache-enabled fallback routes, per-route
+`backend_tls` overrides, insecure fallback TLS, Unix sockets, outbound WebSocket
+over HTTP/3, shared or chained fallback pools, direct consumers of the reserve,
+DNS SRV/Consul primaries, native gRPC and stream pools are unsupported.
+
+For file-owned configuration, edit the file, run `jul check` and use the normal
+reload path. For managed authority, preview and apply the raw configuration
+under the existing version check. A raw plan needs `config:write` and
+`config:raw`; publish needs `config:apply`. To disable fallback,
+remove the reference and publish that change (or roll back to the last
+known-good revision). Do not delete the reserve while leaving a dangling
+reference. Console Apps blocks deletion while the primary references the
+reserve. A rejected preview or reload leaves the live relation unchanged.
+
+### Diagnose new dispatch
+
+With `status:read`, use **Apps → primary pool** or `GET
+/api/v1/upstreams/primary`. The [discovery diagnosis](service-discovery.md#diagnose-discovery)
+also requires `observability:read`.
+The API separates configured `fallback_upstream` from the optional `fallback`
+observation. An absent observation means unavailable evidence, not zero
+members. `state` is `primary`, `fallback`, `stabilizing`, `primary_probe`,
+`emergency_primary` or `none`. `observed_at` is the sample time; optional
+`activated_at` and `primary_ready_since` report the guard activation and
+ordinary primary readiness, not a scheduled cutover or completed request.
+`discovery_state` distinguishes `authoritative_empty`, `unobserved`,
+`retained`, `configured_seed`, `preflight` and `worker`; `discovery_outcome`
+reports the latest completed refresh when known. A failed refresh can coexist
+with `authoritative_empty` if an earlier successful refresh installed zero.
+
+This is a capacity-independent policy sample. If it shows an eligible pool
+but requests fail, check that pool's admission, health and circuit evidence,
+then check the actual request's upstream attempt and outcome. For HTTPS pairs,
+inspect both pool policies and attributed attempts rather than interpreting a
+route-level single-transport TLS diagnosis. No new Prometheus label is needed;
+the existing per-pool counts and discovery errors retain their meaning. A
+single instance does not provide host failover.
 
 ## Health checks and backend trust
 

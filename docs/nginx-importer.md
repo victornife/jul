@@ -12,6 +12,12 @@ lost.
 Generated TOML is a draft, not a cutover certificate. Review every blocking and
 approximate result and validate the candidate before deployment.
 
+[Dynamic HTTP fallback](upstreams.md#dynamic-http-fallback) is a native Jul
+policy and is **not applicable** as an automatic import of any NGINX directive.
+In particular, an NGINX `backup` member is not an independent fallback pool
+with its own trust and recovery window. Preserve the importer's existing
+assessment and explicitly review any manual introduction of `fallback_upstream`.
+
 ## Usage
 
 ```bash

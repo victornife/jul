@@ -198,14 +198,18 @@ func (s *Server) v1Upstreams(c *config.Config) []adminapi.Upstream {
 	for i := range c.Upstreams {
 		up := &c.Upstreams[i]
 		entry := adminapi.Upstream{
-			Name:     up.Name,
-			Strategy: up.Strategy,
-			Hash:     upstreamHashView(up),
-			Backends: []adminapi.UpstreamBackend{},
+			Name:             up.Name,
+			Strategy:         up.Strategy,
+			Hash:             upstreamHashView(up),
+			Backends:         []adminapi.UpstreamBackend{},
+			FallbackUpstream: up.FallbackUpstream,
 		}
 		if l, ok := live[up.Name]; ok {
 			entry.Strategy = orDefault(l.Strategy, entry.Strategy)
 			entry.ServingGroup = l.ServingGroup
+			if l.Fallback != nil && l.Fallback.Upstream == up.FallbackUpstream {
+				entry.Fallback = l.Fallback
+			}
 		}
 		byAddress := indexLiveBackends(live[up.Name].Backends)
 		for j := range up.Servers {

@@ -280,12 +280,12 @@
     }
   ],
   "counts": {
-    "schema_paths": 605,
-    "schema_leaves": 505,
-    "registry_entries": 505,
+    "schema_paths": 606,
+    "schema_leaves": 506,
+    "registry_entries": 506,
     "startup_consumed": 49,
     "by_class": {
-      "hot_reload": 443,
+      "hot_reload": 444,
       "ignored_deprecated": 4,
       "new_listener_only": 7,
       "restart_required": 49,
@@ -6071,6 +6071,19 @@
       "class": "hot_reload",
       "subsystem": "resilience",
       "reason": "the bound is retuned on each backend in place while circuit state, the failure count and any half-open probe already in flight are preserved: rebuilding the breaker would forget which backends are currently out of rotation, and a reload during an incident would put every one of them back under full load at once",
+      "startup_consumed": false,
+      "address_keyed": false,
+      "conditional": false,
+      "deprecated": false,
+      "ignored": false,
+      "reserved": false,
+      "secret_digested": false
+    },
+    {
+      "path": "upstreams.*.fallback_upstream",
+      "class": "hot_reload",
+      "subsystem": "upstream",
+      "reason": "the upstream registry stages and swaps pools on each successful reload",
       "startup_consumed": false,
       "address_keyed": false,
       "conditional": false,

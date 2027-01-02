@@ -15,11 +15,13 @@ import (
 	"strings"
 	"time"
 
+	"jul/internal/adminapi"
 	"jul/internal/auth"
 	"jul/internal/config"
 	"jul/internal/middleware"
 	"jul/internal/rbac"
 	"jul/internal/server"
+	"jul/internal/upstream"
 	"jul/internal/waf"
 )
 
@@ -27,11 +29,25 @@ import (
 // adapts its internal pool snapshot into this shape so the admin package stays
 // decoupled from the upstream package.
 type UpstreamStatus struct {
-	Name             string                `json:"name"`
-	Strategy         string                `json:"strategy"`
-	Backends         []BackendStatus       `json:"backends"`
-	ServingDiscovery *DiscoveryObservation `json:"serving_discovery,omitempty"`
-	ServingGroup     string                `json:"serving_group,omitempty"`
+	Name             string                     `json:"name"`
+	Strategy         string                     `json:"strategy"`
+	Backends         []BackendStatus            `json:"backends"`
+	ServingDiscovery *DiscoveryObservation      `json:"serving_discovery,omitempty"`
+	ServingGroup     string                     `json:"serving_group,omitempty"`
+	Fallback         *adminapi.UpstreamFallback `json:"fallback,omitempty"`
+}
+
+// DescribeUpstreamFallback projects the same dispatch observation into the
+// pool API, Console and Diagnose without inferring readiness from counts.
+func DescribeUpstreamFallback(f *upstream.FallbackStatus) *adminapi.UpstreamFallback {
+	if f == nil {
+		return nil
+	}
+	return &adminapi.UpstreamFallback{
+		Upstream: f.Upstream, State: f.State, ObservedAt: adminapi.Timestamp(f.ObservedAt),
+		ActivatedAt: adminapi.Timestamp(f.ActivatedAt), PrimaryReadySince: adminapi.Timestamp(f.PrimaryReadySince),
+		DiscoveryState: f.DiscoveryState, DiscoveryOutcome: string(f.DiscoveryOutcome),
+	}
 }
 
 // DiscoveryObservation reports the last accepted result for a serving dynamic

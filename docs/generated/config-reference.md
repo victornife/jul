@@ -21,7 +21,7 @@ it. Conceptual explanations, operating guidance and examples stay in
 > may pass `jul check` while `jul lint` reports an error-severity finding —
 > lint policy is never converted into structural invalidity.
 
-Coverage: 505 configurable leaves.
+Coverage: 506 configurable leaves.
 
 ## `admin.audit_log_file` {#admin-audit_log_file}
 
@@ -5990,6 +5990,18 @@ FailTimeout is the deprecated spelling of [upstreams.resilience] fail_timeout: h
 | Constraint | non-negative |
 | Zero/empty semantics | omitted/zero defaults to 10s; deprecated in favour of upstreams[].resilience.fail_timeout, and setting both is an error |
 | Active when | always |
+
+## `upstreams.*.fallback_upstream` {#upstreams-x-fallback_upstream}
+
+FallbackUpstream names one exclusive static HTTP pool to use when this discovery-owned HTTP primary has no eligible member.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Optional | yes |
+| Lifecycle | `hot_reload` |
+| Subsystem | `upstream` |
+| Why | the upstream registry stages and swaps pools on each successful reload |
 
 ## `upstreams.*.hash.algorithm` {#upstreams-x-hash-algorithm}
 

@@ -534,6 +534,17 @@ type AttemptFunc func(ctx context.Context, b Attempt, n int) AttemptResult
 // Every backend the driver hands out is released by the driver, except after a
 // successful attempt that asked to retain it.
 func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopReason, error) {
+	return p.do(ctx, rr, nil, fn)
+}
+
+// Do uses an already owned first attempt, then runs the normal
+// single-pool retry contract. The caller owns the logical admission slot.
+func (d DispatchAdmission) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopReason, error) {
+	rr.Key = d.Key
+	return d.Pool.do(ctx, rr, &d, fn)
+}
+
+func (p *Pool) do(ctx context.Context, rr RetryRequest, owner *DispatchAdmission, fn AttemptFunc) (StopReason, error) {
 	deadline := ctx
 	var ownedCancel context.CancelFunc
 	if rr.Deadline > 0 {
@@ -561,9 +572,22 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 			}
 			stop := stopForExpiredContext(ctx, deadline)
 			p.observeRetryAttempts(retriesMade, stop)
-			return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+			return stop, errForExpiredContext(ctx, deadline, lastErr)
 		}
-		b, err := p.PickKeyed(deadline, rr.Key, tried)
+		var b Attempt
+		var err error
+		if n == 1 && owner != nil {
+			b = owner.Attempt
+			if err := deadline.Err(); err != nil {
+				p.ReleaseProbe(b)
+				p.Release(b.Backend)
+				return stopForExpiredContext(ctx, deadline), errForExpiredContext(ctx, deadline, nil)
+			}
+		} else if owner != nil {
+			b, err = owner.pair.pickRetry(deadline, owner, rr.Key, tried)
+		} else {
+			b, err = p.PickKeyed(deadline, rr.Key, tried)
+		}
 		if err != nil {
 			if pendingRefund != nil {
 				pendingRefund()
@@ -571,7 +595,7 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 			if n > 1 && deadline.Err() != nil {
 				stop := stopForExpiredContext(ctx, deadline)
 				p.observeRetryAttempts(retriesMade, stop)
-				return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+				return stop, errForExpiredContext(ctx, deadline, lastErr)
 			}
 			p.observeRetryAttempts(retriesMade, StopNoBackend)
 			if lastErr != nil {
@@ -595,7 +619,7 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 				}
 				stop := stopForExpiredContext(ctx, deadline)
 				p.observeRetryAttempts(retriesMade, stop)
-				return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+				return stop, errForExpiredContext(ctx, deadline, lastErr)
 			}
 			retriesMade++
 		} else {
@@ -631,69 +655,36 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 				Replayable:       rr.Replayable,
 				Terminal:         res.Terminal,
 				Remaining:        remaining,
-				UntriedBackend:   p.hasUntriedExcluding(deadline, tried, b.Identity()),
+				UntriedBackend:   p.hasUntriedExcluding(deadline, owner, tried, b.Identity()),
 				BudgetAllows:     true,
 			}
 			if stop := Retryable(d); stop != StopNone {
-				if res.RetainOnStop != nil {
-					res.RetainOnStop()
-				}
-				if res.Retain {
-					if res.RetainContext != nil && ownedCancel != nil {
-						*res.RetainContext = ownedCancel
-						ownedCancel = nil
-					}
-				} else {
-					p.Release(b.Backend)
-				}
-				p.observeRetryAttempts(retriesMade, stop)
-				return stop, nil
+				return p.keepApplicationResponse(b, res, &ownedCancel, retriesMade, stop)
 			}
 			delay, delayStop := backoffWithinBudgets(n, rr.BackoffInitial, rr.BackoffMax, rr.RetryAfterMax, remaining, rr.SleepBudget, sleepRemaining, res.RetryAfter, jitter)
 			if delayStop != StopNone {
-				if res.RetainOnStop != nil {
-					res.RetainOnStop()
-				}
-				if res.Retain {
-					if res.RetainContext != nil && ownedCancel != nil {
-						*res.RetainContext = ownedCancel
-						ownedCancel = nil
-					}
-				} else {
-					p.Release(b.Backend)
-				}
-				p.observeRetryAttempts(retriesMade, delayStop)
-				return delayStop, nil
+				return p.keepApplicationResponse(b, res, &ownedCancel, retriesMade, delayStop)
 			}
 			allowed, commit, refund := p.budget.Reserve()
 			if !allowed {
 				p.observeRetryBudgetDenied()
-				if res.RetainOnStop != nil {
-					res.RetainOnStop()
-				}
-				if res.Retain {
-					if res.RetainContext != nil && ownedCancel != nil {
-						*res.RetainContext = ownedCancel
-						ownedCancel = nil
-					}
-				} else {
-					p.Release(b.Backend)
-				}
-				p.observeRetryAttempts(retriesMade, StopBudget)
-				return StopBudget, nil
-			}
-			pendingCommit = commit
-			pendingRefund = refund
-			if rr.SleepBudget > 0 {
-				sleepRemaining -= delay
+				return p.keepApplicationResponse(b, res, &ownedCancel, retriesMade, StopBudget)
 			}
 
 			// Explicit abandonment point: record the attempt's single verdict,
 			// discard its response and release the backend slot before backoff
 			// or acquiring another backend. Clear any earlier transport error so
 			// a subsequent selection/deadline stop reflects this newer attempt.
+			if owner != nil && owner.retryRetired() {
+				refund()
+				return p.keepApplicationResponse(b, res, &ownedCancel, retriesMade, StopNoBackend)
+			}
 			if res.Abandon != nil {
 				res.Abandon()
+			}
+			pendingCommit, pendingRefund = commit, refund
+			if rr.SleepBudget > 0 {
+				sleepRemaining -= delay
 			}
 			lastErr = nil
 			p.Release(b.Backend)
@@ -705,7 +696,7 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 				pendingRefund()
 				stop := stopForExpiredContext(ctx, deadline)
 				p.observeRetryAttempts(retriesMade, stop)
-				return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+				return stop, errForExpiredContext(ctx, deadline, lastErr)
 			}
 
 			if rr.OnRetry != nil {
@@ -722,7 +713,7 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 					pendingRefund()
 					stop := stopForExpiredContext(ctx, deadline)
 					p.observeRetryAttempts(retriesMade, stop)
-					return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+					return stop, errForExpiredContext(ctx, deadline, lastErr)
 				case <-timer.C:
 				}
 			}
@@ -745,7 +736,7 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 			Replayable:      rr.Replayable,
 			Terminal:        res.Terminal,
 			Remaining:       remaining,
-			UntriedBackend:  p.hasUntried(deadline, tried),
+			UntriedBackend:  p.hasUntriedExcluding(deadline, owner, tried, BackendIdentity{}),
 			// Asking the budget costs an allowance, so the free conditions are
 			// asked first and the budget only if they all agree. Retryable
 			// evaluates BudgetAllows last precisely so this is sound.
@@ -775,7 +766,7 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 			pendingRefund()
 			stop := stopForExpiredContext(ctx, deadline)
 			p.observeRetryAttempts(retriesMade, stop)
-			return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+			return stop, errForExpiredContext(ctx, deadline, lastErr)
 		}
 
 		if rr.OnRetry != nil {
@@ -792,11 +783,24 @@ func (p *Pool) Do(ctx context.Context, rr RetryRequest, fn AttemptFunc) (StopRea
 				pendingRefund()
 				stop := stopForExpiredContext(ctx, deadline)
 				p.observeRetryAttempts(retriesMade, stop)
-				return stop, errForExpiredBackoff(ctx, deadline, lastErr)
+				return stop, errForExpiredContext(ctx, deadline, lastErr)
 			case <-timer.C:
 			}
 		}
 	}
+}
+
+func (p *Pool) keepApplicationResponse(b Attempt, res AttemptResult, cancel *context.CancelFunc, retriesMade int, stop StopReason) (StopReason, error) {
+	if res.RetainOnStop != nil {
+		res.RetainOnStop()
+	}
+	if !res.Retain {
+		p.Release(b.Backend)
+	} else if res.RetainContext != nil && *cancel != nil {
+		*res.RetainContext, *cancel = *cancel, nil
+	}
+	p.observeRetryAttempts(retriesMade, stop)
+	return stop, nil
 }
 
 func stopForExpiredContext(inbound, deadline context.Context) StopReason {
@@ -833,7 +837,7 @@ func backoffWithinBudgets(
 	return delay, stop
 }
 
-func errForExpiredBackoff(inbound, deadline context.Context, lastErr error) error {
+func errForExpiredContext(inbound, deadline context.Context, lastErr error) error {
 	if lastErr != nil {
 		return lastErr
 	}
@@ -867,14 +871,35 @@ func remainingFor(ctx context.Context) time.Duration {
 // the next iteration, and a backend that becomes ineligible in between simply
 // ends the sequence there.
 func (p *Pool) hasUntried(ctx context.Context, excluded map[BackendIdentity]struct{}) bool {
-	return p.hasUntriedExcluding(ctx, excluded, BackendIdentity{})
+	return p.hasUntriedExcluding(ctx, nil, excluded, BackendIdentity{})
 }
 
-func (p *Pool) hasUntriedExcluding(ctx context.Context, excluded map[BackendIdentity]struct{}, current BackendIdentity) bool {
+func (p *Pool) hasUntriedExcluding(ctx context.Context, owner *DispatchAdmission, excluded map[BackendIdentity]struct{}, current BackendIdentity) bool {
 	now := time.Now().UnixNano()
 	perBackend := p.Policy().MaxActivePerBackend()
 	hasCurrent := current != (BackendIdentity{})
-	candidates := p.candidates(ctx)
+	var candidates []*Backend
+	if owner != nil {
+		owner.pair.publication.RLock()
+		retired := owner.retryRetired()
+		epoch := p.backends.Load()
+		owner.pair.publication.RUnlock()
+		if retired || ctx.Err() != nil {
+			return false
+		}
+		candidates = *epoch
+		if owner.frozen != nil {
+			candidates = dispatchMembers(owner.frozen, epoch)
+		}
+	} else {
+		candidates = p.candidates(ctx)
+	}
+	eligible := func(b *Backend) bool {
+		if owner != nil {
+			return b.dispatchEligible(nil)
+		}
+		return b.available(now)
+	}
 	// Mirror selection: standbys count only once no other primary is selectable.
 	standby := !slices.ContainsFunc(candidates, func(b *Backend) bool {
 		id := b.Identity()
@@ -882,7 +907,7 @@ func (p *Pool) hasUntriedExcluding(ctx context.Context, excluded map[BackendIden
 			return false
 		}
 		_, tried := excluded[id]
-		return !tried && b.available(now)
+		return !tried && eligible(b)
 	})
 	for _, b := range candidates {
 		if b.Backup() != standby {
@@ -898,7 +923,7 @@ func (p *Pool) hasUntriedExcluding(ctx context.Context, excluded map[BackendIden
 		if perBackend > 0 && b.inflight.Load() >= perBackend {
 			continue
 		}
-		if b.available(now) {
+		if eligible(b) {
 			return true
 		}
 	}

@@ -1272,6 +1272,9 @@ and the changelog.
 
 ## Related
 
+- [ADR 0038](0038-dynamic-http-upstream-fallback.md) — named static fallback
+  for dynamic HTTP pools, with guarded failback and no cross-pool retries.
+
 - [ADR 0016](0016-inbound-identity-and-backend-peer-trust.md) — backend peer trust, the no-downgrade
   rule, and generation-owned transports.
 - [ADR 0011](0011-reload-plan.md) — the single reload transaction this record does not restructure.

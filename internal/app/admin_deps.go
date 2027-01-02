@@ -134,6 +134,9 @@ func AdaptUpstreams(in []upstream.PoolStatus) []admin.UpstreamStatus {
 			})
 		}
 		ps.ServingGroup = worseServingGroup(ps.ServingGroup, p.ServingGroup)
+		if p.Fallback != nil {
+			ps.Fallback = admin.DescribeUpstreamFallback(p.Fallback)
+		}
 		byName[p.Name] = ps
 	}
 	out := make([]admin.UpstreamStatus, 0, len(byName))

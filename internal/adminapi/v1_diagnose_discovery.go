@@ -33,6 +33,7 @@ type DiagnosisDiscovery struct {
 	AcceptedChanged  *bool                      `json:"accepted_membership_changed,omitempty"`
 	RecoveredAt      string                     `json:"recovered_at,omitempty"`
 	Membership       *DiagnosisDiscoveryMembers `json:"membership,omitempty"`
+	Fallback         *UpstreamFallback          `json:"fallback,omitempty"`
 }
 
 type DiagnosisDiscoveryMembers struct {

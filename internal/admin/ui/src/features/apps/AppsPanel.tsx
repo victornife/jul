@@ -147,7 +147,7 @@ function AppCard({ app, onOpen }: { readonly app: AppProjection; readonly onOpen
   );
 }
 
-// Filters narrow the App list by live health and route usage. They run over the
+// Filters narrow the App list by live health and references. They run over the
 // projection and persist across sessions; they never alter exact App selection.
 type HealthFilter = "all" | "healthy" | "degraded";
 type UsageFilter = "all" | "used" | "unused";
@@ -158,7 +158,7 @@ type UsageFilter = "all" | "used" | "unused";
 function appMatches(app: AppProjection, health: HealthFilter, usage: UsageFilter): boolean {
   if (health === "healthy" && app.verdict !== "healthy") return false;
   if (health === "degraded" && app.verdict !== "degraded" && app.verdict !== "down") return false;
-  const used = (app.routes_using ?? []).length > 0;
+  const used = (app.routes_using ?? []).length > 0 || Boolean(app.fallback_for);
   if (usage === "used" && !used) return false;
   if (usage === "unused" && used) return false;
   return true;
@@ -275,7 +275,7 @@ export function AppsPanel() {
               className="rounded-md border border-jul-border bg-jul-surface px-3 py-1.5 text-sm text-jul-text focus:outline-none focus:ring-1 focus:ring-jul-accent"
             >
               <option value="all">Any usage</option>
-              <option value="used">Used by a route</option>
+              <option value="used">Referenced</option>
               <option value="unused">Unused</option>
             </select>
           </label>

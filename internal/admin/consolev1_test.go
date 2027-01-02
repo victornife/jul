@@ -367,8 +367,9 @@ func TestStatusAPI(t *testing.T) {
 			Strategy: "consistent_hash",
 			Hash:     &config.HashConfig{Key: "cookie", Name: "sid"},
 		}, {
-			Name:      "web",
-			Discovery: &config.DiscoveryConfig{Type: "kubernetes", Kubernetes: &config.KubernetesDiscovery{AuthoritativeEmpty: true}},
+			Name:             "web",
+			Discovery:        &config.DiscoveryConfig{Type: "kubernetes", Kubernetes: &config.KubernetesDiscovery{AuthoritativeEmpty: true}},
+			FallbackUpstream: "sessions",
 		}, {
 			Name:      "worker",
 			Discovery: &config.DiscoveryConfig{Type: "kubernetes", Kubernetes: &config.KubernetesDiscovery{}},
@@ -413,7 +414,7 @@ func TestStatusAPI(t *testing.T) {
 		"WebSocket Extended CONNECT (HTTP/2)", "WebSocket Extended CONNECT (HTTP/3)",
 		"WebSocket upstream HTTP/3",
 		"gRPC transcoding", "Upstream pools", "Active health checks", "Service discovery",
-		"Consistent-hash affinity", "Application outcome policy",
+		"Consistent-hash affinity", "Application outcome policy", "Dynamic HTTP fallback",
 		"Prometheus metrics", "Access log", "Backend dial-failure accounting",
 		"Per-route HTTP metrics",
 		"Admin transport security", "Supported external admin API",
@@ -430,6 +431,9 @@ func TestStatusAPI(t *testing.T) {
 	}
 	if got := statusRows["Application quotas"].Detail; got != "1 policy; 1 attached route" {
 		t.Errorf("application quota status detail = %q, want bounded policy and route counts", got)
+	}
+	if got := statusRows["Dynamic HTTP fallback"].Detail; got != "1 configured pool pair" {
+		t.Errorf("dynamic HTTP fallback detail = %q", got)
 	}
 	if got := statusRows["Early admission"].Detail; got != "1 policy; 1 attached route" {
 		t.Errorf("early admission status detail = %q, want bounded policy and route counts", got)

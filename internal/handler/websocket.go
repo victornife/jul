@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
 	"jul/internal/downloadbudget"
 	"jul/internal/middleware"
 	"jul/internal/respwriter"
@@ -69,13 +71,18 @@ func (h *proxyHandler) serveExtendedWebSocket(w http.ResponseWriter, r *http.Req
 	out = pr.Out
 	response, err := h.Transport.RoundTrip(out)
 	if err != nil {
-		if !errors.Is(err, context.Canceled) {
+		var failure *httpProxyFailure
+		if !errors.Is(err, context.Canceled) || (errors.As(err, &failure) && failure.outcome == middleware.HTTPPoolAdmissionRefused) {
 			if h.ErrorHandler != nil {
 				h.ErrorHandler(w, r, err)
 			} else {
 				rejectWebSocketHandshake(w, r, "upstream WebSocket handshake failed", http.StatusBadGateway)
 			}
 		}
+		return
+	}
+	if h.dispatch != nil && response.StatusCode >= http.StatusMultipleChoices {
+		h.relayExtendedWebSocketRefusal(w, r, response)
 		return
 	}
 	validHandshake := response.StatusCode == http.StatusSwitchingProtocols && validBackendWebSocketResponse(response, key)
@@ -109,7 +116,7 @@ func (h *proxyHandler) serveExtendedWebSocket(w http.ResponseWriter, r *http.Req
 		return
 	}
 	backend = respwriter.AttachUpgradedBackend(r.Context(), backend, true)
-	copyWebSocketResponseHeaders(w.Header(), response.Header.Clone())
+	copyWebSocketResponseHeaders(w.Header(), response.Header.Clone(), true)
 	controller := http.NewResponseController(w)
 	if r.ProtoMajor == 2 {
 		if err := controller.EnableFullDuplex(); err != nil {
@@ -145,6 +152,31 @@ func (h *proxyHandler) serveExtendedWebSocket(w http.ResponseWriter, r *http.Req
 	front = respwriter.AttachExtendedStream(r.Context(), front, backend)
 	if err := relayExtendedWebSocket(front, backend); err != nil && h.logger != nil {
 		h.logger.Error("proxy WebSocket tunnel ended with an error", "path", r.URL.Path, "error", err)
+	}
+}
+
+func (h *proxyHandler) relayExtendedWebSocketRefusal(w http.ResponseWriter, r *http.Request, response *http.Response) {
+	defer response.Body.Close()
+	copyWebSocketResponseHeaders(w.Header(), response.Header.Clone(), false)
+	w.WriteHeader(response.StatusCode)
+	buf := defaultProxyBufferPool.Get()
+	defer defaultProxyBufferPool.Put(buf)
+	if _, err := io.CopyBuffer(w, response.Body, buf); err != nil {
+		if h.logger != nil && r.Context().Err() == nil {
+			h.logger.Error("proxy WebSocket refusal body copy failed", "path", r.URL.Path, "error", err)
+		}
+		panic(http.ErrAbortHandler)
+	}
+	if len(response.Trailer) > 0 {
+		trailers := response.Trailer.Clone()
+		trailers["Connection"] = response.Header.Values("Connection")
+		removeWebSocketHopHeaders(trailers)
+		for name, values := range trailers {
+			if httpguts.ValidHeaderFieldName(name) && httpguts.ValidTrailerHeader(name) &&
+				!strings.HasPrefix(strings.ToLower(name), "sec-websocket-") {
+				w.Header()[http.TrailerPrefix+name] = values
+			}
+		}
 	}
 }
 
@@ -281,13 +313,20 @@ func isWebSocketTokenByte(char byte) bool {
 		strings.ContainsRune("!#$%&'*+-.^_`|~", rune(char))
 }
 
-func copyWebSocketResponseHeaders(dst, src http.Header) {
+func copyWebSocketResponseHeaders(dst, src http.Header, tunnel bool) {
 	removeWebSocketHopHeaders(src)
 	for name, values := range src {
-		if strings.EqualFold(name, "Sec-WebSocket-Accept") ||
-			strings.EqualFold(name, "Sec-WebSocket-Key") ||
-			strings.EqualFold(name, "Content-Length") {
+		switch textproto.CanonicalMIMEHeaderKey(name) {
+		case "Sec-Websocket-Accept", "Sec-Websocket-Key":
 			continue
+		case "Content-Length":
+			if tunnel {
+				continue
+			}
+		case "Sec-Websocket-Protocol", "Sec-Websocket-Extensions":
+			if !tunnel {
+				continue
+			}
 		}
 		for _, value := range values {
 			dst.Add(name, value)

@@ -431,6 +431,12 @@ func configuredBackendIdentity(raw string) (network, address string) {
 
 func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjection {
 	routesByUpstream := routesUsingUpstreams(c)
+	fallbackFor := make(map[string]string)
+	for _, up := range c.Upstreams {
+		if up.FallbackUpstream != "" {
+			fallbackFor[up.FallbackUpstream] = up.Name
+		}
+	}
 	out := make([]AppProjection, 0, len(c.Upstreams))
 	for i := range c.Upstreams {
 		up := &c.Upstreams[i]
@@ -442,6 +448,7 @@ func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjecti
 			Backends:                  make([]BackendProjection, 0, len(up.Servers)),
 			MaxFails:                  up.CircuitMaxFails(),
 			RoutesUsing:               routesByUpstream[up.Name],
+			FallbackFor:               fallbackFor[up.Name],
 		}
 		if d := up.CircuitFailTimeout(); d > 0 {
 			ap.FailTimeout = d.String()
@@ -502,6 +509,10 @@ func projectApps(c *config.Config, live map[string]UpstreamStatus) []AppProjecti
 		livePool := live[up.Name]
 		ap.ServingDiscovery = livePool.ServingDiscovery
 		ap.ServingGroup = livePool.ServingGroup
+		ap.FallbackUpstream = up.FallbackUpstream
+		if livePool.Fallback != nil && livePool.Fallback.Upstream == up.FallbackUpstream {
+			ap.Fallback = livePool.Fallback
+		}
 		liveMap := indexLiveBackends(livePool.Backends)
 		seen := make(map[string]bool, len(up.Servers))
 		for _, b := range up.Servers {

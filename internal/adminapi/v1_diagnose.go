@@ -564,9 +564,10 @@ type DiagnosisWAFEvent struct {
 }
 
 type DiagnosisPoolHealth struct {
-	Members         int   `json:"members"`
-	Dynamic         bool  `json:"dynamic"`
-	ProbeIntervalMs int64 `json:"probe_interval_ms"`
+	Members         int               `json:"members"`
+	Dynamic         bool              `json:"dynamic"`
+	ProbeIntervalMs int64             `json:"probe_interval_ms"`
+	Fallback        *UpstreamFallback `json:"fallback,omitempty"`
 }
 
 type DiagnosisMemberHealth struct {

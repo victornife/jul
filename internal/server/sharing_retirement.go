@@ -258,12 +258,14 @@ type RouteAuthEvidence struct {
 // LoadedHandlerInput identifies a handler's resolved inputs, including the
 // actual root pool, which may contain system roots absent from its fingerprint.
 type LoadedHandlerInput struct {
-	RouteID        string
-	Identity       string
-	RootCAs        *x509.CertPool
-	TLSWithoutName string
-	TLSRouteID     string
-	TLSEvidence    *backendtls.TransportEvidence
+	RouteID             string
+	Identity            string
+	RootCAs             *x509.CertPool
+	TLSWithoutName      string
+	TLSRouteID          string
+	TLSEvidence         *backendtls.TransportEvidence
+	FallbackTLSIdentity string
+	FallbackRootCAs     *x509.CertPool
 }
 
 // WrapHandlersWithLoadedAccess attaches the generation-owned loaded access
@@ -348,7 +350,7 @@ func (f *LoadedAccessFiles) samePacingInputs(next *LoadedAccessFiles, cfg *confi
 	}
 	for i, input := range f.handlerInputs {
 		candidate := next.handlerInputs[i]
-		if input.Identity != candidate.Identity || !input.RootCAs.Equal(candidate.RootCAs) {
+		if input.Identity != candidate.Identity || !input.sameTransportRoots(candidate) {
 			return false
 		}
 	}
@@ -411,7 +413,7 @@ func sameTLSNameReviewInputs(before, after *LoadedAccessFiles, routeID string) b
 	found := false
 	for i, old := range before.handlerInputs {
 		next := after.handlerInputs[i]
-		if old.RouteID != next.RouteID || !old.RootCAs.Equal(next.RootCAs) {
+		if old.RouteID != next.RouteID || !old.sameTransportRoots(next) {
 			return false
 		}
 		if old.RouteID == routeID {
@@ -424,6 +426,12 @@ func sameTLSNameReviewInputs(before, after *LoadedAccessFiles, routeID string) b
 		}
 	}
 	return found
+}
+
+func (old LoadedHandlerInput) sameTransportRoots(next LoadedHandlerInput) bool {
+	return old.RootCAs.Equal(next.RootCAs) &&
+		old.FallbackTLSIdentity == next.FallbackTLSIdentity &&
+		old.FallbackRootCAs.Equal(next.FallbackRootCAs)
 }
 
 // WithCompiledWAF binds engine-owned external source digests from compiled
@@ -783,7 +791,8 @@ func ComputePublishEntryTransitions(
 		)
 
 		hasNarrowedChange := slices.Contains(classes, "narrowed")
-		hasUncertain := slices.Contains(classes, "uncertain") || targetChanged
+		hasUncertain := slices.Contains(classes, "uncertain") || targetChanged ||
+			!config.WrittenFallbackDependenciesEqual(prevRaw, nextRaw, b.loc, a.loc, publishUpstreamAccessEqual)
 		triggersRetirement := hasNarrowedChange || hasUncertain
 		hasNarrowed := hasNarrowedChange || aEffLoc.Withdrawn || aEffLoc.Deny
 
@@ -1775,38 +1784,14 @@ func publishTargetAndUpstreamEqual(before, after *config.Config, bLoc, aLoc conf
 		!reflect.DeepEqual(bLoc.BackendTLS, aLoc.BackendTLS) {
 		return false
 	}
-	bUp := config.ResolveLocationUpstreamName(before, bLoc)
-	aUp := config.ResolveLocationUpstreamName(after, aLoc)
-	if bUp != aUp {
-		return false
-	}
-	if aUp != "" {
-		var bu, au *config.UpstreamConfig
-		for i := range before.Upstreams {
-			if before.Upstreams[i].Name == aUp {
-				bu = &before.Upstreams[i]
-				break
-			}
-		}
-		for i := range after.Upstreams {
-			if after.Upstreams[i].Name == aUp {
-				au = &after.Upstreams[i]
-				break
-			}
-		}
-		if (bu == nil) != (au == nil) {
-			return false
-		}
-		if bu != nil && au != nil {
-			if bu.Strategy != au.Strategy || !reflect.DeepEqual(bu.Hash, au.Hash) ||
-				!reflect.DeepEqual(bu.BackendTLS, au.BackendTLS) ||
-				!slices.Equal(bu.Servers, au.Servers) ||
-				!reflect.DeepEqual(bu.Discovery, au.Discovery) {
-				return false
-			}
-		}
-	}
-	return true
+	return config.LocationTargetUpstreamsEqual(before, after, bLoc, aLoc, publishUpstreamAccessEqual)
+}
+
+func publishUpstreamAccessEqual(b, a config.UpstreamConfig) bool {
+	return b.Strategy == a.Strategy && reflect.DeepEqual(b.Hash, a.Hash) &&
+		reflect.DeepEqual(b.BackendTLS, a.BackendTLS) &&
+		slices.Equal(b.Servers, a.Servers) &&
+		reflect.DeepEqual(b.Discovery, a.Discovery)
 }
 
 // Keep unused bytes import satisfied if needed by future helpers.

@@ -3581,6 +3581,10 @@
             "type": "string",
             "x-jul-constraint": "non-negative"
           },
+          "fallback_upstream": {
+            "description": "FallbackUpstream names one exclusive static HTTP pool to use when this discovery-owned HTTP primary has no eligible member",
+            "type": "string"
+          },
           "hash": {
             "additionalProperties": false,
             "properties": {

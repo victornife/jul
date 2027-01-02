@@ -53,6 +53,7 @@ type PoolHealth struct {
 	PendingRequests, MaxPendingRequests int64
 	TLSEvidence                         *backendtls.TransportEvidence
 	Discovery                           DiscoveryProgress
+	Fallback                            *FallbackStatus
 }
 
 // ReadHealth reads only this published pool's membership, without reserving
@@ -107,6 +108,7 @@ func (s *PoolSnapshot) readHealth(limit int, discovery bool) (PoolHealth, func()
 		Members: make([]MemberHealth, 0, min(len(members), max(0, limit))),
 		Total:   len(members), Dynamic: s.dynamic, Interval: time.Duration(p.probeInterval.Load()),
 		Discovery:      progress,
+		Fallback:       s.fallback.status(),
 		TLSEvidence:    probeTLS,
 		ActiveRequests: p.admission.Active(), MaxActiveRequests: policy.MaxActiveRequests(),
 		PendingRequests: p.admission.Pending(), MaxPendingRequests: int64(policy.MaxPendingRequests()),
@@ -171,6 +173,7 @@ type PoolSnapshot struct {
 	backends    []*Backend
 	memberEpoch *[]*Backend
 	balancer    Balancer
+	fallback    *FallbackDispatch
 
 	// pool is the live pool this snapshot was captured from. For dynamic pools
 	// it is used to serve request-time backend views.
@@ -280,7 +283,21 @@ func (p *Pool) pickExcluding(excluded map[BackendIdentity]struct{}) (Attempt, er
 }
 
 func (p *Pool) pickKeyed(key affinity.Key, excluded map[BackendIdentity]struct{}) (Attempt, error) {
+	if p.dispatchOwners.Load() != 0 {
+		var notifications []func()
+		p.updateMu.Lock()
+		at, err := p.pickWithDispatchLock(key, excluded, &notifications)
+		p.updateMu.Unlock()
+		for _, notify := range notifications {
+			notify()
+		}
+		return at, err
+	}
 	return selectBackend(*p.backends.Load(), p.balancer, p.Policy().MaxActivePerBackend(), excluded, key)
+}
+
+func (p *Pool) pickWithDispatchLock(key affinity.Key, excluded map[BackendIdentity]struct{}, notifications *[]func()) (Attempt, error) {
+	return selectBackendWithNotifications(p.Backends(), p.balancer, p.Policy().MaxActivePerBackend(), excluded, key, notifications)
 }
 
 // candidates returns the backend set the next selection would draw from, taking
@@ -323,6 +340,10 @@ func (p *Pool) candidates(ctx context.Context) []*Backend {
 // Primaries and standbys are separate tiers. Standbys are considered only when
 // no primary remains selectable; saturated primaries do not spill over.
 func selectBackend(backends []*Backend, bal Balancer, perBackend int64, excluded map[BackendIdentity]struct{}, key affinity.Key) (Attempt, error) {
+	return selectBackendWithNotifications(backends, bal, perBackend, excluded, key, nil)
+}
+
+func selectBackendWithNotifications(backends []*Backend, bal Balancer, perBackend int64, excluded map[BackendIdentity]struct{}, key affinity.Key, notifications *[]func()) (Attempt, error) {
 	now := time.Now().UnixNano()
 	var stackAvail [32]*Backend
 	var avail []*Backend
@@ -334,7 +355,10 @@ func selectBackend(backends []*Backend, bal Balancer, perBackend int64, excluded
 	saturated := false
 	for _, standby := range [2]bool{false, true} {
 		for _, b := range backends {
-			if b.backup.Load() != standby || !b.available(now) {
+			if b.backup.Load() != standby {
+				continue
+			}
+			if notifications == nil && !b.available(now) || notifications != nil && !b.dispatchEligible(notifications) {
 				continue
 			}
 			if len(excluded) > 0 {
@@ -354,7 +378,7 @@ func selectBackend(backends []*Backend, bal Balancer, perBackend int64, excluded
 			if b == nil {
 				break
 			}
-			if at, ok := b.admit(); ok {
+			if at, ok := b.admitWithNotifications(notifications); ok {
 				// Count the request before rechecking intent: a status reader that
 				// sees maintenance and then zero in flight cannot miss this one.
 				b.acquire()

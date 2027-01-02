@@ -158,10 +158,18 @@ func (g *Generation) Stage(c io.Closer) {
 // in-flight request still uses it. Commit must be called at most once; a second
 // call, or an Abort after Commit, is a no-op that returns a no-op callback.
 func (g *Generation) Commit() func() {
+	return g.commit(nil)
+}
+
+func (g *Generation) commit(commitPools func()) func() {
 	if g.committed || g.aborted {
 		return func() {}
 	}
-	g.parent.pools.Commit()
+	if commitPools == nil {
+		g.parent.pools.Commit()
+	} else {
+		commitPools()
+	}
 	if g.quotaCandidate != nil {
 		g.quotaCandidate.Commit()
 	}

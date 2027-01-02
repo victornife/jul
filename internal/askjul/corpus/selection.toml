@@ -800,11 +800,16 @@ exclude = ["Metrics", "Benchmarks", "GA status", "See also", "Security / threat 
 [[documents]]
 source = "docs/upstreams.md"
 prefix = "upstreams"
-split = ["Retry", "Admission and overload control"]
+split = ["Retry", "Admission and overload control", "Dynamic HTTP fallback"]
+# Keep the fallback capability and limits; the walkthrough stays in the guide.
 exclude = [
   "Contents",
   "Member maintenance",
   "Primary and standby members",
+  "Selection and recovery",
+  "Configure and verify",
+  "Trust and rollback",
+  "Diagnose new dispatch",
   "Requests versus sockets",
   "Passive-health attribution",
   "Reload",

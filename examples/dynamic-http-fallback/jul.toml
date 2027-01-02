@@ -1,0 +1,38 @@
+# Copyright 2027 Victor Niharra <vniharrafe@gmail.com>
+# SPDX-License-Identifier: agpl
+
+[[servers]]
+listen = "0.0.0.0:8080"
+
+[[servers.locations]]
+match = { type = "prefix", path = "/" }
+proxy_pass = "http://primary"
+
+[[upstreams]]
+name = "primary"
+fallback_upstream = "reserve"
+
+[upstreams.discovery]
+type = "dns"
+target = "primary:8080"
+refresh = "1s"
+
+[upstreams.health_check]
+enabled = true
+path = "/ready"
+interval = "1s"
+timeout = "500ms"
+unhealthy_threshold = 1
+healthy_threshold = 1
+
+[[upstreams]]
+name = "reserve"
+servers = [{ address = "reserve:8080" }]
+
+[upstreams.health_check]
+enabled = true
+path = "/ready"
+interval = "1s"
+timeout = "500ms"
+unhealthy_threshold = 1
+healthy_threshold = 1

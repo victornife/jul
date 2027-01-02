@@ -11,6 +11,10 @@ Dates are in ISO 8601 format (`YYYY-MM-DD`).
 
 ### Added
 
+- Configure an independent static fallback for a DNS or Kubernetes HTTP pool
+  with `fallback_upstream`. See the [selection, trust and recovery
+  guide](docs/upstreams.md#dynamic-http-fallback) (#894).
+
 - Add a runnable Docker Compose example that publishes two existing apps through
   one Jul gateway with TLS, loopback-only Console access and recreation checks
   (#879).

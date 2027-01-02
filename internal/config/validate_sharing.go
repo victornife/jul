@@ -1080,10 +1080,92 @@ func ResolveAuthUpstreamName(c *Config, rawURL string) string {
 	return ""
 }
 
+func lookupSharingUpstream(c *Config, name string) *UpstreamConfig {
+	if c != nil && name != "" {
+		for i := range c.Upstreams {
+			if c.Upstreams[i].Name == name {
+				return &c.Upstreams[i]
+			}
+		}
+	}
+	return nil
+}
+
+func locationTargetUpstreams(c *Config, loc LocationConfig) []string {
+	primaryName := ResolveLocationUpstreamName(c, loc)
+	names := []string{primaryName}
+	if c == nil || !LocationUsesHTTPProxy(loc) {
+		return names
+	}
+	add := func(name string) {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	addReserve := func(ref string) {
+		if ref == "" {
+			return
+		}
+		if lookupSharingUpstream(c, ref) != nil {
+			add(ref)
+			return
+		}
+		// Sharing must not use a resolved secret to select the written
+		// inputs: a caller could otherwise probe the hidden reference by
+		// editing one possible destination at a time.
+		for _, u := range c.Upstreams {
+			if ContainsSecretRef(ref) || ContainsSecretRef(u.Name) {
+				add(u.Name)
+			}
+		}
+		add(ref)
+	}
+	if primary := lookupSharingUpstream(c, primaryName); primary != nil {
+		addReserve(primary.FallbackUpstream)
+	} else {
+		targetRef := ContainsSecretRef(loc.ProxyPass)
+		for _, u := range c.Upstreams {
+			if u.FallbackUpstream != "" && (targetRef || ContainsSecretRef(u.Name)) {
+				add(u.Name)
+				addReserve(u.FallbackUpstream)
+			}
+		}
+	}
+	sort.Strings(names[1:])
+	return names
+}
+
+// LocationTargetUpstreamsEqual compares the action's primary and fallback
+// dependencies by role and delegates comparison of each pool's access inputs.
+func LocationTargetUpstreamsEqual(before, after *Config, bLoc, aLoc LocationConfig, equal func(UpstreamConfig, UpstreamConfig) bool) bool {
+	bNames, aNames := locationTargetUpstreams(before, bLoc), locationTargetUpstreams(after, aLoc)
+	return targetUpstreamsEqual(before, after, bNames, aNames, equal)
+}
+
+// WrittenFallbackDependenciesEqual checks the recorded dependency set of a
+// paired route, including possible destinations of unresolved references.
+// Non-paired routes retain their existing effective target comparison.
+func WrittenFallbackDependenciesEqual(before, after *Config, bLoc, aLoc LocationConfig, equal func(UpstreamConfig, UpstreamConfig) bool) bool {
+	bNames, aNames := locationTargetUpstreams(before, bLoc), locationTargetUpstreams(after, aLoc)
+	return len(bNames) == 1 && len(aNames) == 1 || targetUpstreamsEqual(before, after, bNames, aNames, equal)
+}
+
+func targetUpstreamsEqual(before, after *Config, bNames, aNames []string, equal func(UpstreamConfig, UpstreamConfig) bool) bool {
+	if !slices.Equal(bNames, aNames) {
+		return false
+	}
+	for _, name := range aNames {
+		b, a := lookupSharingUpstream(before, name), lookupSharingUpstream(after, name)
+		if (b == nil) != (a == nil) || (b != nil && (b.FallbackUpstream != a.FallbackUpstream || !equal(*b, *a))) {
+			return false
+		}
+	}
+	return true
+}
+
 // ResolveLocationDependencyUpstreams returns the sorted, deduplicated set of
-// upstream pool names that loc depends on across its action target
-// (proxy_pass, grpc_transcode.target, uwsgi_pass, fastcgi_pass) and its
-// authentication subrequests (auth.forward_auth.url, auth.jwt.jwks_url).
+// upstream pools used by loc's action (including a static HTTP fallback) and
+// by its authentication subrequests (auth.forward_auth.url, auth.jwt.jwks_url).
 func ResolveLocationDependencyUpstreams(c *Config, loc LocationConfig) []string {
 	var names []string
 	add := func(name string) {
@@ -1091,7 +1173,9 @@ func ResolveLocationDependencyUpstreams(c *Config, loc LocationConfig) []string 
 			names = append(names, name)
 		}
 	}
-	add(ResolveLocationUpstreamName(c, loc))
+	for _, name := range locationTargetUpstreams(c, loc) {
+		add(name)
+	}
 	if loc.Auth != nil {
 		if loc.Auth.ForwardAuth != nil {
 			add(ResolveAuthUpstreamName(c, loc.Auth.ForwardAuth.URL))

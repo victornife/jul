@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -2437,6 +2439,105 @@ func TestR1ShadowPoolPreviewAndPublishParity(t *testing.T) {
 			}
 			if len(pub) != 1 || !pub[0].Retire {
 				t.Fatalf("publish missed upstream membership change (shadow=%v): %+v", shadow, pub)
+			}
+		})
+	}
+}
+
+func TestFallbackDependencySharingPreviewPublishAndPostcondition(t *testing.T) {
+	cfg := config.ProxyTarget("https://primary", "127.0.0.1:8080")
+	cfg.Servers[0].Locations[0].RouteID = strPtrTest("app")
+	cfg.Upstreams = []config.UpstreamConfig{
+		{Name: "primary", Discovery: &config.DiscoveryConfig{Type: "dns", Target: "origin.example.test:443"}, FallbackUpstream: "reserve"},
+		{Name: "reserve", Servers: []config.UpstreamServer{{Address: "127.0.0.1:8443"}},
+			BackendTLS: &config.BackendTLSConfig{ServerName: "reserve.example.test"}},
+		{Name: "other", Servers: []config.UpstreamServer{{Address: "127.0.0.1:9443"}}},
+	}
+	t.Setenv("JUL_TEST_FALLBACK_TARGET", "reserve")
+	refFile := filepath.Join(t.TempDir(), "reserve.txt")
+	if err := os.WriteFile(refFile, []byte("reserve"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name      string
+		edit      func(*config.Config)
+		want      bool
+		reference string
+	}{
+		{"reserve reference", func(c *config.Config) { c.Upstreams[0].FallbackUpstream = "other" }, true, "reserve"},
+		{"reserve removed", func(c *config.Config) { c.Upstreams[0].FallbackUpstream = "" }, true, "reserve"},
+		{"reserve address", func(c *config.Config) { c.Upstreams[1].Servers[0].Address = "127.0.0.1:8444" }, true, "reserve"},
+		{"reserve TLS identity", func(c *config.Config) { c.Upstreams[1].BackendTLS.ServerName = "new.example.test" }, true, "reserve"},
+		{"unused pool", func(c *config.Config) { c.Upstreams[2].Servers[0].Address = "127.0.0.1:9444" }, false, "reserve"},
+		{"environment-backed reserve", func(c *config.Config) { c.Upstreams[1].Servers[0].Address = "127.0.0.1:8444" }, true, "${env:JUL_TEST_FALLBACK_TARGET}"},
+		{"file-backed potential destination", func(c *config.Config) { c.Upstreams[2].Servers[0].Address = "127.0.0.1:9444" }, true, "${file:" + refFile + "}"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			base, err := cfg.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			base.Upstreams[0].FallbackUpstream = test.reference
+			before, err := config.NewCandidate(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := base.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			test.edit(next)
+			after, err := config.NewCandidate(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current := before.Raw
+			s := newTestServer(t, config.AdminConfig{}, Deps{
+				LiveSnapshot: func() server.LiveSnapshot {
+					return server.LiveSnapshot{Generation: 1, RawConfig: current, EffectiveConfig: current}
+				},
+			})
+			rep := s.BuildSharingPlanReport(before.Raw, before.Effective, after.Raw, after.Effective, true, nil, true)
+			pub := server.ComputePublishEntryTransitions(before.Raw, before.Effective, nil, after.Raw, after.Effective, nil, nil, nil)
+			if _, fileBacked := config.SecretRefSchemes(test.reference); fileBacked && rep.FileBackedEntryCount != 1 {
+				t.Errorf("reference-backed destination missing file input notice: %+v", rep.FileBackedEntries)
+			}
+			if got := s.keyedAccessFingerprint(before.Raw, 0, 0) != s.keyedAccessFingerprint(after.Raw, 0, 0); got != test.want {
+				t.Errorf("access fingerprint changed=%t, want %t", got, test.want)
+			}
+			if len(pub) != 1 || pub[0].Retire != test.want {
+				t.Errorf("publish transitions = %+v, want retire=%t on app", pub, test.want)
+			}
+			if !test.want {
+				if len(rep.Entries) != 0 || rep.RequiresAcknowledgement {
+					t.Errorf("unused pool edit affected preview: %+v", rep)
+				}
+				return
+			}
+			if len(rep.Entries) != 1 || rep.Entries[0].Class != AudienceDeltaUncertain ||
+				!rep.RequiresAcknowledgement || !rep.Entries[0].TriggersRetirement || !rep.Entries[0].KeepOpenEligible {
+				t.Fatalf("preview missed an uncertain destination change: %+v", rep.Entries)
+			}
+			keep := server.ComputePublishEntryTransitions(before.Raw, before.Effective, nil, after.Raw, after.Effective, nil, nil, []string{"app"})
+			if len(keep) != 1 || keep[0].Retire || !keep[0].KeepOpen {
+				t.Errorf("keep-open override not honored: %+v", keep)
+			}
+			post := rep.Postcondition
+			if post == nil || post.Status != "available" || len(post.Entries) != 1 {
+				t.Fatalf("missing destination postcondition: %+v", post)
+			}
+			current, err = before.Raw.Clone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			current.Global.LogLevel = "debug"
+			eval := s.EvaluatePostcondition(SharingPostconditionEvaluateRequest{
+				PostconditionVersion: post.PostconditionVersion, KeyID: post.KeyID,
+				BaseConfigDigest: post.BaseConfigDigest, CandidateConfigDigest: post.CandidateConfigDigest,
+				Repeatable: post.Repeatable, Entries: post.Entries,
+			}, true)
+			if eval.Result != PostconditionResultDiverged || eval.Access != "differs" {
+				t.Fatalf("postcondition accepted a different destination: %+v", eval)
 			}
 		})
 	}

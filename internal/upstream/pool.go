@@ -128,6 +128,11 @@ type Pool struct {
 	// updateMu serializes UpdateBackends so concurrent updates (config reload
 	// and dynamic service discovery) each merge against a stable snapshot.
 	updateMu sync.Mutex
+	// Paired HTTP pools also use updateMu for first dispatch and eligibility
+	// transitions. closedSince is the start of continuous closed-member
+	// eligibility, not a provider refresh timestamp or a second health verdict.
+	dispatchOwners atomic.Int32
+	closedSince    time.Time
 
 	// done is closed by Close to stop pool-owned goroutines (active health
 	// checks in Y1-05, discovery refreshers in Y2-05).
@@ -265,6 +270,8 @@ func (p *Pool) circuitParams() circuitParams { return *p.circuit.Load() }
 // these thresholds does not discard accumulated failure state — which is the
 // moment an operator is most likely to be watching it.
 func (p *Pool) setCircuitLimits(cp circuitParams) {
+	p.updateMu.Lock()
+	defer p.updateMu.Unlock()
 	p.circuit.Store(&cp)
 	for _, b := range p.Backends() {
 		b.circuit.setLimits(cp.maxFails, cp.failTimeout, cp.halfOpenProbes)
@@ -274,7 +281,34 @@ func (p *Pool) setCircuitLimits(cp circuitParams) {
 // ForceClose closes a backend's circuit from outside the request path,
 // reporting whether it changed anything. It exists for the active health
 // checker, which has evidence no in-band result can provide.
-func (p *Pool) ForceClose(b *Backend) bool { return b.circuit.forceClose() }
+func (p *Pool) ForceClose(b *Backend) bool {
+	p.updateMu.Lock()
+	changed, notify := b.circuit.forceCloseQuiet()
+	if changed {
+		p.refreshClosedSince()
+	}
+	p.updateMu.Unlock()
+	if notify != nil {
+		notify()
+	}
+	return changed
+}
+
+func (p *Pool) publishActiveHealth(b *Backend, healthy bool) bool {
+	p.updateMu.Lock()
+	b.setActiveHealthy(healthy)
+	var recovered bool
+	var notify func()
+	if healthy {
+		recovered, notify = b.circuit.forceCloseQuiet()
+	}
+	p.refreshClosedSince()
+	p.updateMu.Unlock()
+	if notify != nil {
+		notify()
+	}
+	return recovered
+}
 
 // Name returns the pool name.
 func (p *Pool) Name() string { return p.name }
@@ -323,6 +357,7 @@ func (p *Pool) RecordApplicationAttempt(at Attempt, outClass OutcomeClass, fallb
 		notify  func()
 	)
 	if at.Valid() {
+		p.updateMu.Lock()
 		switch applied.Health() {
 		case HealthFailure:
 			changed, notify = at.circuit.failureQuiet(at.adm)
@@ -332,6 +367,10 @@ func (p *Pool) RecordApplicationAttempt(at Attempt, outClass OutcomeClass, fallb
 		default:
 			at.circuit.releaseProbe(at.adm)
 		}
+		if changed {
+			p.refreshClosedSince()
+		}
+		p.updateMu.Unlock()
 	}
 	p.policyMu.RUnlock()
 	if notify != nil {
@@ -398,7 +437,18 @@ func (p *Pool) MarkSuccess(at Attempt) bool {
 	if !at.Valid() {
 		return false
 	}
-	recovered := at.circuit.success(at.adm)
+	if !at.adm.probe {
+		return at.circuit.success(at.adm)
+	}
+	p.updateMu.Lock()
+	recovered, notify := at.circuit.successQuiet(at.adm)
+	if recovered {
+		p.refreshClosedSince()
+	}
+	p.updateMu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	if recovered && p.healthHook != nil {
 		p.healthHook(p.name, at.Address, true)
 	}
@@ -412,7 +462,15 @@ func (p *Pool) MarkFailure(at Attempt) bool {
 	if !at.Valid() {
 		return false
 	}
-	tripped := at.circuit.failure(at.adm)
+	p.updateMu.Lock()
+	tripped, notify := at.circuit.failureQuiet(at.adm)
+	if tripped {
+		p.refreshClosedSince()
+	}
+	p.updateMu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	if tripped && p.healthHook != nil {
 		p.healthHook(p.name, at.Address, false)
 	}
@@ -424,8 +482,10 @@ func (p *Pool) MarkFailure(at Attempt) bool {
 // request abandoned between selection and dial would hold a probe slot until
 // the half-open window expired.
 func (p *Pool) ReleaseProbe(at Attempt) {
-	if at.Valid() {
+	if at.Valid() && at.adm.probe {
+		p.updateMu.Lock()
 		at.circuit.releaseProbe(at.adm)
+		p.updateMu.Unlock()
 	}
 }
 
@@ -658,6 +718,7 @@ func (p *Pool) replaceBackends(next []*Backend) bool {
 	p.applyCircuitHook(next)
 	p.backends.Store(&next)
 	p.balancer.updateBackends(next)
+	p.refreshClosedSince()
 	return changed
 }
 
