@@ -760,6 +760,15 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 		if drainOwner != nil && out.Body != nil && out.Body != http.NoBody {
 			out = out.Clone(out.Context())
 			out.Body = drainOwner.watchUpload(out.Body)
+			if getBody := out.GetBody; getBody != nil {
+				out.GetBody = func() (io.ReadCloser, error) {
+					body, err := getBody()
+					if err != nil {
+						return nil, err
+					}
+					return drainOwner.watchUpload(body), nil
+				}
+			}
 		}
 		r, err := t.base.RoundTrip(out)
 		if !tlsStart.IsZero() && actx.Err() == nil {
@@ -832,7 +841,7 @@ func (t *balancingTransport) roundTrip(req *http.Request, admission upstream.Dis
 		} else {
 			middleware.RecordUpstreamAttempt(req.Context(), backendLabel, reason, 0)
 		}
-		if errors.Is(err, errExtendedConnectUnsupported) || errors.Is(err, errWebSocketH3StreamUnavailable) {
+		if errors.Is(err, errExtendedConnectUnsupported) || errors.Is(err, errWebSocketH3StreamUnavailable) || errors.Is(err, errWebSocketHandshakeBody) {
 			t.pool.RecordAttempt(b, upstream.JulPolicyFailure(""))
 			return upstream.AttemptResult{Err: err, Terminal: true}
 		}

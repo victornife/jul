@@ -4,6 +4,8 @@
 package admin
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	"jul/internal/adminapi"
 	"jul/internal/config"
+	"jul/internal/rbac"
 	"jul/internal/upstream"
 )
 
@@ -110,5 +113,165 @@ func TestMemberDrainAPI(t *testing.T) {
 	}
 	if result := decodeInto[adminapi.MemberDrainStatus](t, rr); result.State != "cancelled" || result.SafeToStop {
 		t.Fatalf("cancel: %+v", result)
+	}
+}
+
+func TestMemberDrainNamedAuthorityAndAudit(t *testing.T) {
+	const (
+		path          = "/api/v1/upstreams/api/member-drain"
+		operatorToken = "member-drain-operator-32-char-token"
+		forceToken    = "member-drain-force-32-char-token"
+		address       = "127.0.0.1:8080"
+	)
+	reg := upstream.NewRegistry(upstream.RegistryOptions{})
+	defer reg.CloseAll()
+	cfg := config.UpstreamConfig{Name: "api", Strategy: "round_robin", Servers: []config.UpstreamServer{{Address: address, Weight: 1}}}
+	reg.Begin()
+	pool, err := reg.For(t.Context(), cfg, "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.Commit()
+	at, err := pool.Pick()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Release(at.Backend)
+	cfg.Servers[0].Maintenance = true
+	reg.Begin()
+	if _, err := reg.For(t.Context(), cfg, "http"); err != nil {
+		t.Fatal(err)
+	}
+	reg.Commit()
+	st, err := reg.MemberDrain("api", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := rbac.Build(true, rbac.RoleAdmin, map[string][]string{
+		"drainer": {"status:read", "config:apply", "upstream:force-drain"},
+	}, []rbac.PrincipalDef{{Name: "operator", Role: rbac.RoleOperator, Token: operatorToken}, {Name: "drainer", Role: "drainer", Token: forceToken}, {Name: "admin", Role: rbac.RoleAdmin, Token: "member-drain-admin-32-char-token"}}, "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s *Server
+	allowPin, revoke := true, false
+	pinCalls := 0
+	deps := Deps{MemberDrain: reg.MemberDrain, StartMemberDrain: reg.StartMemberDrain, CancelMemberDrain: reg.CancelMemberDrain,
+		Authority: func() ConfigAuthorityStatus { return ConfigAuthorityStatus{Mode: "file_owned", Source: "explicit"} },
+		TryPinServingPublication: func() func() {
+			pinCalls++
+			if !allowPin {
+				return nil
+			}
+			if revoke {
+				s.UpdatePolicy(policy)
+			}
+			return func() {}
+		},
+		Metrics: http.NewServeMux(), LoadConfig: func() (*config.Config, error) { return &config.Config{Upstreams: []config.UpstreamConfig{cfg}}, nil },
+	}
+	s = newTestServer(t, config.AdminConfig{}, deps)
+	s.UpdatePolicy(policy)
+	input := adminapi.MemberDrainRequest{Address: address, Generation: st.Generation, Mode: "force", ConfirmForce: true, DrainTimeout: "1h"}
+	if rr := postV1JSON(t, s, path, operatorToken, "", input); rr.Code != http.StatusForbidden {
+		t.Fatalf("operator force: %d %s", rr.Code, rr.Body.String())
+	}
+	if pinCalls != 0 {
+		t.Fatal("denied force pinned publication")
+	}
+	input.Mode, input.ConfirmForce = "observe", false
+	allowPin = false
+	if rr := postV1JSON(t, s, path, operatorToken, "", input); rr.Code != 409 {
+		t.Fatalf("pin: %d %s", rr.Code, rr.Body.String())
+	}
+	allowPin, revoke = true, true
+	if rr := postV1JSON(t, s, path, operatorToken, "", input); rr.Code != 409 {
+		t.Fatalf("changed auth: %d %s", rr.Code, rr.Body.String())
+	}
+	revoke = false
+	input.Generation = "stale"
+	if rr := postV1JSON(t, s, path, operatorToken, "", input); rr.Code != 409 {
+		t.Fatalf("stale: %d %s", rr.Code, rr.Body.String())
+	}
+	input.Generation = st.Generation
+	input.Mode = "invalid"
+	if rr := postV1JSON(t, s, path, operatorToken, "", input); rr.Code != 400 {
+		t.Fatalf("invalid mode: %d %s", rr.Code, rr.Body.String())
+	}
+	input.Mode = "observe"
+	rr := postV1JSON(t, s, path, operatorToken, "", input)
+	if rr.Code != 200 {
+		t.Fatalf("observe: %d %s", rr.Code, rr.Body.String())
+	}
+	observe := decodeInto[adminapi.MemberDrainStatus](t, rr)
+	input.Mode, input.DrainTimeout, input.Operation = "cancel", "", observe.Operation
+	if rr := postV1JSON(t, s, path, operatorToken, "", input); rr.Code != 200 {
+		t.Fatalf("cancel: %d %s", rr.Code, rr.Body.String())
+	}
+	input.Mode, input.DrainTimeout, input.ConfirmForce = "force", "1h", true
+	rr = postV1JSON(t, s, path, forceToken, "", input)
+	if rr.Code != 200 {
+		t.Fatalf("force: %d %s", rr.Code, rr.Body.String())
+	}
+	force := decodeInto[adminapi.MemberDrainStatus](t, rr)
+	if force.Operation == observe.Operation || force.Mode != "force" {
+		t.Fatalf("force: %+v", force)
+	}
+	events := s.audit.snapshot("upstream.member_drain", "", 100)
+	encoded, _ := json.Marshal(events)
+	for _, secret := range []string{address, operatorToken, forceToken} {
+		if strings.Contains(string(encoded), secret) {
+			t.Fatalf("audit leaked %q", secret)
+		}
+	}
+	if !strings.Contains(string(encoded), "escalate:waiting") || !strings.Contains(string(encoded), force.Operation) {
+		t.Fatalf("audit did not correlate force: %s", encoded)
+	}
+	status := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	request.Header.Set("Authorization", "Bearer "+operatorToken)
+	s.routes().ServeHTTP(status, request)
+	if status.Code != 200 {
+		t.Fatalf("feature status %d %s", status.Code, status.Body.String())
+	}
+	rows := decodeInto[[]FeatureStatus](t, status)
+	for _, row := range rows {
+		if row.Name == "Bounded member drain" {
+			if !row.Active {
+				t.Fatal("inactive feature row")
+			}
+			return
+		}
+	}
+	t.Fatal("bounded member drain feature status row absent")
+}
+
+func TestMemberDrainAPIErrors(t *testing.T) {
+	for _, raw := range []string{"[]", "false", "{", "{\"a\"", "{\"a\":", "{\"a\":1", "{\"a\":1,\"a\":2}"} {
+		if uniqueMemberDrainJSON([]byte(raw)) {
+			t.Fatalf("accepted malformed JSON %q", raw)
+		}
+	}
+	const path = "/api/v1/upstreams/api/member-drain"
+	noPin := newTestServer(t, config.AdminConfig{}, Deps{
+		MemberDrain: func(string, string) (upstream.MemberDrainStatus, error) {
+			return upstream.MemberDrainStatus{}, errors.New("private upstream error")
+		},
+		StartMemberDrain: func(string, string, string, string, time.Duration, string) (upstream.MemberDrainStatus, error) {
+			return upstream.MemberDrainStatus{}, upstream.ErrDrainGeneration
+		},
+		CancelMemberDrain: func(string, string, string, string) (upstream.MemberDrainStatus, error) {
+			return upstream.MemberDrainStatus{}, upstream.ErrDrainConflict
+		},
+	})
+	if rr := getV1(t, noPin, path+"?address=private", ""); rr.Code != 500 || strings.Contains(rr.Body.String(), "private upstream error") {
+		t.Fatalf("internal error leaked %d %s", rr.Code, rr.Body.String())
+	}
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{"))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	noPin.routes().ServeHTTP(rr, req)
+	if rr.Code != 400 {
+		t.Fatalf("malformed: %d %s", rr.Code, rr.Body.String())
 	}
 }

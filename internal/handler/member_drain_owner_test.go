@@ -82,3 +82,36 @@ func TestMemberDrainTransportOwner(t *testing.T) {
 		})
 	}
 }
+
+func TestMemberDrainTransportRewindAndMalformedUpgrade(t *testing.T) {
+	var releases atomic.Int32
+	o := &drainTransportOwner{release: func() { releases.Add(1) }}
+	first, second := o.watchUpload(&drainTestDuplex{}), o.watchUpload(&drainTestDuplex{})
+	_ = first.Close()
+	o.finish()
+	if releases.Load() != 0 {
+		t.Fatal("released while rewind upload open")
+	}
+	_ = second.Close()
+	if releases.Load() != 1 {
+		t.Fatal("rewind release count", releases.Load())
+	}
+
+	releases.Store(0)
+	o = &drainTransportOwner{release: func() { releases.Add(1) }}
+	req, err := http.NewRequest(http.MethodGet, "http://example.test/ws", &drainTestDuplex{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Body = o.watchUpload(req.Body)
+	selector := &websocketUpstreamSelector{http1: &selectorTestRoundTripper{}, http3: &selectorTestRoundTripper{}}
+	if resp, err := selector.RoundTrip(req); resp != nil || err != errWebSocketHandshakeBody {
+		t.Fatalf("malformed upgrade: %v %v", resp, err)
+	}
+	o.finish()
+	if releases.Load() != 1 {
+		t.Fatal("malformed upgrade leaked admission")
+	}
+}

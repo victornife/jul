@@ -4,8 +4,11 @@
 package upstream
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -312,5 +315,118 @@ func TestMemberDrainEscalationCAS(t *testing.T) {
 	retry, err := r.StartMemberDrain("api", address, st.Generation, MemberDrainForce, time.Hour, observe.Operation)
 	if err != nil || retry.Operation != force.Operation || retry.State != "waiting" || *retry.RemainingMS > *force.RemainingMS {
 		t.Fatalf("retry rearmed or stale timer fired: %+v %v", retry, err)
+	}
+}
+
+func TestMemberDrainPublicationDeadlineAndRestart(t *testing.T) {
+	var logs bytes.Buffer
+	r := NewRegistry(RegistryOptions{Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	defer r.CloseAll()
+	const address = "127.0.0.1:8080"
+	cfg := config.UpstreamConfig{Name: "api", Strategy: "round_robin", Servers: []config.UpstreamServer{{Address: address, Weight: 1}, {Address: "127.0.0.1:8081", Weight: 1}}}
+	stage := func(reg *Registry) (*Pool, *Pool) {
+		t.Helper()
+		reg.Begin()
+		h1, err := reg.For(t.Context(), cfg, "http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h2, err := reg.For(t.Context(), cfg, "https")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h1, h2
+	}
+	h1, h2 := stage(r)
+	r.Commit()
+	a1, e1 := h1.Pick()
+	a2, e2 := h2.Pick()
+	if e1 != nil || e2 != nil || a1.Address != address || a2.Address != address {
+		t.Fatalf("selection %v %v %v %v", a1.Address, a2.Address, e1, e2)
+	}
+	cfg.Servers[0].Maintenance = true
+	stage(r)
+	r.Commit()
+	st, err := r.MemberDrain("api", address)
+	if err != nil || st.Inflight != 2 || st.SafeToStop {
+		t.Fatalf("aggregate %+v %v", st, err)
+	}
+	if _, err := r.StartMemberDrain("api", address, st.Generation, MemberDrainObserve, time.Hour, "bad"); !errors.Is(err, ErrDrainConflict) {
+		t.Fatalf("stale previous %v", err)
+	}
+	op, err := r.StartMemberDrain("api", address, st.Generation, MemberDrainObserve, time.Hour, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CancelMemberDrain("api", address, "bad", op.Operation); !errors.Is(err, ErrDrainGeneration) {
+		t.Fatalf("stale generation %v", err)
+	}
+	if _, err := r.CancelMemberDrain("api", address, st.Generation, "bad"); !errors.Is(err, ErrDrainConflict) {
+		t.Fatalf("stale operation %v", err)
+	}
+	cfg.Servers[0].Maintenance = false
+	stage(r)
+	r.Abort()
+	after, err := r.MemberDrain("api", address)
+	if err != nil || after.Operation != op.Operation || after.Inflight != 2 {
+		t.Fatalf("abort altered operation %+v %v", after, err)
+	}
+	cfg.Servers[0].Maintenance = true
+	stage(r)
+	cutover := r.CommitForPublication()
+	if cutover == nil {
+		t.Fatal("missing publication fence")
+	}
+	if _, err := r.MemberDrain("api", address); !errors.Is(err, ErrDrainGeneration) {
+		t.Fatalf("status during publication %v", err)
+	}
+	key := drainKey{"api", "tcp", address}
+	r.mu.Lock()
+	d := r.memberDrains[key]
+	d.timer.Stop()
+	d.deadline = time.Now().Add(-time.Millisecond)
+	r.mu.Unlock()
+	r.expireMemberDrain(key, d)
+	r.mu.Lock()
+	held := d.timer == nil && d.state == "waiting"
+	r.mu.Unlock()
+	if !held {
+		t.Fatal("timer acted before cutover")
+	}
+	cutover(r.SnapshotPools([]PoolSnapshotKey{{Name: "api", Scheme: "http"}, {Name: "api", Scheme: "https"}}), func() {})
+	// Capture late actual completion without allowing it to rewrite the
+	// terminal observation result.
+	h1.Release(a1.Backend)
+	h2.Release(a2.Backend)
+	deadline := time.Now().Add(time.Second)
+	for {
+		after, err = r.MemberDrain("api", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.State == "incomplete" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expiry not restored %+v", after)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !after.SafeToStop || after.Natural != 2 || after.Forced != 0 {
+		t.Fatalf("late safe evidence %+v", after)
+	}
+	if !strings.Contains(logs.String(), "upstream member drain outcome") || !strings.Contains(logs.String(), op.Operation) {
+		t.Fatal("terminal log missing correlation")
+	}
+	fresh := NewRegistry(RegistryOptions{})
+	defer fresh.CloseAll()
+	stage(fresh)
+	fresh.Commit()
+	restarted, err := fresh.MemberDrain("api", address)
+	if err != nil || !restarted.SafeToStop || restarted.Operation != "" || restarted.Generation == st.Generation {
+		t.Fatalf("restart %+v %v", restarted, err)
+	}
+	if _, err := fresh.StartMemberDrain("api", address, st.Generation, MemberDrainForce, time.Hour, ""); !errors.Is(err, ErrDrainGeneration) {
+		t.Fatalf("stale boot force %v", err)
 	}
 }

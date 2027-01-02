@@ -71,14 +71,15 @@ func newHTTP3WebSocketUpstreamTransport(loc config.LocationConfig, policy *backe
 }
 
 func (t *websocketHTTP3Transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil && req.Body != http.NoBody {
+		_ = req.Body.Close()
+		return nil, errWebSocketHandshakeBody
+	}
 	if !isExtendedWebSocketUpstreamRequest(req) {
 		return nil, errors.New("HTTP/3 WebSocket upstream requires Extended CONNECT")
 	}
 	if req.URL == nil || req.URL.Scheme != "https" || req.URL.Host == "" {
 		return nil, errors.New("HTTP/3 WebSocket upstream requires an https backend")
-	}
-	if req.Body != nil && req.Body != http.NoBody {
-		return nil, errors.New("HTTP/3 WebSocket handshake must not carry a request body")
 	}
 
 	connection, release, err := t.acquire(req.Context(), req.URL.Host)

@@ -13,9 +13,10 @@ import (
 // response/exchange and the transport-owned request upload have completed.
 // RoundTripper may close request bodies asynchronously, including on failure.
 type drainTransportOwner struct {
-	mu                      sync.Mutex
-	uploadPending, terminal bool
-	release                 func()
+	mu       sync.Mutex
+	uploads  int
+	terminal bool
+	release  func()
 }
 
 func (o *drainTransportOwner) watchUpload(body io.ReadCloser) io.ReadCloser {
@@ -23,11 +24,11 @@ func (o *drainTransportOwner) watchUpload(body io.ReadCloser) io.ReadCloser {
 		return body
 	}
 	o.mu.Lock()
-	o.uploadPending = true
+	o.uploads++
 	o.mu.Unlock()
 	return drainBodyOnClose(body, func() {
 		o.mu.Lock()
-		o.uploadPending = false
+		o.uploads--
 		o.tryReleaseLocked()
 		o.mu.Unlock()
 	})
@@ -41,7 +42,7 @@ func (o *drainTransportOwner) finish() {
 }
 
 func (o *drainTransportOwner) tryReleaseLocked() {
-	if o.terminal && !o.uploadPending && o.release != nil {
+	if o.terminal && o.uploads == 0 && o.release != nil {
 		release := o.release
 		o.release = nil
 		release()
